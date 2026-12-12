@@ -40,14 +40,30 @@ type Share[K comparable, T any] struct {
 }
 
 type call[T any] struct {
-	node    node
-	ctx     context.Context
+	root    root
+	ctx     context.Context // derives from root
 	cancel  context.CancelCauseFunc
+	hook    *core.Hook
 	callers int // callers that still wait; guarded by Share.mu
 
 	val  T
 	err  error
 	done chan struct{}
+}
+
+// root is the first context of a call. It is a part of the call, so that it needs no
+// memory of its own.
+type root struct {
+	context.Context // has only the hook
+
+	node node
+}
+
+func (r *root) Value(key any) any {
+	if key == (nodeKey{}) {
+		return &r.node
+	}
+	return r.Context.Value(key)
 }
 
 // New returns a Share that calls f for a key. The name appears in panics and in
@@ -106,7 +122,7 @@ func (s *Share[K, T]) Do(ctx context.Context, key K) (T, error) {
 		return zero, core.NotStarted(s.name, ErrCycle)
 	}
 	if caller != nil {
-		defer caller.unwait(&c.node)
+		defer caller.unwait(&c.root.node)
 	}
 	select {
 	case <-c.done:
@@ -133,7 +149,7 @@ func (s *Share[K, T]) join(ctx context.Context, caller *node, key K, d *int) (*c
 		defer done()
 	}
 	if c := s.calls[key]; c != nil {
-		if caller != nil && !caller.wait(&c.node) {
+		if caller != nil && !caller.wait(&c.root.node) {
 			s.traceCycle(caller, key)
 			return nil, false
 		}
@@ -141,14 +157,14 @@ func (s *Share[K, T]) join(ctx context.Context, caller *node, key K, d *int) (*c
 		s.traceJoin("JoinOld", caller, key, c, d)
 		return c, true
 	}
-	base := context.Background()
-	if hook := core.HookFrom(ctx); hook != nil {
-		base = tick.WithHook(base, hook)
+	c := &call[T]{callers: 1, hook: core.HookFrom(ctx), done: make(chan struct{})}
+	c.root.Context = context.Background()
+	if c.hook != nil {
+		c.root.Context = tick.WithHook(c.root.Context, c.hook)
 	}
-	c := &call[T]{callers: 1, done: make(chan struct{})}
-	c.ctx, c.cancel = context.WithCancelCause(context.WithValue(base, nodeKey{}, &c.node))
+	c.ctx, c.cancel = context.WithCancelCause(&c.root)
 	if caller != nil {
-		caller.wait(&c.node) // a new call waits for nothing, so this is no cycle
+		caller.wait(&c.root.node) // a new call waits for nothing, so this is no cycle
 	}
 	if self := key; self == key { // false for NaN, which a map could not delete
 		s.calls[key] = c
@@ -169,9 +185,9 @@ func (s *Share[K, T]) run(key K, c *call[T]) {
 	defer func() {
 		s.traceFinish(c)
 		s.forget(key, c) // first, so that Panicked can call Do for key
-		core.ReportAll(ctx, core.HookFrom(ctx), c.err)
+		core.ReportAll(ctx, c.hook, c.err)
 	}()
-	core.Exec(ctx, core.HookFrom(ctx), s.name, core.Single, func(ctx context.Context) (T, error) {
+	core.Exec(ctx, c.hook, s.name, core.Single, func(ctx context.Context) (T, error) {
 		return s.f(ctx, key)
 	}, &c.val, &c.err)
 }

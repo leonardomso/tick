@@ -55,7 +55,7 @@ func (s *Share[K, T]) traceJoin(action string, caller *node, key K, c *call[T], 
 		return
 	}
 	trace.Step(s, action, trace.State{
-		"do": traceAt(traceDo(d), trace.State{"on": traceCall(&c.node)}),
+		"do": traceAt(traceDo(d), trace.State{"on": traceCall(&c.root.node)}),
 	}, traceCall(caller), s.traceKey(key))
 }
 
@@ -63,7 +63,7 @@ func (s *Share[K, T]) traceJoin(action string, caller *node, key K, c *call[T], 
 func (s *Share[K, T]) traceKept(key K) trace.State {
 	kept := 0
 	if c := s.calls[key]; c != nil {
-		kept = traceCall(&c.node)
+		kept = traceCall(&c.root.node)
 	}
 	return traceAt(s.traceKey(key), kept)
 }
@@ -75,7 +75,7 @@ func (s *Share[K, T]) traceLeave(key K, c *call[T], d *int) {
 	}
 	trace.Step(s, "Leave", trace.State{
 		"calls": s.traceKept(key),
-		"call":  traceAt(traceCall(&c.node), trace.State{"callers": c.callers}),
+		"call":  traceAt(traceCall(&c.root.node), trace.State{"callers": c.callers}),
 	}, traceDo(d))
 }
 
@@ -105,7 +105,7 @@ func (s *Share[K, T]) traceForget(key K, c *call[T]) {
 	if !trace.On {
 		return
 	}
-	trace.Step(s, "Forget", trace.State{"calls": s.traceKept(key)}, traceCall(&c.node))
+	trace.Step(s, "Forget", trace.State{"calls": s.traceKept(key)}, traceCall(&c.root.node))
 }
 
 // traceCancel records that the last caller is about to cancel the call.
@@ -118,14 +118,14 @@ func (s *Share[K, T]) traceCancel(d *int) {
 // traceFinish records that the function of c has ended.
 func (s *Share[K, T]) traceFinish(c *call[T]) {
 	if trace.On {
-		trace.Step(s, "Finish", nil, traceCall(&c.node), core.Echoes(c.ctx, c.err))
+		trace.Step(s, "Finish", nil, traceCall(&c.root.node), core.Echoes(c.ctx, c.err))
 	}
 }
 
 // traceClose records that c is about to release its callers.
 func (s *Share[K, T]) traceClose(c *call[T]) {
 	if trace.On {
-		trace.Step(s, "Close", nil, traceCall(&c.node))
+		trace.Step(s, "Close", nil, traceCall(&c.root.node))
 	}
 }
 

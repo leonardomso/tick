@@ -156,9 +156,9 @@ func TestGroupConforms(t *testing.T) {
 	}
 }
 
-// runs is the number of random runs for each size. Set TICK_RUNS to change it.
+// runs is the number of random runs for each size. Set TICK_CONFORM_RUNS to change it.
 func runs() int {
-	if n, err := strconv.Atoi(os.Getenv("TICK_RUNS")); err == nil {
+	if n, err := strconv.Atoi(os.Getenv("TICK_CONFORM_RUNS")); err == nil {
 		return n
 	}
 	return 20

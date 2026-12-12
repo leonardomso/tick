@@ -534,7 +534,9 @@ func TestLimitWithManyCallers(t *testing.T) {
 						if n := running.Add(1); n > limit {
 							return 0, fmt.Errorf("%d tasks at once, limit %d", n, limit)
 						}
-						time.Sleep(time.Microsecond)
+						for range 20 { // much shorter than any sleep
+							runtime.Gosched()
+						}
 						return 0, nil
 					})
 				})

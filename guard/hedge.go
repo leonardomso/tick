@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/leonardomso/tick/internal/contest"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // Hedge returns a task that calls f. Each time that delay passes without a
@@ -92,9 +93,16 @@ func (h *hedge[T]) copy(i int) bool {
 		h.arm(i + 1)
 	}
 	defer h.contest.CloseIfIdle()
-	h.contest.Run(i, h.f)
+	f := h.f
+	if trace.On { // copy i+1 can call f first, so the test cannot count the calls
+		f = func(ctx context.Context) (T, error) { return h.f(context.WithValue(ctx, copyKey{}, i)) }
+	}
+	h.contest.Run(i, f)
 	return true
 }
+
+// copyKey is the key of the number of a copy in its context, if trace.On.
+type copyKey struct{}
 
 // arm starts the timer for copy i. The caller is the goroutine of Hedge or of a
 // timer that is itself counted, so Add cannot race with Wait.
@@ -102,11 +110,22 @@ func (h *hedge[T]) arm(i int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.contest.IsOver() { // stop may have run, and would miss this timer
+		if trace.On {
+			trace.Step(h, "ArmSkip", nil, i-1)
+		}
 		return
+	}
+	if trace.On { // before the timer exists, because copy i can be faster
+		trace.Step(h, "ArmSet", nil, i-1)
 	}
 	h.timers.Add(1)
 	h.timer = time.AfterFunc(h.delay, func() {
-		defer h.timers.Done()
+		defer func() {
+			if trace.On {
+				trace.Step(h, "Done", nil, i)
+			}
+			h.timers.Done()
+		}()
 		h.copy(i)
 	})
 }
@@ -114,9 +133,15 @@ func (h *hedge[T]) arm(i int) {
 // stop cancels the copies and waits for them. It may be called twice.
 func (h *hedge[T]) stop() {
 	h.mu.Lock()
+	if trace.On {
+		trace.Step(h, "StopLock", nil)
+	}
 	h.contest.Cancel() // under the lock, so that arm sees it
 	if h.timer != nil && h.timer.Stop() {
 		h.timers.Done() // the timer will not run, and cannot do this itself
+	}
+	if trace.On {
+		trace.Step(h, "StopTimer", nil)
 	}
 	h.mu.Unlock()
 	h.timers.Wait()

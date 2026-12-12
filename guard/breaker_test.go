@@ -13,6 +13,7 @@ import (
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/guard"
 	"github.com/leonardomso/tick/internal/check"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 const breakerCooldown = 10 * time.Second
@@ -403,6 +404,9 @@ func TestBreakerMisuse(t *testing.T) {
 }
 
 func TestBreakerNoAllocationsClosed(t *testing.T) {
+	if trace.On {
+		t.Skip("the trace allocates")
+	}
 	b := guard.NewBreaker(guard.BreakerPolicy{Failures: 2, Cooldown: breakerCooldown, FailIf: func(error) bool { return false }})
 	ctx := context.Background()
 	ok := b.Wrap(func(context.Context) (int, error) { return 1, nil })

@@ -325,9 +325,8 @@ func TestStreamItemsThatBlocks(t *testing.T) {
 	check.Bubble(t, "while a panic waits for it", func(t *testing.T) {
 		start := time.Now()
 		items := func(yield func(int) bool) {
-			if yield(0) {
-				time.Sleep(time.Hour)
-			}
+			yield(0) // false, if the panic came first
+			time.Sleep(time.Hour)
 		}
 		for _, err := range tick.Stream(t.Context(), 2, "s", items, func(context.Context, int) (int, error) { panic("bad") }) {
 			check.PanicError(t, err, "s[0]", "bad")

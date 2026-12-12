@@ -463,11 +463,12 @@ func TestStreamLeavingTheLoop(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "waits for items when it is blocked", func(t *testing.T) {
-		release := make(chan struct{})
+		release, blocked := make(chan struct{}), make(chan struct{})
 		items := func(yield func(int) bool) {
 			if !yield(1) {
 				return
 			}
+			close(blocked)
 			<-release
 		}
 		left := make(chan struct{})
@@ -475,7 +476,7 @@ func TestStreamLeavingTheLoop(t *testing.T) {
 			defer close(left)
 			for _, err := range tick.Stream(context.Background(), 2, "work", items, streamDouble) {
 				check.Nil(t, err)
-				synctest.Wait() // items is blocked, and not still in yield
+				<-blocked // items has returned from yield, so the break cannot end it there
 				break
 			}
 		}()

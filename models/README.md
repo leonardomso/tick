@@ -52,7 +52,7 @@ You need everystate only for this. Users of tick do not need it.
 
 A model can be right while the code is wrong. So the tests named `TestXConforms` record real runs, and everystate checks that the model allows each step.
 
-1. Call `trace.Step` in the Go code at each step of the model. Put it inside `if trace.On`, so that a normal build does not contain it.
+1. Call `trace.Step` in the Go code at each step of the model. Put it inside `if trace.On`, so that a normal build does not contain it. Put these calls in the file `trace.go` of the package.
 2. Record the step under the lock that makes it one step. If the code has no lock, use `trace.Order`.
 3. In a test file with the build tag `ticktrace`, run the code in `trace.Record`. Give the steps to `check.Conforms`.
 

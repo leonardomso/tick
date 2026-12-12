@@ -33,7 +33,7 @@ Why it exists: each public package must keep the same [contract](../docs/design.
 | Call the methods of a user's error safely | `TryMethods`, where a panic still belongs to the function that returned the error |
 | Report a panic that nobody might read | `ReportAll` |
 | Keep a worker alive after `runtime.Goexit` | `Keep` |
-| Wait for the last work in `Shutdown` | `Drain` |
+| Follow accepted work until `Shutdown` returns | `Drain` |
 | Close something after its last user has left | `Gate` |
 
 `tick` gives some types of `core` to users, such as `Task` and `Hook`. Each exported method on such a type is public. For a helper that only tick can use, write a function.

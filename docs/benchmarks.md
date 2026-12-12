@@ -86,3 +86,13 @@ Add each attempt here, also if it failed. Then nobody does it again.
 | `RateLimiter`: one division for a free turn | 6% faster alone, no gain with many callers |
 | `RateLimiter`: read the clock before the lock | 8% faster with many callers. Not kept: a start could have an older time than the model allows |
 | `Share`: no `select` if the context cannot end | No gain. Not kept |
+| `Finish` of a task: one atomic swap instead of a lock | Kept, as a part of the gains of `Pool` below |
+| `Pool`: a context for the task only if the task needs one | A call with a context that can end is 62% faster, 448 to 170 ns. A task that calls `ctx.Done` makes 5 allocations, before 3 |
+| `Pool`: no new context for `context.Background()` | 2 to 1 allocations, 22% faster |
+| `Batcher`: no second counter of goroutines in `Drain` | 3% faster |
+| `Pool`: a gate that only counts | No gain. Not kept |
+| `Pool`: no gate at all, to find the upper limit | At most 4%, and only with 1 CPU |
+| `Exec`: a separate path without a hook | No gain for `Map` or `Pool`. Not kept |
+| `Batcher`: room for one item inside the batch | 3 to 2 allocations, no clear gain in time. Not kept: it keeps the item in memory longer |
+| `Batcher`: `runtime.Gosched` before each batch | 15 to 60% faster. Not kept: with all CPUs busy, one batch took 75 ms instead of 0.5 us |
+| `Batcher`: no deferred unlocks | No gain. Not kept |

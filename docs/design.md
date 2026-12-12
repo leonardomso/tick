@@ -108,7 +108,9 @@ So at least one of the two always sees the other.
 
 **Share.** Each call is a node in one graph for the whole program. A call finds its own node in its context. `Do` adds an edge while it waits. A caller outside all calls has no node, so it does not use the graph.
 
-**Shutdown.** `Pool` and `Batcher` use `Drain`. It waits, cancels, and knows if work was dropped or failed after the cancel. `Keep` replaces a worker after a task called `Goexit`.
+**Shutdown.** `Pool` and `Batcher` use `Drain`. They say when work starts and ends, and when a user, such as a worker, has no more work. `Drain` waits, cancels, and knows if work was dropped or failed after the cancel. The owner itself refuses new work. `Keep` replaces a worker after a task called `Goexit`.
+
+**Pool.** A task whose context can end gets a `taskContext`. It makes a real context only if somebody asks for `Done`, or if the pool cancels the task.
 
 **RateLimiter.** Only the first caller in the queue has a timer. The time of the next turn is a base time plus the fraction `n/count` of the period. It uses integers, so no error adds up over time. If the base time does not fit in 63 bits, only the fraction grows. A cut base time would allow every start.
 

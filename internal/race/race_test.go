@@ -183,7 +183,10 @@ func TestRace(t *testing.T) {
 		var r check.Reports
 		ctx := tick.WithHook(context.Background(), r.Hook())
 		_, err := tick.Race(ctx, 2, "r",
-			check.Panicking("first"),
+			func(context.Context) (int, error) {
+				synctest.Wait() // the other task has started
+				panic("first")
+			},
 			func(ctx context.Context) (int, error) {
 				<-ctx.Done()
 				panic("second")

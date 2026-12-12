@@ -5,9 +5,13 @@
 //
 //   - [Run] starts a [Group] of tasks that succeed or fail together
 //   - [RunAll] lets every task finish, and returns all the errors
+//   - [Collect] runs tasks with one type of result, and returns their results
 //   - [Map] calls one function for each item of a slice
+//   - [ForEach] does the same without results, and [MapAll] keeps each error
 //   - [Stream] does the same for a sequence of any length, in order
+//   - [StreamTasks] gives the results of different tasks one by one, in order
 //   - [Race] returns the first success of several tasks
+//   - [Try] calls one function, and returns a panic as an error
 //
 // For work that repeats in a group:
 //

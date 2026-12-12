@@ -4,8 +4,9 @@ These packages hold the code of `tick`, and what the public packages share. Go s
 
 | Package | What it does | Use it when |
 |---|---|---|
-| `group` | The code of `tick.Run`, `tick.RunAll`, `tick.Map`, `tick.Collect`, `tick.Try` and `tick.Group` | You change them, or you build something on a group |
-| `stream` | The code of `tick.Stream` | You change it |
+| `group` | The code of `tick.Run`, `tick.RunAll`, `tick.Collect`, `tick.Try` and `tick.Group` | You change them, or you build something on a group |
+| `item` | The code of `tick.Map`, `tick.ForEach` and `tick.MapAll`, and the queue of a stream | You change them |
+| `stream` | The code of `tick.Stream` and `tick.StreamTasks` | You change them |
 | `race` | The code of `tick.Race` | You change it |
 | `loop` | The code of `tick.Loop` and `tick.Every` | You change them |
 | `combine` | Only tests, of several packages together | Your test needs more than one public package |
@@ -14,7 +15,7 @@ These packages hold the code of `tick`, and what the public packages share. Go s
 | `check` | Helpers for tests | You write a test |
 | `trace` | Records the steps of a scheduler for the [models](../models/README.md) | You change a scheduler |
 
-## group, stream, race and loop
+## group, item, stream, race and loop
 
 Why they exist: the root of the repository has only the public names and their comments. So a user finds them at once, and the code has room here.
 

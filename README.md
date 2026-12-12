@@ -50,13 +50,17 @@ The `go` statement starts a goroutine and gives you nothing back. You must then 
 |---|---|
 | Some tasks, and you need all the results | `tick.Run` |
 | Some tasks, and you need all the errors | `tick.RunAll` |
+| Tasks with the same type of result, and you do not know how many | `tick.Collect` |
 | One function to call for each item of a slice | `tick.Map` |
+| The same, but the function has no result | `tick.ForEach` |
+| The same, and each item can fail alone | `tick.MapAll` |
 | A sequence that is very long, slow or endless | `tick.Stream` |
+| Different tasks, and you want each result as soon as possible, in order | `tick.StreamTasks` |
 | More than one way to get the same answer | `tick.Race` |
 | Work to do again and again | `tick.Loop` |
 | Work to do at a fixed interval | `tick.Every` |
 
-For one task, call the function directly.
+For one task, call the function directly. If a panic in it must not go further, use `tick.Try`.
 
 ### Call a function for each item
 
@@ -68,6 +72,19 @@ lengths, err := tick.Map(context.Background(), 4, "length", []string{"one", "thr
 `Map` runs at most 4 calls at the same time. The results have the same order as the items. The first failure cancels the other calls.
 
 Use `Stream` if the items do not fit in a slice. It reads the next item only when there is room for the result, so it uses a fixed amount of memory.
+
+### Start tasks while you find them
+
+```go
+sizes, err := tick.Collect(context.Background(), 4, func(_ context.Context, c *tick.Collector[int]) error {
+	for _, url := range append([]string{"/"}, pages["/"]...) {
+		c.Go("size", func(context.Context) (int, error) { return len(url), nil })
+	}
+	return nil
+})
+```
+
+`Collect` waits for all the tasks. The results have the order of the calls of `Go`.
 
 ### Use the first answer
 

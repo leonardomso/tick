@@ -18,6 +18,10 @@ _Avoid_: Element, entry, record
 One run of a function on behalf of one or more callers. Several callers can share one call.
 _Avoid_: Request, invocation, execution
 
+**Result**:
+How the work for one item ended: its value, or its error.
+_Avoid_: Outcome, response, output
+
 **Copy**:
 One of several runs of the same work, of which only the first success counts.
 _Avoid_: Replica, duplicate, clone
@@ -39,6 +43,14 @@ _Avoid_: Scope, nursery, wait group
 **Body**:
 The function that starts the tasks of a group.
 _Avoid_: Main task, root
+
+**Producer**:
+What takes the items of a stream from their source, one by one.
+_Avoid_: Feeder, source, publisher
+
+**Reader**:
+The code that ranges over a stream and takes its results in order.
+_Avoid_: Consumer, subscriber
 
 **Cleanup**:
 Work that runs after all tasks of a group have ended, whatever happened to them.

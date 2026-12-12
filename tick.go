@@ -49,8 +49,8 @@ type Task[T any] = core.Task[T]
 //
 //   - a panic after which a [Loop] or an [Every] continues
 //   - each panic in a pool.Pool, a batch.Batcher or a share.Share
-//   - a panic that comes too late for the result of a [Race], a guard.Hedge or
-//     a [Stream]
+//   - a panic that comes too late for the result of a [Race], a guard.Hedge, a
+//     [Stream] or a [StreamTasks]
 //
 // If Panicked is nil, tick writes the panic to the log with [log/slog.Default].
 // A panic in a [Group] does not come here, because [Run] returns it.
@@ -96,8 +96,8 @@ var (
 	// context ended first, or something refused it, such as a full pool or an
 	// open breaker. It is safe to try again.
 	//
-	// The error of a [Run], a [RunAll] or a [Stream] is about several tasks. It
-	// can match if one of them never ran, although others did. If your function
+	// The error of a function that runs several tasks, such as [Run], [MapAll] or
+	// [Stream], is about all of them. It can match if one of them never ran, although others did. If your function
 	// returns such an error from its own work, the error of the function
 	// matches too.
 	ErrNotStarted = core.ErrNotStarted

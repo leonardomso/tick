@@ -77,7 +77,7 @@ Add each attempt here, also if it failed. Then nobody does it again.
 | `Map`: a helper function for each item | 1 to 2 ns more for each item, so tiny items take 7 to 14% longer. This is also true if Go inlines the function |
 | `Map`: each worker starts 2, 3 or 4 others | Half as fast on small items, no measurable gain on large ones |
 | `Stream`: a buffered channel of jobs | No gain |
-| `Stream`: a ring of results and workers of its own, instead of a `Group` | 1000 small items take 801 to 929 us, before 1107 to 1192. Allocations go from 2477 to 36. The owner chose the `Group`, because it needs half the code and only one scheduler |
+| `Stream`: a ring of results and workers of its own, instead of a `Group` (an early try) | 1000 small items take 801 to 929 us, before 1107 to 1192. Allocations go from 2477 to 36. It was not kept then, because it needed a second scheduler. See the last row |
 | `Contest` counts and waits for its copies | `Race` 24 to 30% faster, about half the allocations |
 | `Breaker`: an atomic instead of the lock while it counts no failure | 31% faster alone, 57% with many callers |
 | `Share`: the node of a call is its first context | 6 to 5 allocations, no clear gain in time |
@@ -105,3 +105,9 @@ Add each attempt here, also if it failed. Then nobody does it again.
 | `Group`: a worker that comes too late ends, and does not wait | No clear gain. Kept, because it is simpler |
 | `Group`: the body yields before it waits for the end | `Run` with one task 14% faster with 1 CPU |
 | `Group`: a worker lets the body give more work before the last ready task | 64 tasks of 30 us: from 23% slower to no clear difference |
+| `Map`: one deferred function for all the calls of a worker | 1000 tiny items 37% faster with 4 CPUs, 40 to 47% with 1 |
+| `Map`: one worker for each CPU, after a first item of 2 us or more | 100 items of 30,000 loop steps 16% faster, tiny items unchanged |
+| `Map`: the same, but at once | 100 items of 30,000 loop steps 16 to 21% faster, tiny items 27 to 63% slower. Not kept |
+| `Map`: `ctx.Done()` for each item, instead of `ctx.Err()` | Slower. Not kept |
+| `Map`: local copies of the fields | 12% slower. Not kept |
+| `Stream`: a ring of results, and workers that are tasks of a `Group` | 1000 small items 81% faster with 4 CPUs, 2393 to 32 allocations |

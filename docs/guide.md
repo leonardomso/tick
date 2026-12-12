@@ -29,7 +29,7 @@ One error can match more than one of these tests. Do them in this order:
 | `errors.Is(err, context.Canceled)` or `context.DeadlineExceeded` | The work was cut | Be careful: the work can have had an effect |
 | None of these | The task failed | Handle the error of your task. tick did not change it |
 
-**`Run`, `RunAll` and `Stream` are different.** They run several tasks, so `ErrNotStarted` means that at least one task never ran. Other tasks may have run. Try again only if all the tasks are safe to repeat.
+**Functions that run several tasks are different.** These are `Run`, `RunAll`, `Collect`, `MapAll`, `Stream` and `StreamTasks`. For them, `ErrNotStarted` means that at least one task never ran. Other tasks may have run. Try again only if all the tasks are safe to repeat.
 
 `ErrNotStarted` comes with its reason, and the error matches both. The reason is `pool.ErrFull`, `pool.ErrClosed`, `batch.ErrClosed`, `guard.ErrBreakerOpen`, `share.ErrCycle`, or the error of the context.
 
@@ -44,7 +44,7 @@ The second way is for these panics:
 
 - each panic in a `Pool`, a `Batcher` or a `Share`
 - a panic after which a `Loop` or an `Every` continues
-- a panic that comes too late for the result of a `Race`, a `Hedge` or a `Stream`
+- a panic that comes too late for the result of a `Race`, a `Hedge`, a `Stream` or a `StreamTasks`
 
 One panic can be reported twice. For example, a pool task waits for a batch, and the batch panics. Then the batch and the pool each report it.
 
@@ -52,7 +52,7 @@ One panic can be reported twice. For example, a pool task waits for a batch, and
 
 | Your function runs in | Its context |
 |---|---|
-| `Run`, `Map`, `Stream`, `Race`, `Loop`, `Every`, a wrapper | Comes from yours. It ends when yours ends, and has your values |
+| `Run`, `Collect`, `Map`, `ForEach`, `MapAll`, `Stream`, `StreamTasks`, `Race`, `Loop`, `Every`, `Try`, a wrapper | Comes from yours. It ends when yours ends, and has your values |
 | `Pool` | The same. For work that must continue after the request, pass `context.WithoutCancel(ctx)` |
 | `Batcher`, `Share` | A new one, without your values. One call serves several callers. It has only the `Hook` of the first caller |
 | `Group.Cleanup` | Has your values, but never ends. Set a timeout inside |
@@ -73,10 +73,20 @@ The service is correct when you send the signal and `Run` returns nil within tha
 
 ## Get a result or an error for each item
 
-`Map` stops at the first failure. To get the result or the error of each item:
+`Map` stops at the first failure. `MapAll` continues, and returns one `Result` for each item:
 
-1. Call `RunAll`, and start one task for each item with `Go`.
-2. Keep the tasks in a slice.
-3. Read each task with `Wait`.
+```go
+results, err := tick.MapAll(context.Background(), 4, "parse", []string{"1", "two", "3"},
+	func(_ context.Context, s string) (int, error) { return strconv.Atoi(s) })
+for i, r := range results {
+	if r.Err != nil {
+		fmt.Println(i, "failed")
+		continue
+	}
+	fmt.Println(i, r.Value)
+}
+```
+
+`err` has all the errors. A panic still cancels the other items, because it is a bug.
 
 In a `Batcher`, one error fails all the callers of the batch. To fail one item, put an error field in the result type.

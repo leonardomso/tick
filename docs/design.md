@@ -29,11 +29,15 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Limit below 1, or `Go` after `Run` returned | Panic |
 | Retry | Our own, and small |
 | Metrics and traces | `Hook`, a struct of optional functions in the context. A new field does not break users. OpenTelemetry is a separate module |
-| Base of the other parts | `Map`, `Loop` and `Stream` run on a `Group`. This makes `Stream` slower, see [benchmarks.md](benchmarks.md) |
+| Base of the other parts | `Map`, `Loop` and `Stream` run on a `Group`. So one scheduler decides when work starts |
 | Packages | One for each area: `pool`, `batch`, `share` and `guard` beside `tick`. Shared code is in `internal` |
 | Root directory | Only the names, the comments and the examples. The code of `tick` is in `internal`. A reader makes one more step, and users see no difference |
 | Lint | Every linter is on, except those that .golangci.yml turns off with a reason. GitHub runs it |
 | Second round of features | `Race`, `Hedge`, `Share`, `Breaker`, `Stream`, `Every`, `Pool.Stats`, `RateLimiter` |
+| Third round of features | `ForEach`, `MapAll`, `Collect`, `StreamTasks`, `Try` |
+| The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
+| `Try` | Always calls the function, also if the context has ended |
+| Unsafe code | None. No `unsafe` and no `go:linkname`, also if they are faster |
 | Documents | Simple English, and one README for each package |
 
 ## Choices made during the work
@@ -55,6 +59,10 @@ The owner can change these.
 | `Share` | Has no `Limit` and no `Shutdown` | Each call has a caller that waits, so there are never more calls than callers |
 | Calls of a `Share` that wait for each other | The last one gets `share.ErrCycle` | If not, they would wait without end |
 | An item of a `Stream` fails while an earlier item runs | The earlier item finishes first | The reader sees the same result each time |
+| An item of a `MapAll` fails | The other items continue. A panic cancels them | An error is expected, and a panic is a bug |
+| The value of an item of `MapAll` that failed | Kept beside the error | The function can return a part of the result |
+| A task of a `StreamTasks` fails | The context of its function ends, and not that of the other tasks | The function must stop, but earlier tasks must finish |
+| A `Go` of `StreamTasks` that still waits when the function returns | Counts. A later `Go` panics | The call came in time |
 | A copy of a `Hedge` fails | No new copy starts | This is the job of `Retry` |
 | A call in a `Breaker` never ran | Does not count | A refusal by a rate limiter says nothing about the service |
 | The caller of a `Breaker` cancels | Does not count | It says nothing about the service. For a deadline that counts, put `Timeout` inside |
@@ -91,12 +99,16 @@ A worker that takes a task while others remain first calls the next worker. So e
 
 **Task.** `Exec` is the only place that calls a function of the user for a task. It changes a panic into an error, calls the hook, and stores the result in a deferred function. It must be deferred because `Goexit` never returns. For the same reason, the callers of `Exec` also finish their work in a deferred function.
 
-`Group.Spawn` starts code of tick, such as a worker of `Map`. That code calls `Exec` for each item, so `Spawn` does not use `Exec` itself.
+`Group.Spawn` starts code of tick, such as a worker of `Map`. That code protects the functions that it calls itself.
 
-**Stream.** The reader is the body of a group like that of `RunAll`. One more goroutine, the producer, takes the items. For each item it starts a task and puts the task in a queue. The reader waits for the tasks in that order.
+**Items.** `Map`, `ForEach` and `MapAll` share the code of `internal/item`. The workers take items with one atomic index. One deferred function protects all the calls of a worker, because one for each call costs more than a short call. If the first item of a worker is slow, `Map` starts one worker for each CPU at once.
+
+**Stream.** The producer puts the items in a `Queue` of `internal/item`. The workers are tasks of a group, and an item has no task of its own. The reader takes the results from a ring, in order.
 
 - The producer is not a task, because it must run even if the context has ended. Only the sequence knows if there was more work to cut.
-- The producer takes a token from `room` before each item. The reader gives it back with the result. So the number of unread results has a limit.
+- The producer waits while the ring has `limit` results that the reader has not taken. So the number of unread results has a limit.
+- A worker that takes an item wakes the next worker if more items wait. So a few short items do not wake many workers.
+- If the context ends, the reader refuses the items that no worker has taken. After a failure, no item in the queue starts.
 - A call can fail with an error that matches `context.Canceled`, although nothing was canceled. The stream records this when the call ends. So a later cancel or panic does not replace that error.
 
 **Race and Hedge.** `contest.Contest` starts the copies, finds the winner and waits for all copies. `Race` gives it a limit, and `Hedge` a delay. The first copy of `Hedge` runs on the goroutine of the caller. If it calls `Goexit`, the deferred `Close` ends the contest.

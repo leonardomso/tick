@@ -174,11 +174,16 @@ func (r *RateLimiter) turn(now int64, ahead uint64) int64 {
 }
 
 // take records a start at now, if one may happen. The caller holds r.mu.
+//
+// It decides the same as turn(now, 0) <= now, with fewer divisions. base and n come
+// from advance, so to advance them by 0 changes nothing.
 func (r *RateLimiter) take(now int64) bool {
-	base, n := r.slot(now)
-	// The same time as turn(now, 0). base and n come from advance, so to advance them
-	// by 0 changes nothing.
-	if r.at(base, n, -int64(r.credit)) > now { //nolint:gosec // burst is an int, so credit fits
+	base, n := r.base, r.n
+	switch next := r.at(base, n, 0); {
+	case next < now:
+		base, n = now, 0 // as in slot
+	case next == now:
+	case r.credit == 0 || r.at(base, n, -int64(r.credit)) > now: //nolint:gosec // burst is an int, so credit fits
 		return false
 	}
 	r.base, r.n = r.advance(base, n, 1)

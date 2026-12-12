@@ -458,18 +458,46 @@ func (g *Group) HasFailed() bool {
 
 func (g *Group) record(err error) {
 	g.noteParent()
-	fresh := g.hasNewPanic(err)
-	switch _, old := core.AsPanic(err); {
-	case !fresh && old:
-		return // the cause of the cancel, or a panic that another task returned too
-	case !fresh && core.Echoes(g.ctx, err):
-		return // it only says that the context ended
-	case g.collect || fresh || len(g.errs) == 0:
+	first := len(g.errs) == 0
+	known, fresh := g.judge(err)
+	if !known { // no call of Split, because one more frame makes the stack of a new worker grow
+		g.keep(err, first, fresh)
+		return
+	}
+	for _, e := range core.Split(err, g.knows) {
+		g.keep(e, first, g.hasNewPanic(e))
+	}
+}
+
+// keep records err, or a part of it. first says that no error came before, and
+// fresh that err holds a new panic.
+func (g *Group) keep(err error, first, fresh bool) {
+	if g.collect || fresh || first {
 		g.errs = append(g.errs, err)
 	}
 	if !g.collect || fresh {
 		g.stop(err)
 	}
+}
+
+// judge reports whether err says nothing new: only that the context ended, or a
+// panic that another task returned too. fresh reports whether err holds a panic
+// that is not recorded yet.
+func (g *Group) judge(err error) (known, fresh bool) {
+	switch core.MeaningOf(g.ctx, err) {
+	case core.Echo:
+		return true, false
+	case core.NewPanic:
+		fresh = g.hasNewPanic(err)
+		return !fresh, fresh
+	case core.Success, core.NeverRan, core.Failure:
+	}
+	return false, false
+}
+
+func (g *Group) knows(err error) bool {
+	known, _ := g.judge(err)
+	return known
 }
 
 // stop cancels the group because of a failure.
@@ -509,8 +537,15 @@ func (g *Group) failBody(err error) {
 	switch {
 	case echo && g.cut != nil:
 		g.errs, g.cut = rest, core.CanceledAs(g.ctx, err)
-	case len(rest) == len(g.errs), echo && refusal:
+	case len(rest) == len(g.errs):
 		g.record(err)
+	case echo && refusal:
+		h := hold(g.errs)
+		for _, e := range core.Split(err, g.knows) {
+			if !h.holds(e) || g.hasNewPanic(e) {
+				g.record(e)
+			}
+		}
 	default: // old failures do not show that the parent context cut any work
 		fresh := g.hasNewPanic(err)
 		rest = append(rest, err)

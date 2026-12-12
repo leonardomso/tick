@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -43,8 +44,10 @@ func TestRunAllReturnsEachErrorOnce(t *testing.T) {
 		{"all of them, joined", []error{a, a}, errorsJoin, "a2"},
 		{"all of them, joined and wrapped", []error{a, a, b}, func(e []error) error { return fmt.Errorf("body: %w", errors.Join(e...)) }, "a2 b1"},
 		{"two of three equal errors", []error{a, a, a}, func(e []error) error { return errors.Join(e[:2]...) }, "a3"},
+		{"all of three equal errors", []error{a, a, a}, errorsJoin, "a3"},
 		{"one that a nested group has too", []error{errors.Join(a, b), a}, func(e []error) error { return e[0] }, "a2 b1"},
 		{"one that another task wraps", []error{a, fmt.Errorf("again: %w", a)}, func(e []error) error { return e[1] }, "a2"},
+		{"equal errors that cannot be compared", []error{list, b, list}, errorsJoin, "a2 b1"},
 		{"an error of its own", []error{a, a}, func([]error) error { return b }, "a2 b1"},
 		{"its own error and all the others", []error{a, a}, func(e []error) error { return errors.Join(append(e, b)...) }, "a2 b1"},
 		{"errors that cannot be compared", []error{list, list}, func(e []error) error { return e[0] }, "a2"},
@@ -54,23 +57,30 @@ func TestRunAllReturnsEachErrorOnce(t *testing.T) {
 		{"its own refusal with an error of a task", []error{a}, func(e []error) error { return errors.Join(e[0], refused) }, "a1 refused1"},
 		{"nil", []error{a, a}, func([]error) error { return nil }, "a2"},
 	} {
-		check.Bubble(t, tc.name, func(t *testing.T) {
-			_, err := tick.RunAll(t.Context(), tick.Limit(len(tc.tasks)), func(g *tick.Group) (int, error) {
-				var tasks []*tick.Task[int]
-				for _, e := range tc.tasks {
-					tasks = append(tasks, g.Go("t", check.Failure(e)))
+		for _, others := range []int{0, 100} { // tick searches in a long list in another way
+			check.Bubble(t, fmt.Sprintf("%s, and %d others", tc.name, others), func(t *testing.T) {
+				_, err := tick.RunAll(t.Context(), 4, func(g *tick.Group) (int, error) {
+					var tasks []*tick.Task[int]
+					for i, e := range tc.tasks {
+						if i > 0 {
+							for range others {
+								g.Go("other", check.Failure(errors.New("other")))
+							}
+						}
+						tasks = append(tasks, g.Go("t", check.Failure(e)))
+					}
+					var errs []error
+					for _, task := range tasks {
+						_, err := task.Wait()
+						errs = append(errs, err)
+					}
+					return 0, tc.body(errs)
+				})
+				if got := marks(err); got != tc.want {
+					t.Fatalf("got %s, want %s: %q", got, tc.want, err)
 				}
-				var errs []error
-				for _, task := range tasks {
-					_, err := task.Wait()
-					errs = append(errs, err)
-				}
-				return 0, tc.body(errs)
 			})
-			if got := marks(err); got != tc.want {
-				t.Fatalf("got %s, want %s: %q", got, tc.want, err)
-			}
-		})
+		}
 	}
 }
 
@@ -225,4 +235,116 @@ func TestPanicAsReasonOfARefusal(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A nested RunAll that is canceled returns its failures together with the cancel.
+func TestRunAllKeepsAFailureThatIsJoinedWithACancel(t *testing.T) {
+	nested := func(ctx context.Context) (int, error) {
+		return tick.RunAll(ctx, 3, func(g *tick.Group) (int, error) {
+			g.Go("a", check.Failure(errors.New("[a]")))
+			g.Go("b", check.Failure(errors.New("[b]")))
+			return g.Go("wait", check.UntilCanceled).Wait()
+		})
+	}
+	wrapped := func(ctx context.Context) (int, error) {
+		_, err := nested(ctx)
+		return 0, fmt.Errorf("[c]: %w", err)
+	}
+	count := func(t *testing.T, err error, text string, want int) {
+		t.Helper()
+		if n := strings.Count(err.Error(), text); n != want {
+			t.Errorf("%q is %d times in %q, want %d", text, n, err, want)
+		}
+	}
+	// classified is one error, although it has two parts.
+	classified := func(ctx context.Context) (int, error) {
+		<-ctx.Done()
+		return 0, fmt.Errorf("%w: %w", errors.New("[fetch]"), ctx.Err())
+	}
+	for _, tc := range []struct {
+		name           string
+		f              func(context.Context) (int, error)
+		a, b, c, fetch int // how often each mark is in the error
+	}{
+		{"nested", nested, 1, 1, 0, 0},
+		{"nested and wrapped", wrapped, 1, 1, 1, 0},
+		{"a cancel with a name of its own", classified, 0, 0, 0, 0},
+	} {
+		for _, cause := range []string{"the parent", "a panic"} {
+			for _, returned := range []bool{false, true} {
+				check.Bubble(t, fmt.Sprintf("%s, canceled by %s, returned by the body: %v", tc.name, cause, returned), func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					_, err := tick.RunAll(ctx, 2, func(g *tick.Group) (int, error) {
+						task := g.Go("nested", tc.f)
+						synctest.Wait()
+						if cause == "the parent" {
+							cancel()
+						} else {
+							g.Go("panics", check.Panicking("p"))
+						}
+						if _, err := task.Wait(); returned {
+							return 0, err
+						}
+						return 0, nil
+					})
+					if cause == "the parent" {
+						check.Is(t, err, context.Canceled)
+					} else {
+						check.PanicError(t, err, "panics", "p")
+					}
+					count(t, err, "[a]", tc.a)
+					count(t, err, "[b]", tc.b)
+					if !returned { // the body may add to the cancel
+						count(t, err, "[c]", tc.c)
+						count(t, err, "[fetch]", tc.fetch)
+					}
+				})
+			}
+		}
+	}
+}
+
+// After a panic, the body returns an old failure, a refusal and a new panic.
+func TestNewPanicBesideARefusal(t *testing.T) {
+	check.Bubble(t, "is in the error", func(t *testing.T) {
+		_, err := tick.RunAll(t.Context(), 1, func(g *tick.Group) (int, error) {
+			_, failure := g.Go("bad", check.Failure(check.ErrBoom)).Wait()
+			_, _ = g.Go("panics", check.Panicking("p")).Wait()
+			_, refusal := g.Go("late", check.Value(1)).Wait()
+			_, nested := tick.Run(context.Background(), 1, func(*tick.Group) (int, error) { panic("new") })
+			return 0, fmt.Errorf("body: %w", errors.Join(failure, refusal, nested))
+		})
+		if !strings.Contains(err.Error(), "panicked: new") {
+			t.Errorf("got %q", err)
+		}
+	})
+}
+
+// The body often joins the errors of all its tasks. That must not take minutes.
+func TestBodyJoinsManyFailures(t *testing.T) {
+	const n = 100_000
+	for name, order := range map[string]func([]error){"in order": func([]error) {}, "backwards": slices.Reverse[[]error]} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			_, err := tick.RunAll(t.Context(), 4, func(g *tick.Group) (int, error) {
+				tasks := make([]*tick.Task[int], n)
+				for i := range tasks {
+					tasks[i] = g.Go("t", check.Failure(fmt.Errorf("[%d]", i)))
+				}
+				errs := make([]error, n)
+				for i, task := range tasks {
+					_, errs[i] = task.Wait()
+				}
+				order(errs)
+				return 0, errors.Join(errs[:n/2]...)
+			})
+			if got := strings.Count(err.Error(), "["); got != n {
+				t.Errorf("%d errors, want %d", got, n)
+			}
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("took %v", d)
+			}
+		})
+	}
 }

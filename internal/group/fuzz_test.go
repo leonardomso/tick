@@ -54,7 +54,7 @@ const (
 	endings
 )
 
-var errA, errB, errParent = errors.New("[a]"), errors.New("[b]"), errors.New("[parent]")
+var errA, errB, errOwn, errParent = errors.New("[a]"), errors.New("[b]"), errors.New("[own]"), errors.New("[parent]")
 
 // finish ends a function in the way how.
 func finish(how, i int) (int, error) {
@@ -76,12 +76,21 @@ func mark(how, i int) string {
 	return [endings]string{"", "[a]", "[b]", fmt.Sprintf("[p%d]", i), fmt.Sprintf("Goexit: %q", fmt.Sprint("t", i))}[how]
 }
 
+// What a task returns after a cancel.
+const (
+	stopErr   = 1 + iota // ctx.Err()
+	stopCause            // the cause
+	stopJoins            // ctx.Err() and an error of its own, as a nested RunAll does
+	stopWraps            // the same, with a text around it
+	stopChoices
+)
+
 // refTask is a task, or an item of a Map.
 type refTask struct {
 	i      int
 	took   time.Duration
 	how    int
-	stops  int // 0: it ignores a cancel. 1, 2: it returns ctx.Err() or the cause
+	stops  int // what it returns after a cancel, or 0 if it ignores that
 	start  time.Duration
 	end    time.Duration // of the function, without a cancel
 	ran    bool
@@ -90,7 +99,7 @@ type refTask struct {
 }
 
 func randomTask(s *script, i int) *refTask {
-	return &refTask{i: i, took: s.pause(), how: s.below(endings), stops: s.below(3)}
+	return &refTask{i: i, took: s.pause(), how: s.below(endings), stops: s.below(stopChoices)}
 }
 
 func (r *refTask) run(ctx context.Context) (int, error) {
@@ -104,10 +113,16 @@ func (r *refTask) run(ctx context.Context) (int, error) {
 	case <-timer.C:
 		return finish(r.how, r.i)
 	case <-ctx.Done():
-		if r.stops == 1 {
+		switch r.stops {
+		case stopErr:
 			return 0, ctx.Err()
+		case stopCause:
+			return 0, context.Cause(ctx)
+		case stopJoins:
+			return 0, errors.Join(ctx.Err(), errOwn)
+		default:
+			return 0, fmt.Errorf("nested: %w", errors.Join(errOwn, ctx.Err()))
 		}
-		return 0, context.Cause(ctx)
 	}
 }
 
@@ -155,8 +170,12 @@ func (r *reference) stop(failed bool) {
 	}
 	r.ended, r.failed = true, failed
 	for _, t := range slices.Clone(r.running) {
-		if t.stops != 0 {
+		switch t.stops {
+		case 0:
+		case stopErr, stopCause:
 			r.end(t, "echo")
+		default:
+			r.end(t, errOwn.Error())
 		}
 	}
 }
@@ -437,7 +456,7 @@ func checkError(t *testing.T, p *program, want *reference, errs []error, err err
 		t.Errorf("got %q, want no error", err)
 	}
 	text := err.Error()
-	for _, m := range []string{"[a]", "[b]", "[body]", "[pb]"} {
+	for _, m := range []string{"[a]", "[b]", "[own]", "[body]", "[pb]"} {
 		checkCount(t, text, m, want.errs, extra)
 	}
 	for i := range errs {

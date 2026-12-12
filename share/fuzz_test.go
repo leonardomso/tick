@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -255,14 +256,15 @@ func outcomeOf(t *testing.T, err error) outcome {
 }
 
 // runProgram runs p with real Shares. The odd keys and the even keys have a
-// Share each.
+// Share each. It has no sync.WaitGroup: Go 1.27 keeps 32 bytes for each one that
+// is used in a bubble, and a long fuzz run then has no memory left.
 func runProgram(t *testing.T, p *program, reports *check.Reports) []reply {
 	t.Helper()
 	var (
 		mu     sync.Mutex
 		counts [4]int
 		shares [2]*share.Share[int, int]
-		live   sync.WaitGroup
+		live   atomic.Int32
 	)
 	ends := map[outcome]func(context.Context) (int, error){
 		failure:  check.Failure(check.ErrBoom),
@@ -271,7 +273,7 @@ func runProgram(t *testing.T, p *program, reports *check.Reports) []reply {
 	}
 	f := func(ctx context.Context, key int) (int, error) {
 		live.Add(1)
-		defer live.Done()
+		defer live.Add(-1)
 		mu.Lock()
 		counts[key]++
 		val := key*100 + counts[key]
@@ -304,9 +306,10 @@ func runProgram(t *testing.T, p *program, reports *check.Reports) []reply {
 	}
 	start := time.Now()
 	replies := make([]reply, len(p.callers))
-	var callers sync.WaitGroup
+	done := make(chan struct{})
 	for i, c := range p.callers {
-		callers.Go(func() {
+		go func() {
+			defer func() { done <- struct{}{} }()
 			ctx := tick.WithHook(context.Background(), reports.Hook())
 			if c.leaves > 0 {
 				var cancel context.CancelFunc
@@ -316,12 +319,14 @@ func runProgram(t *testing.T, p *program, reports *check.Reports) []reply {
 			time.Sleep(c.start)
 			val, err := shares[c.key%2].Do(ctx, c.key)
 			replies[i] = reply{outcomeOf(t, err), val, time.Since(start)}
-		})
+		}()
 	}
-	callers.Wait()
-	end := time.Now()
-	live.Wait()
-	check.Elapsed(t, end, 0) // no call outlives its callers
+	for range p.callers {
+		<-done
+	}
+	if n := live.Load(); n != 0 {
+		t.Errorf("%d calls outlive their callers", n)
+	}
 	return replies
 }
 

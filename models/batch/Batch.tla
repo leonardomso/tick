@@ -141,16 +141,20 @@ GiveUp(c) ==
   /\ pc' = [pc EXCEPT ![c] = "leaving"]
   /\ UNCHANGED <<ended, in, got, queueVars, timerVars, batchVars, workerVars, drainVars, shutdownVars>>
 
-\* abandon, under the lock.
+\* abandon, under the lock, with remove. A full batch that nobody waits for is
+\* forgotten. The current one can still get callers.
 Abandon(c) ==
   LET b == in[c]
       early == bpc[b] \in {"open", "ready"} \/ (Mistake = "abandon" /\ bpc[b] # "done")
+      gone  == bpc[b] = "ready" /\ Mistake # "keep" /\ \A i \in 1..Len(items[b]) : items[b][i] \in left[b] \cup {c}
   IN
   /\ pc[c] = "leaving"
   /\ pc' = [pc EXCEPT ![c] = "out"]
   /\ got' = [got EXCEPT ![c] = IF early THEN "not started" ELSE IF bpc[b] = "done" THEN Answer(c) ELSE "left"]
   /\ left' = IF early THEN [left EXCEPT ![b] = @ \cup {c}] ELSE left
-  /\ UNCHANGED <<ended, in, queueVars, timerVars, items, sent, bpc, outcome, calls, workerVars, drainVars, shutdownVars>>
+  /\ ready' = IF gone THEN SelectSeq(ready, LAMBDA r : r # b) ELSE ready
+  /\ bpc' = IF gone THEN [bpc EXCEPT ![b] = "forgotten"] ELSE bpc
+  /\ UNCHANGED <<ended, in, closed, current, due, timerVars, items, sent, outcome, calls, workerVars, drainVars, shutdownVars>>
 
 \* The owner of the context ends it.
 EndContext(c) ==
@@ -306,7 +310,7 @@ Started(b) == bpc[b] \in {"running", "returned"} \/ outcome[b] \in {"ok", "faile
 
 TypeOK ==
   /\ pc \in [Callers -> {"new", "waiting", "leaving", "out"}]
-  /\ bpc \in [Callers -> {"none", "open", "ready", "taken", "running", "returned", "finished", "done"}]
+  /\ bpc \in [Callers -> {"none", "open", "ready", "taken", "running", "returned", "finished", "done", "forgotten"}]
   /\ spc \in [Shutdowns -> {"new", "waiting", "stopped", "done"}]
   /\ current \in Callers \cup {None}
   /\ timer => (Wait /\ current # None)
@@ -337,10 +341,14 @@ NotEarly ==
 \* A batch that can start, and a free place under the limit, never wait for each other.
 NoIdlePlace == (ready # <<>> \/ due) => running >= Limit \/ loops > 0
 
+\* Each batch that waits for the limit has a caller. So a function that hangs does not
+\* make the list grow without end. Only Shutdown can add one that has no caller.
+NoneWaitsForNobody == closed \/ \A i \in 1..Len(ready) : Kept(ready[i]) # <<>>
+
 Returned(s) == spc[s] = "done"
 NothingLeft ==
   (\E s \in Shutdowns : Returned(s)) =>
-    running = 0 /\ ready = <<>> /\ current = None /\ \A b \in Callers : bpc[b] \in {"none", "done"}
+    running = 0 /\ ready = <<>> /\ current = None /\ \A b \in Callers : bpc[b] \in {"none", "done", "forgotten"}
 
 \* nil means that no batch was dropped, and none stopped because of the cancel.
 NilIsTrue ==

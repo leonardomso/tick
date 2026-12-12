@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -158,12 +159,12 @@ func (b *Batcher[T, R]) add(ctx context.Context, item T) (*batch[T, R], int, err
 func (b *Batcher[T, R]) abandon(ctx context.Context, c *batch[T, R], i int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	early := !c.started
+	if early {
+		b.remove(c, i)
+	}
 	b.callerStep("Abandon", c, i)
-	if !c.started {
-		c.canceled = append(c.canceled, i)
-		var none T
-		c.items[i] = none // the batch may wait for a long time
-		c.callers--
+	if early {
 		return core.NotStarted(b.name, core.Canceled(ctx))
 	}
 	select {
@@ -171,6 +172,22 @@ func (b *Batcher[T, R]) abandon(ctx context.Context, c *batch[T, R], i int) erro
 		return nil
 	default:
 		return fmt.Errorf("tick: batch %q is still running: %w", b.name, core.Canceled(ctx))
+	}
+}
+
+// remove takes the ith caller out of c, which has not started. If c was full and
+// nobody is left, c goes too. Otherwise such batches would fill the memory while f
+// hangs. The current batch stays, because it still takes items. b.mu is held.
+func (b *Batcher[T, R]) remove(c *batch[T, R], i int) {
+	c.canceled = append(c.canceled, i)
+	var none T
+	c.items[i] = none // the batch may wait for a long time
+	c.callers--
+	if c.callers > 0 {
+		return
+	}
+	if at := slices.Index(b.ready, c); at >= 0 {
+		b.ready = slices.Delete(b.ready, at, at+1)
 	}
 }
 

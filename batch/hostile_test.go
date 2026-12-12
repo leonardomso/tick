@@ -13,6 +13,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"weak"
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/batch"
@@ -416,5 +417,75 @@ func TestBatcherReleasesAnItem(t *testing.T) {
 			}
 		}
 		t.Fatalf("%d of %d items are free", freed.Load(), callers)
+	})
+}
+
+func TestBatcherForgetsABatch(t *testing.T) {
+	check.Bubble(t, "that all its callers have left, also while the service hangs", func(t *testing.T) {
+		release := make(chan struct{})
+		b := batch.New("b", func(_ context.Context, items []int) ([]int, error) { <-release; return items, nil }, 2, 0, 1)
+		defer check.Shutdown(t, b)
+		defer close(release)
+		go func() { _, _ = b.Do(t.Context(), 0) }()
+		synctest.Wait()
+		hooks := make([]weak.Pointer[tick.Hook], 10) // a batch keeps the hook of its first caller
+		for i := range hooks {
+			hook := &tick.Hook{Panicked: func(context.Context, *tick.PanicError) {}}
+			hooks[i] = weak.Make(hook)
+			ctx, cancel := context.WithCancel(tick.WithHook(t.Context(), hook))
+			_, errs, wg := doAll(ctx, b, 2)
+			cancel()
+			wg.Wait()
+			check.Is(t, errs[0], tick.ErrNotStarted)
+			check.Is(t, errs[1], tick.ErrNotStarted)
+		}
+		runtime.GC()
+		kept := 0
+		for _, hook := range hooks {
+			if hook.Value() != nil {
+				kept++
+			}
+		}
+		if kept != 0 {
+			t.Fatalf("%d of %d batches are still there", kept, len(hooks))
+		}
+	})
+	check.Bubble(t, "and no other one", func(t *testing.T) {
+		release := make(chan struct{})
+		var got [][]int
+		b := batch.New("b", func(_ context.Context, items []int) ([]int, error) {
+			<-release
+			got = append(got, slices.Clone(items))
+			return items, nil
+		}, 2, 0, 1)
+		defer check.Shutdown(t, b)
+		go func() { _, _ = b.Do(t.Context(), 0) }()
+		synctest.Wait()
+		// The batches that wait are {1, 2}, {3, 4}, {5, 6} and {7, 8}.
+		var wg sync.WaitGroup
+		leave, cancel := context.WithCancel(t.Context())
+		for i := 1; i <= 8; i++ {
+			leaves := i == 3 || i == 4 || i == 5 || i == 7 || i == 8
+			wg.Go(func() {
+				ctx := t.Context()
+				if leaves {
+					ctx = leave
+				}
+				v, err := b.Do(ctx, i)
+				if leaves {
+					check.Is(t, err, tick.ErrNotStarted)
+				} else if v != i || err != nil {
+					t.Errorf("Do(%d) = %d, %v", i, v, err)
+				}
+			})
+			synctest.Wait()
+		}
+		cancel()
+		synctest.Wait()
+		close(release)
+		wg.Wait()
+		if want := [][]int{{0}, {1, 2}, {6}}; !slices.EqualFunc(got, want, slices.Equal) {
+			t.Fatalf("calls %v, want %v", got, want)
+		}
 	})
 }

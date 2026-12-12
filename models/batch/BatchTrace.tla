@@ -51,6 +51,6 @@ Spec == Init /\ [][Next]_<<B!vars, n>>
 
 Promises ==
   /\ B!TypeOK /\ B!LimitKept /\ B!SizeKept /\ B!IdleOnce /\ B!OwnResult /\ B!OneCall
-  /\ B!NotStartedIsTrue /\ B!NeverForNobody /\ B!NotEarly /\ B!NoIdlePlace
+  /\ B!NotStartedIsTrue /\ B!NeverForNobody /\ B!NotEarly /\ B!NoIdlePlace /\ B!NoneWaitsForNobody
   /\ B!NothingLeft /\ B!NilIsTrue /\ B!ErrorIsTrue
 =============================================================================

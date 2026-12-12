@@ -8,9 +8,12 @@
 \* Checked with everystate 0.4.10, with every promise below:
 \*
 \*   items  limits   states found
-\*   3      1, 2     1,090,318 (Stream.cfg, and StreamBlocks.cfg, in which items may block)
+\*   3      1, 2     1,090,318   Stream.cfg, and StreamBlocks.cfg, in which items may block
+\*   3      3        7,165,736   LargeStreamShort.cfg
+\*   4      1, 2     1,872,729   LargeStream.cfg
+\*   4      3        21,069,134  LargeStreamThree.cfg, only the invariants
 \*
-\* LargeStream.cfg has 4 items. Larger sizes run with -simulate and Stream.simulate.
+\* Larger sizes run with -simulate and Stream.simulate.
 EXTENDS Integers, FiniteSets
 
 CONSTANTS

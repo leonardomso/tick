@@ -1,0 +1,179 @@
+package tick
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// ErrBreakerOpen is in the error of a call that a [Breaker] refused because it
+// is open. The call did not run, so the error also matches [ErrNotStarted].
+var ErrBreakerOpen = errors.New("tick: breaker open")
+
+// errRefused is shared by all refused calls, so that refusing allocates nothing.
+var errRefused = fmt.Errorf("%w: %w", ErrNotStarted, ErrBreakerOpen)
+
+// BreakerPolicy says when a [Breaker] opens and for how long.
+type BreakerPolicy struct {
+	// Failures is the number of failures in a row that open the breaker. It
+	// must be at least 1.
+	Failures int
+	// Cooldown is how long the breaker stays open before it lets one trial
+	// call pass. It must be above 0.
+	Cooldown time.Duration
+	// FailIf reports whether an error counts as a failure. If it is nil, every
+	// error does. An error that does not count is a success: the service
+	// answered. A panic and a [PanicError] always count.
+	FailIf func(error) bool
+}
+
+type breakerState uint8
+
+const (
+	breakerClosed breakerState = iota // calls pass
+	breakerOpen                       // calls are refused, until the cooldown ends
+	breakerTrial                      // one trial call is running; the others are refused
+)
+
+type breakerOutcome uint8
+
+const (
+	breakerFailed    breakerOutcome = iota // the zero value, so that a panic or Goexit fails
+	breakerSucceeded                       // the service answered
+	breakerIgnored                         // no news: the context ended, or the work never ran
+)
+
+// Breaker stops calls to a service that keeps failing. After policy.Failures
+// failures in a row it opens, and refuses calls without running them. After
+// policy.Cooldown it lets one trial call pass: if that succeeds the breaker
+// closes, and if it fails the breaker opens for another cooldown.
+//
+// Wrap tasks with [Breaker.Wrap]. Tasks that share a Breaker share its state,
+// even if their result types differ. A Breaker is safe for concurrent use, and
+// starts no goroutine and no timer. Create it with [NewBreaker]; it must not be
+// copied.
+type Breaker struct {
+	policy BreakerPolicy
+
+	mu       sync.Mutex
+	state    breakerState
+	failures int       // in a row, while closed
+	until    time.Time // end of the cooldown, while open
+	// epoch changes with every state change. A result from a call that
+	// started in an earlier epoch is stale, and is dropped.
+	epoch uint64
+}
+
+// NewBreaker returns a closed breaker. It panics if policy.Failures is below 1
+// or policy.Cooldown is not above 0.
+func NewBreaker(policy BreakerPolicy) *Breaker {
+	if policy.Failures < 1 {
+		panic(fmt.Sprintf("tick: BreakerPolicy.Failures must be at least 1, got %d", policy.Failures))
+	}
+	if policy.Cooldown <= 0 {
+		panic(fmt.Sprintf("tick: BreakerPolicy.Cooldown must be above 0, got %v", policy.Cooldown))
+	}
+	return &Breaker{policy: policy}
+}
+
+// Wrap returns a task that calls f if the breaker lets it, and otherwise
+// returns an error that matches [ErrBreakerOpen] and [ErrNotStarted].
+//
+// A success sets the count of failures back to 0. A call that ended because its
+// own context ended counts as neither, and so does an error that matches
+// [ErrNotStarted], for example from a [RateLimiter] inside f. If such a call
+// was the trial, the next call becomes the trial. A deadline that f sets
+// itself, for example with [Timeout], is a failure. A panic or a
+// [runtime.Goexit] in f is a failure whatever FailIf says, and goes on
+// unchanged. So is a returned error that contains a [PanicError]. A result from
+// a call that started before the breaker last changed state is dropped.
+func (b *Breaker) Wrap[T any](f func(context.Context) (T, error)) func(context.Context) (T, error) {
+	return func(ctx context.Context) (val T, err error) {
+		epoch, ok := b.admit()
+		if !ok {
+			return val, errRefused
+		}
+		// The deferred call settles even if f panics or exits its goroutine.
+		// The outcome stays "failed" until f has returned and been judged,
+		// so that a panic in FailIf cannot leave the trial slot taken either.
+		outcome := breakerFailed
+		defer func() { b.settle(epoch, outcome) }()
+		val, err = f(ctx)
+		outcome = b.judge(ctx, err)
+		return val, err
+	}
+}
+
+// judge decides what the result of a call says about the service.
+func (b *Breaker) judge(ctx context.Context, err error) breakerOutcome {
+	switch {
+	case err == nil:
+		return breakerSucceeded
+	case panicked(ctx, err):
+		return breakerFailed
+	case echoes(ctx, err), errors.Is(err, ErrNotStarted):
+		return breakerIgnored
+	case b.policy.FailIf == nil || b.policy.FailIf(err):
+		return breakerFailed
+	}
+	return breakerSucceeded
+}
+
+// admit reports whether a call may run, and the epoch it runs in.
+func (b *Breaker) admit() (epoch uint64, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch b.state {
+	case breakerClosed:
+		return b.epoch, true
+	case breakerOpen:
+		if time.Now().Before(b.until) {
+			return 0, false
+		}
+		b.state = breakerTrial
+		b.epoch++
+		return b.epoch, true
+	}
+	return 0, false
+}
+
+// settle records the outcome of a call that ran in epoch.
+func (b *Breaker) settle(epoch uint64, outcome breakerOutcome) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if epoch != b.epoch {
+		return
+	}
+	switch b.state {
+	case breakerClosed:
+		switch outcome {
+		case breakerSucceeded:
+			b.failures = 0
+		case breakerFailed:
+			b.failures++
+			if b.failures >= b.policy.Failures {
+				b.trip()
+			}
+		}
+	case breakerTrial:
+		b.epoch++
+		switch outcome {
+		case breakerSucceeded:
+			b.state, b.failures = breakerClosed, 0
+		case breakerFailed:
+			b.trip()
+		case breakerIgnored:
+			// The cooldown has long ended, so the next call is the trial.
+			b.state = breakerOpen
+		}
+	}
+}
+
+// trip opens the breaker. The caller holds b.mu.
+func (b *Breaker) trip() {
+	b.state = breakerOpen
+	b.until = time.Now().Add(b.policy.Cooldown)
+	b.epoch++
+}

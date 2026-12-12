@@ -1,0 +1,541 @@
+package tick_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"runtime"
+	"slices"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/leonardomso/tick"
+)
+
+// limiterWait waits for a turn and returns the time of the start.
+func limiterWait(t *testing.T, r *tick.RateLimiter, start time.Time) time.Duration {
+	t.Helper()
+	wantNil(t, r.Wait(context.Background()))
+	return time.Since(start)
+}
+
+func TestRateLimiterMisuse(t *testing.T) {
+	wantPanic(t, func() { tick.NewRateLimiter(0, time.Second, 1) })
+	wantPanic(t, func() { tick.NewRateLimiter(1, 0, 1) })
+	wantPanic(t, func() { tick.NewRateLimiter(1, time.Second, 0) })
+	wantPanic(t, func() { tick.NewRateLimiter(-1, time.Second, 1) })
+}
+
+func TestRateLimiterSpreadsStarts(t *testing.T) {
+	bubble(t, "even", func(t *testing.T) {
+		r := tick.NewRateLimiter(10, time.Second, 1)
+		start := time.Now()
+		for i := range 5 {
+			if got, want := limiterWait(t, r, start), time.Duration(i)*100*time.Millisecond; got != want {
+				t.Fatalf("start %d at %v, want %v", i, got, want)
+			}
+		}
+	})
+}
+
+func TestRateLimiterBurst(t *testing.T) {
+	bubble(t, "burst then spread", func(t *testing.T) {
+		r := tick.NewRateLimiter(10, time.Second, 3)
+		start := time.Now()
+		for i := range 3 {
+			if got := limiterWait(t, r, start); got != 0 {
+				t.Fatalf("start %d of the burst at %v, want 0", i, got)
+			}
+		}
+		for i := 1; i <= 3; i++ {
+			if got, want := limiterWait(t, r, start), time.Duration(i)*100*time.Millisecond; got != want {
+				t.Fatalf("start %d after the burst at %v, want %v", i, got, want)
+			}
+		}
+	})
+	bubble(t, "quiet time refills but never past the burst", func(t *testing.T) {
+		r := tick.NewRateLimiter(10, time.Second, 3)
+		for range 3 {
+			wantNil(t, r.Wait(context.Background()))
+		}
+		time.Sleep(time.Hour)
+		start := time.Now()
+		for i := range 3 {
+			if got := limiterWait(t, r, start); got != 0 {
+				t.Fatalf("start %d of the second burst at %v, want 0", i, got)
+			}
+		}
+		if got, want := limiterWait(t, r, start), 100*time.Millisecond; got != want {
+			t.Fatalf("fourth start at %v, want %v", got, want)
+		}
+	})
+}
+
+// The slots are exact, so the rate does not drift over a long run.
+func TestRateLimiterLongRun(t *testing.T) {
+	bubble(t, "seven in a second for ten hours", func(t *testing.T) {
+		const count, hours = 7, 10
+		r := tick.NewRateLimiter(count, time.Second, 1)
+		start := time.Now()
+		total := count * hours * 3600
+		for i := range total {
+			want := time.Duration(int64(i) * int64(time.Second) / count)
+			if got := limiterWait(t, r, start); got != want {
+				t.Fatalf("start %d at %v, want %v", i, got, want)
+			}
+		}
+		// One more start is exactly the whole run away.
+		if got, want := limiterWait(t, r, start), hours*time.Hour; got != want {
+			t.Fatalf("start %d at %v, want %v", total, got, want)
+		}
+	})
+	bubble(t, "three in seven seconds with a burst", func(t *testing.T) {
+		r := tick.NewRateLimiter(3, 7*time.Second, 2)
+		start := time.Now()
+		const periods = 20000
+		var last time.Duration
+		for range periods * 3 {
+			last = limiterWait(t, r, start)
+		}
+		// The first two starts are the burst, so the last start of the run is
+		// one slot behind the schedule of a burst of 1.
+		want := time.Duration(int64(periods*3-2) * int64(7*time.Second) / 3)
+		if last != want {
+			t.Fatalf("last start at %v, want %v", last, want)
+		}
+	})
+}
+
+func TestRateLimiterExtremeSettings(t *testing.T) {
+	bubble(t, "one in a year", func(t *testing.T) {
+		const year = 365 * 24 * time.Hour
+		r := tick.NewRateLimiter(1, year, 1)
+		start := time.Now()
+		for i := range 4 {
+			if got, want := limiterWait(t, r, start), time.Duration(i)*year; got != want {
+				t.Fatalf("start %d at %v, want %v", i, got, want)
+			}
+		}
+	})
+	bubble(t, "a billion in a second", func(t *testing.T) {
+		r := tick.NewRateLimiter(1_000_000_000, time.Second, 1)
+		start := time.Now()
+		for i := range 1000 {
+			if got, want := limiterWait(t, r, start), time.Duration(i); got != want {
+				t.Fatalf("start %d at %v, want %v", i, got, want)
+			}
+		}
+	})
+	bubble(t, "more than a start in each nanosecond", func(t *testing.T) {
+		r := tick.NewRateLimiter(math.MaxInt, time.Nanosecond, 1)
+		start := time.Now()
+		for range 1000 {
+			if got := limiterWait(t, r, start); got != 0 {
+				t.Fatalf("start at %v, want no wait", got)
+			}
+		}
+	})
+	bubble(t, "largest values", func(t *testing.T) {
+		r := tick.NewRateLimiter(math.MaxInt, time.Duration(math.MaxInt64), math.MaxInt)
+		for range 100 {
+			wantNil(t, r.Wait(context.Background()))
+		}
+		// The next turn is a whole period away at most; it must not be in the
+		// past because of an overflow.
+		r = tick.NewRateLimiter(1, time.Duration(math.MaxInt64), 1)
+		wantNil(t, r.Wait(context.Background()))
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		err := r.Wait(ctx)
+		wantIs(t, err, context.DeadlineExceeded)
+		wantIs(t, err, tick.ErrNotStarted)
+	})
+	bubble(t, "huge burst", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Hour, math.MaxInt)
+		start := time.Now()
+		for range 1000 {
+			if got := limiterWait(t, r, start); got != 0 {
+				t.Fatalf("start at %v, want no wait", got)
+			}
+		}
+	})
+}
+
+func TestRateLimiterServesInOrder(t *testing.T) {
+	bubble(t, "order of arrival", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Second, 1)
+		wantNil(t, r.Wait(context.Background()))
+		var mu sync.Mutex
+		var order []int
+		var times []time.Duration
+		start := time.Now()
+		var wg sync.WaitGroup
+		for i := range 5 {
+			wg.Go(func() {
+				wantNil(t, r.Wait(context.Background()))
+				mu.Lock()
+				order = append(order, i)
+				times = append(times, time.Since(start))
+				mu.Unlock()
+			})
+			synctest.Wait() // the callers arrive one after the other
+		}
+		wg.Wait()
+		for i := range 5 {
+			if order[i] != i || times[i] != time.Duration(i+1)*time.Second {
+				t.Fatalf("order %v at %v, want 0..4 at one second each", order, times)
+			}
+		}
+	})
+}
+
+func TestRateLimiterDeadline(t *testing.T) {
+	bubble(t, "fails at once when the turn is after the deadline", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Minute, 1)
+		wantNil(t, r.Wait(context.Background()))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		err := r.Wait(ctx)
+		wantElapsed(t, start, 0)
+		wantIs(t, err, context.DeadlineExceeded)
+		wantIs(t, err, tick.ErrNotStarted)
+		if ctx.Err() != nil {
+			t.Fatal("Wait returned after the context had ended: it waited for nothing")
+		}
+	})
+	bubble(t, "waits when the turn is before the deadline", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Minute, 1)
+		wantNil(t, r.Wait(context.Background()))
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		start := time.Now()
+		wantNil(t, r.Wait(ctx))
+		wantElapsed(t, start, time.Minute)
+	})
+	bubble(t, "a failed caller takes no turn", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Minute, 1)
+		wantNil(t, r.Wait(context.Background()))
+		for range 5 {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			wantIs(t, r.Wait(ctx), context.DeadlineExceeded)
+			cancel()
+		}
+		start := time.Now()
+		wantNil(t, r.Wait(context.Background()))
+		wantElapsed(t, start, time.Minute)
+	})
+	bubble(t, "counts the callers that wait ahead", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Minute, 1)
+		wantNil(t, r.Wait(context.Background()))
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() { wantNil(t, r.Wait(context.Background())) })
+			synctest.Wait()
+		}
+		// Two callers are ahead, so the turn is in three minutes.
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+		defer cancel()
+		start := time.Now()
+		wantIs(t, r.Wait(ctx), context.DeadlineExceeded)
+		wantElapsed(t, start, 0)
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel2()
+		wantNil(t, r.Wait(ctx2))
+		wantElapsed(t, start, 3*time.Minute)
+		wg.Wait()
+	})
+}
+
+func TestRateLimiterCancel(t *testing.T) {
+	bubble(t, "a canceled caller gives its turn back", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Second, 1)
+		wantNil(t, r.Wait(context.Background()))
+		start := time.Now()
+		var mu sync.Mutex
+		got := map[string]time.Duration{}
+		var wg sync.WaitGroup
+		run := func(name string, ctx context.Context) {
+			wg.Go(func() {
+				if err := r.Wait(ctx); err != nil {
+					return
+				}
+				mu.Lock()
+				got[name] = time.Since(start)
+				mu.Unlock()
+			})
+			synctest.Wait()
+		}
+		ctxB, cancelB := context.WithCancel(context.Background())
+		run("a", context.Background())
+		run("b", ctxB)
+		run("c", context.Background())
+		run("d", context.Background())
+		cancelB()
+		wg.Wait()
+		want := map[string]time.Duration{"a": time.Second, "c": 2 * time.Second, "d": 3 * time.Second}
+		if len(got) != len(want) {
+			t.Fatalf("starts %v, want %v", got, want)
+		}
+		for k, v := range want {
+			if got[k] != v {
+				t.Fatalf("starts %v, want %v", got, want)
+			}
+		}
+	})
+	bubble(t, "the first in the queue cancels", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Second, 1)
+		wantNil(t, r.Wait(context.Background()))
+		start := time.Now()
+		ctxA, cancelA := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		wg.Go(func() { wantIs(t, r.Wait(ctxA), context.Canceled) })
+		synctest.Wait()
+		var at time.Duration
+		wg.Go(func() { wantNil(t, r.Wait(context.Background())); at = time.Since(start) })
+		synctest.Wait()
+		time.Sleep(300 * time.Millisecond)
+		cancelA()
+		wg.Wait()
+		if at != time.Second {
+			t.Fatalf("second caller started at %v, want 1s", at)
+		}
+	})
+	bubble(t, "the error has the context and its cause", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Hour, 1)
+		wantNil(t, r.Wait(context.Background()))
+		cause := errors.New("shutting down")
+		ctx, cancel := context.WithCancelCause(context.Background())
+		errc := make(chan error)
+		go func() { errc <- r.Wait(ctx) }()
+		synctest.Wait()
+		cancel(cause)
+		err := <-errc
+		wantIs(t, err, tick.ErrNotStarted)
+		wantIs(t, err, context.Canceled)
+		wantIs(t, err, cause)
+	})
+	bubble(t, "a context that has ended takes no turn", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Minute, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := r.Wait(ctx)
+		wantIs(t, err, tick.ErrNotStarted)
+		wantIs(t, err, context.Canceled)
+		start := time.Now()
+		wantNil(t, r.Wait(context.Background()))
+		wantElapsed(t, start, 0)
+	})
+	bubble(t, "a waiter in the middle cancels while the first is timing", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Second, 1)
+		wantNil(t, r.Wait(context.Background()))
+		ctxs := make([]context.CancelFunc, 3)
+		var wg sync.WaitGroup
+		for i := range 3 {
+			ctx, cancel := context.WithCancel(context.Background())
+			ctxs[i] = cancel
+			wg.Go(func() { _ = r.Wait(ctx) })
+			synctest.Wait()
+		}
+		// Tail, then middle, then first.
+		ctxs[2]()
+		ctxs[1]()
+		ctxs[0]()
+		wg.Wait()
+		start := time.Now()
+		wantNil(t, r.Wait(context.Background()))
+		wantElapsed(t, start, time.Second)
+	})
+}
+
+func TestRateLimiterWrap(t *testing.T) {
+	bubble(t, "waits, then calls", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Second, 1)
+		f := r.Wrap(func(context.Context) (int, error) { return 7, nil })
+		start := time.Now()
+		for i := range 3 {
+			v, err := f(context.Background())
+			wantNil(t, err)
+			if v != 7 {
+				t.Fatalf("got %d, want 7", v)
+			}
+			wantElapsed(t, start, time.Duration(i)*time.Second)
+		}
+	})
+	bubble(t, "shares the limiter between tasks", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Second, 1)
+		a := r.Wrap(value("a"))
+		b := r.Wrap(value(2))
+		start := time.Now()
+		_, err := a(context.Background())
+		wantNil(t, err)
+		_, err = b(context.Background())
+		wantNil(t, err)
+		wantElapsed(t, start, time.Second)
+	})
+	bubble(t, "does not call f when the wait fails", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Hour, 1)
+		wantNil(t, r.Wait(context.Background()))
+		called := false
+		f := r.Wrap(func(context.Context) (int, error) { called = true; return 1, nil })
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, err := f(ctx)
+		wantIs(t, err, tick.ErrNotStarted)
+		wantIs(t, err, context.DeadlineExceeded)
+		if called {
+			t.Fatal("f was called")
+		}
+	})
+	bubble(t, "each attempt of Retry takes a turn", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Second, 1)
+		var times []time.Duration
+		start := time.Now()
+		f := tick.Retry(tick.RetryPolicy{Attempts: 4}, r.Wrap(func(context.Context) (int, error) {
+			times = append(times, time.Since(start))
+			return 0, errBoom
+		}))
+		_, err := f(context.Background())
+		wantIs(t, err, errBoom)
+		want := []time.Duration{0, time.Second, 2 * time.Second, 3 * time.Second}
+		if fmt.Sprint(times) != fmt.Sprint(want) {
+			t.Fatalf("attempts at %v, want %v", times, want)
+		}
+	})
+}
+
+// Wait on the path where a turn is free must not allocate.
+func TestRateLimiterFreeTurnDoesNotAllocate(t *testing.T) {
+	r := tick.NewRateLimiter(1, time.Hour, math.MaxInt32)
+	ctx := context.Background()
+	if n := testing.AllocsPerRun(1000, func() { _ = r.Wait(ctx) }); n != 0 {
+		t.Fatalf("Wait allocates %v times on a free turn, want 0", n)
+	}
+	task := r.Wrap(value(1))
+	if n := testing.AllocsPerRun(1000, func() { _, _ = task(ctx) }); n != 0 {
+		t.Fatalf("a wrapped task allocates %v times on a free turn, want 0", n)
+	}
+}
+
+func TestRateLimiterRace(t *testing.T) {
+	bubble(t, "mixed outcomes", func(t *testing.T) {
+		r := tick.NewRateLimiter(50, time.Second, 4)
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		counts := map[string]int{}
+		note := func(k string) { mu.Lock(); counts[k]++; mu.Unlock() }
+		for i := range 200 {
+			var f func(context.Context) (int, error)
+			switch i % 5 {
+			case 0:
+				f = value(1)
+			case 1:
+				f = failure(errBoom)
+			case 2:
+				f = panicking("boom")
+			case 3:
+				f = func(context.Context) (int, error) { runtime.Goexit(); return 0, nil }
+			default:
+				f = value(2)
+			}
+			task := r.Wrap(f)
+			wg.Go(func() {
+				done := false
+				defer func() {
+					if v := recover(); v != nil {
+						note("panic")
+					} else if !done {
+						note("goexit")
+					}
+				}()
+				_, err := task(ctx)
+				done = true
+				switch {
+				case err == nil:
+					note("ok")
+				case errors.Is(err, tick.ErrNotStarted):
+					note("canceled")
+				default:
+					note("failed")
+				}
+			})
+		}
+		time.Sleep(time.Second)
+		cancel()
+		wg.Wait()
+		if total := counts["ok"] + counts["failed"] + counts["panic"] + counts["goexit"] + counts["canceled"]; total != 200 {
+			t.Fatalf("outcomes %v do not add up to 200", counts)
+		}
+		if counts["canceled"] == 0 || counts["ok"] == 0 || counts["panic"] == 0 || counts["goexit"] == 0 || counts["failed"] == 0 {
+			t.Fatalf("outcomes %v miss a kind", counts)
+		}
+		// The limiter is whole after all of that.
+		start := time.Now()
+		wantNil(t, r.Wait(context.Background()))
+		if time.Since(start) > time.Second {
+			t.Fatalf("limiter is stuck after cancels: waited %v", time.Since(start))
+		}
+	})
+}
+
+func ExampleRateLimiter() {
+	// Two starts in each 100ms, and never more than two at once.
+	limiter := tick.NewRateLimiter(2, 100*time.Millisecond, 2)
+	send := limiter.Wrap(func(context.Context) (string, error) { return "sent", nil })
+
+	start := time.Now()
+	for range 4 {
+		res, err := send(context.Background())
+		fmt.Println(res, err)
+	}
+	fmt.Println("took at least 100ms:", time.Since(start) >= 100*time.Millisecond)
+	// Output:
+	// sent <nil>
+	// sent <nil>
+	// sent <nil>
+	// sent <nil>
+	// took at least 100ms: true
+}
+
+func TestRateLimiterNewCallerDoesNotJumpTheQueue(t *testing.T) {
+	bubble(t, "even if a turn is free at that moment", func(t *testing.T) {
+		r := tick.NewRateLimiter(1, time.Second, 1)
+		wantNil(t, r.Wait(t.Context()))
+		var mu sync.Mutex
+		var order []int
+		wait := func(i int) {
+			wantNil(t, r.Wait(t.Context()))
+			mu.Lock()
+			order = append(order, i)
+			mu.Unlock()
+		}
+		var wg sync.WaitGroup
+		for i := range 3 {
+			wg.Go(func() { wait(i) })
+			synctest.Wait()
+		}
+		time.Sleep(1500 * time.Millisecond) // 0 has had its turn, 1 and 2 wait
+		wg.Go(func() { wait(3) })
+		wg.Wait()
+		if !slices.Equal(order, []int{0, 1, 2, 3}) {
+			t.Fatalf("got the order %v", order)
+		}
+	})
+}
+
+func TestRateLimiterDoesNotDrift(t *testing.T) {
+	bubble(t, "each start is the exact time, rounded down", func(t *testing.T) {
+		r := tick.NewRateLimiter(3, 10*time.Nanosecond, 1)
+		start := time.Now()
+		for i := range 100 {
+			wantNil(t, r.Wait(t.Context()))
+			if got := time.Since(start); got != time.Duration(i*10/3) {
+				t.Fatalf("start %d came after %v", i, got)
+			}
+		}
+	})
+}

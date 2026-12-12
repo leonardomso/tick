@@ -10,6 +10,7 @@ import (
 
 	"github.com/leonardomso/tick/internal/core"
 	"github.com/leonardomso/tick/internal/group"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // errStreamEnded is the cause of the context of a stream that its reader has
@@ -71,6 +72,7 @@ func (s *stream[T, R]) produce(items iter.Seq[T]) {
 		if s.end != nil {
 			s.group.Fail(s.end) // before close, so that the reader sees the cancel
 		}
+		s.step("Close")
 		s.queue.close()
 	}()
 	if s.wantsItem() {
@@ -81,12 +83,16 @@ func (s *stream[T, R]) produce(items iter.Seq[T]) {
 				if s.parent.Err() != nil {
 					s.end = core.NotStarted(core.Label(s.name, issued), core.Canceled(s.parent))
 				}
+				s.step("Drop")
 				break
 			}
 			if s.group.HasFailed() {
+				s.step("Drop")
 				break // while items was busy
 			}
-			s.queue.push(group.Start(s.group, s.name, issued, func(ctx context.Context) (R, error) { return s.f(ctx, item) }))
+			t := group.Start(s.group, s.name, issued, func(ctx context.Context) (R, error) { return s.f(ctx, item) })
+			s.step("Push") // before push, so that Pop comes after it
+			s.queue.push(t)
 			issued++
 			if !s.wantsItem() {
 				break
@@ -105,21 +111,36 @@ func (s *stream[T, R]) produce(items iter.Seq[T]) {
 func (s *stream[T, R]) wantsItem() bool {
 	select {
 	case s.room <- struct{}{}:
+		s.step("TakeToken")
 	case <-s.group.Context().Done():
+		s.step("SkipToken")
 	}
-	if s.group.HasFailed() {
-		return false
+	wants := !s.group.HasFailed() && (s.group.Context().Err() == nil || s.parent.Err() != nil)
+	if wants {
+		s.step("Ask")
+	} else {
+		s.step("Stop")
 	}
-	return s.group.Context().Err() == nil || s.parent.Err() != nil
+	return wants
+}
+
+// step records a step of models/stream. A normal build has nothing of it.
+func (s *stream[T, R]) step(action string) {
+	if trace.On {
+		trace.Step(s, action, nil)
+	}
 }
 
 // next waits for the next result in order. It reports false at the end of the
 // stream. An error is the last thing that next returns.
 func (s *stream[T, R]) next() (val R, more bool, err error) {
 	if t, ok := s.queue.pop(); ok {
+		s.step("Pop")
 		val, err = t.Wait()
+		s.step("Release") // before the token is free, so that TakeToken comes after it
 		<-s.room
 	} else if err = s.end; err == nil {
+		s.step("Complete")
 		return val, false, nil
 	}
 	if err == nil {
@@ -133,6 +154,7 @@ func (s *stream[T, R]) next() (val R, more bool, err error) {
 			err = core.CanceledAs(s.parent, err)
 		}
 	}
+	s.step("Show")
 	s.shown = err
 	var zero R
 	return zero, true, err

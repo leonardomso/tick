@@ -1,111 +1,84 @@
-# Design
+# Design: decisions and reasons
 
-## Goal
+What each function does is in its doc comment. This file holds why, for anyone about to change it. An entry moves only with a new decision of the owner.
 
-A package like [conc](https://github.com/sourcegraph/conc), with the features it lacks. It should make concurrent Go code safer, typed from start to finish, and easy to compose, while still reading as normal Go.
+tick handles concurrency as [conc](https://github.com/sourcegraph/conc) does, and adds what conc and [pond](https://github.com/alitto/pond) lack; [research.md](research.md) has the evidence. Effect (TypeScript) inspired the types and the composition. tick is plain Go and has no chained style.
 
-## Decided
+## Contract
 
-- The package is named `tick`, is written in Go, and stands alone.
-- It handles concurrency in the way conc does, plus what conc does not offer.
-- Effect (TypeScript) is an inspiration for type safety and composition. tick is not a port of Effect and has no chained `pipe` or `flatMap` style.
+Every part of tick keeps these four. The other documents use the names.
 
-Everything below is proposed.
+- **Owned goroutines**: a goroutine ends before the call or the owner that started it. tick cancels, then waits.
+- **Loud panics**: a panic reaches the caller as a `PanicError`. If no caller is certain to read it, it goes to `Hook.Panicked` or `slog`. `runtime.Goexit` is a failure, `ErrGoexit`.
+- **Honest cancels**: an error caused by a context matches `ctx.Err()` and `context.Cause(ctx)`. Work that never ran matches `ErrNotStarted`, and work of which a part ran does not.
+- **Chosen limits**: the caller chooses the limit of each fan-out. A setting that cannot work panics at the call.
 
-## What it adds
+## Decided by the owner
 
-| Problem with conc or pond | What tick does | Evidence |
+| Topic | Decision |
+|---|---|
+| Module path, license | `github.com/leonardomso/tick`, MIT |
+| Visibility | Private. Publishing waits for the owner |
+| Oldest Go version | 1.27, because `Group.Go` is a generic method |
+| Failed task | Fails its group and cancels the siblings, even if the caller handled the error |
+| Collecting every error | A second function, `RunAll`. A panic under it still cancels at once |
+| Task names | Required |
+| `Task.Wait` | Returns `(T, error)` |
+| Panic in the body of `Run` | Waits for the tasks, then returns a `PanicError`. After a `Goexit` in the body or a cleanup nothing can be returned, so a panic of a task is raised again |
+| A limit below 1, `Go` after `Run` returned | Panic |
+| Retry | Our own, small |
+| Metrics and traces | `Hook`, a struct of optional callbacks in the context. A struct can gain a field without breaking users. OpenTelemetry is a separate module |
+| Who builds on whom | `Map`, `Loop` and `Stream` run on a `Group`. This costs `Stream` speed, see [benchmarks.md](benchmarks.md) |
+| Second round of features | `Race`, `Hedge`, `Share`, `Breaker`, `Stream`, `Every`, `Pool.Stats`, `RateLimiter` |
+
+## Chosen while building
+
+The owner can overrule these.
+
+| Topic | Choice | Reason |
 |---|---|---|
-| A panic stays hidden until `Wait` (conc), or forever if the `Task` is ignored (pond) | Cancels the sibling tasks at once and returns a `PanicError` with the task name and stack | Prototype |
-| `Go` on a full pool stays blocked after a cancel, and the task still runs (conc) | `Go` returns at once and the task never starts | Prototype |
-| One result type for each pool | Each task has its own result type | Prototype |
-| Limits are optional | The caller must choose a limit | Prototype |
-| A loop that panics stays dead | `Loop` restarts it with a backoff, and gives up after too many panics | To build |
-| No queue (conc), or an unlimited one by default (pond) | `Pool` has a bounded queue and a clear drain on shutdown | To build |
-| Batching is written by hand | `Batcher` joins many small calls into one | To build |
-| No names, metrics or traces | Each task has a name and can be observed through a hook | To build |
+| Parent ends after all work is done | No error | Finished work is kept. An error means that something was cut short |
+| Body wraps the first failure | `Run` returns the wrapped error | Keeps what the caller added |
+| `PanicError` | Does not unwrap to the value | `panic(ctx.Err())` must not look like a cancel |
+| A panic that is only the cause of a cancel | Is not counted as a new one | Otherwise each task that stops because of it reports it again |
+| Error in a `Loop` or `Every` | Fails the group; only a panic restarts | A failed task fails its group. Expected errors belong in `Retry` |
+| Context given to `Pool.Go` | Covers the wait, the queue and the run | The normal meaning of a context |
+| `Go` after `Pool.Shutdown` | An error, not a panic | Requests that race with a shutdown are normal |
+| `Shutdown` whose context ends | Cancels, and still waits. Nil if nothing had to be cut | Owned goroutines. An error means that something was cut short |
+| `NewBatcher` | Takes a `Limit` | Chosen limits |
+| Context of a batch or a shared call | Has no values of its callers | One call serves many callers, and one tenant must not act for another |
+| `Share` | Has no `Limit` and no `Shutdown` | Calls never outnumber callers, and the last caller waits for the end |
+| Calls of a `Share` that wait for each other | The one that would close the cycle gets `ErrShareCycle` | No caller gives up on its own, so they would leak |
+| Failure in `Stream` while an earlier item runs | The earlier item still finishes | What the reader sees does not depend on timing |
+| Failure in `Hedge` | Starts no copy | That is the job of `Retry` |
+| `Breaker` and work that never ran | Counts as neither | A refusal of a rate limiter says nothing about the service |
+| `Breaker` and the context of the caller | An end of it counts as neither | A caller that gives up says nothing about the service. Use `Timeout` inside for a deadline that counts |
+| Retry of `ErrBreakerOpen` | Left to `RetryIf` | A long backoff can be meant to outlast the cooldown |
 
-## API sketch
+## How it works
 
-### Group: start, wait, done
+**Group.** `Go` hands a task to an idle worker, or starts one, or blocks on an unbuffered channel. A gate counts the body and all unfinished tasks; the last to leave closes the channel. After the body has returned, workers end instead of parking. A worker that ends gives up its slot and then looks for blocked callers, while a blocked caller announces itself and then looks for a slot. One of the two always sees the other. Keep that order.
 
-```go
-report, err := tick.Run(ctx, tick.Limit(8), func(g *tick.Group) (Report, error) {
-	user := g.Go("load-user", loadUser) // *tick.Task[User]
-	plan := g.Go("load-plan", loadPlan) // *tick.Task[Plan]
+**Task.** `exec` is the only place that calls user code for a task. It turns a panic into an error, calls the hook, and stores the result in a deferred function, because `Goexit` never returns. Callers therefore finish their own work in a deferred function too.
 
-	u, err := user.Wait()
-	if err != nil {
-		return Report{}, err
-	}
-	p, err := plan.Wait()
-	if err != nil {
-		return Report{}, err
-	}
-	return build(u, p), nil
-})
-```
+`Group.spawn` starts code of tick itself, such as a worker of `Map`. That code calls `exec` for each item, so it is not wrapped in an `exec` of its own.
 
-`Group.Go` is a generic method, which needs Go 1.27. Methods of interfaces cannot have type parameters, so `Group` is a concrete type.
+**Stream.** The reader is the body of a `RunAll` group. One more goroutine takes items, starts a task for each, and puts the tasks in a queue that the reader waits on in order. It is not a task, because it must also run if the context has already ended: only the sequence knows whether any work was cut short. It takes a token from `room` before each item, and the reader gives it back with the result.
 
-Rules:
+**Race and Hedge.** `contest` decides the winner. `Race` adds the limit, and `Hedge` the timer. The first copy of `Hedge` runs on the goroutine of the caller.
 
-1. `Run` returns only after every task it started has finished.
-2. The first failure or panic cancels the context of the group, and is the cause that `Run` returns.
-3. When the parent context ends, `Go` returns at once with a task that already holds the error.
-4. A failure, a panic and a cancel can be told apart with `errors.Is` and `errors.As`.
-5. Cleanup registered on the group runs after the tasks end, in reverse order, even after a failure.
+**Share.** Each call is a node in one graph for the whole program, and finds its node in its context. `Do` adds an edge while it waits. A caller outside any call has no node and skips the graph.
 
-### Composition
+**Shutdown.** `Pool` and `Batcher` share `drain`, which waits, cancels, and knows whether the cancel reached any work. `keep` replaces a worker whose task called `Goexit`.
 
-A task is any `func(context.Context) (T, error)`. A wrapper takes one and returns the same shape, so wrappers stack:
-
-```go
-tick.Retry(policy, tick.Timeout(2*time.Second, loadUser))
-```
-
-### Long-lived work
-
-```go
-tick.Loop(g, "writer", restartPolicy, writeOnce)
-pool := tick.NewPool("callbacks", tick.Workers(8), tick.Queue(1000))
-batch := tick.NewBatcher(saveMany, tick.MaxSize(500), tick.MaxWait(2*time.Millisecond))
-```
+**RateLimiter.** Only the first in the queue holds a timer. The next slot is a base time plus a fraction `n/count` of the period, in integers, so nothing drifts.
 
 ## Limits that Go sets
 
-- A goroutine cannot be stopped from outside. A task must watch its context.
-- The compiler does not check which errors a function returns. tick keeps the plain `error` type.
-- A task that starts another task in the same full group and waits for it will deadlock. conc has the same problem. Nested work opens its own group; document and test this, and detect it if that is cheap.
+- A goroutine cannot be stopped from outside, so a task must watch its context.
+- The compiler does not check which errors a function returns. tick keeps plain `error`.
+- A task that calls `Go` on its own full group waits until a cancel. Detecting it would cost an allocation for each task.
 
-## Known gaps in the prototype
+## Modules
 
-The prototype in [research/prototype_test.go.txt](research/prototype_test.go.txt) shows that the shape compiles and that the four behaviors marked "Prototype" work. It is not a base to ship. It does not handle:
-
-- a panic in the function passed to `Run`, which skips the wait for the tasks
-- a task that calls `runtime.Goexit`, which looks like a success with a zero value
-- `Go` called after `Run` has returned
-- a limit below 1
-- more than one failure: only the first is returned
-
-## Build order
-
-1. `Run`, `Group`, `Task` and `PanicError`.
-2. Helpers on top: typed parallel map, `Timeout`, `Retry`.
-3. `Loop` and `Pool`.
-4. `Batcher`, and the hook for metrics and traces.
-
-Each step has its tests, its benchmarks against conc, pond, `errgroup` and plain `go`, and its documentation.
-
-## Open questions
-
-Each has a recommendation.
-
-1. **Module path.** Recommended: `github.com/leonardomso/tick`. It is hard to change after a release.
-2. **License and visibility.** Recommended: MIT, private until step 1 is done.
-3. **Oldest Go version.** Recommended: 1.27, because typed tasks on one group need generic methods.
-4. **Does a failed task always fail the group?** Recommended: yes by default, with an option to collect every error instead.
-5. **Task names.** Recommended: required, since they make panics and metrics readable. The cost is one more argument on each call.
-6. **How `Wait` reports an error.** Recommended: `(T, error)`, as in normal Go. The other choice is a `Wait` that returns only the value and ends the function passed to `Run` on failure: shorter, but hidden control flow.
-7. **Retry.** Recommended: a small one of our own, to keep the core free of dependencies. The other choice is to wrap [failsafe-go](https://github.com/failsafe-go/failsafe-go).
-8. **Metrics and traces.** Recommended: one hook interface in the core, with an OpenTelemetry adapter as a separate module.
+`tickotel` (OpenTelemetry) and `bench` (conc, pond, `errgroup`) are separate modules, so that the core has no dependencies. Both reach the core through a `replace` directive. Before the first release of `tickotel`, require a released version of tick in its `go.mod`.

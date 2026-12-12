@@ -295,11 +295,13 @@ func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
 	}
 	defer t.settle(w)
 	w.started.Add(1)
-	var ctx context.Context
-	if t.ctx.Done() == nil {
+	ctx := p.drain.Ctx
+	switch {
+	case t.ctx == context.Background(): // it has no values, so this needs no new context
+	case t.ctx.Done() == nil:
 		// Only the pool can cancel this task, so it needs no context of its own.
-		ctx = &valuesContext{Context: p.drain.Ctx, values: t.ctx}
-	} else {
+		ctx = &valuesContext{Context: ctx, values: t.ctx}
+	default:
 		own := &taskContext{Context: t.ctx}
 		w.register(own)
 		defer w.unregister(own)

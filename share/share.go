@@ -11,6 +11,7 @@ import (
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/core"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // ErrCycle is in the error of [Share.Do] if the call would wait for itself. For
@@ -99,7 +100,11 @@ func (s *Share[K, T]) Do(ctx context.Context, key K) (T, error) {
 		return zero, core.NotStarted(s.name, core.Canceled(ctx))
 	}
 	caller, _ := ctx.Value(nodeKey{}).(*node)
-	c, ok := s.join(ctx, caller, key)
+	var d *int // names this Do in a trace
+	if trace.On {
+		d = new(int)
+	}
+	c, ok := s.join(ctx, caller, key, d)
 	if !ok {
 		return zero, core.NotStarted(s.name, ErrCycle)
 	}
@@ -112,24 +117,37 @@ func (s *Share[K, T]) Do(ctx context.Context, key K) (T, error) {
 		select {
 		case <-c.done: // a result that is ready wins
 		default:
-			if err := s.leave(ctx, key, c); err != nil {
+			if err := s.leave(ctx, key, c, d); err != nil {
 				return zero, err
 			}
 		}
+	}
+	if trace.On {
+		s.traceTake(d, false)
 	}
 	return c.val, c.err
 }
 
 // join returns the call for key, and starts it if there is none. It reports
 // false if caller, the call that asks, would then wait for itself.
-func (s *Share[K, T]) join(ctx context.Context, caller *node, key K) (*call[T], bool) {
+func (s *Share[K, T]) join(ctx context.Context, caller *node, key K, d *int) (*call[T], bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
 	if c := s.calls[key]; c != nil {
 		if caller != nil && !caller.wait(&c.node) {
+			if trace.On {
+				s.traceCycle(caller, key)
+			}
 			return nil, false
 		}
 		c.callers++
+		if trace.On {
+			s.traceJoin("JoinOld", caller, key, c, d)
+		}
 		return c, true
 	}
 	base := context.Background()
@@ -144,6 +162,9 @@ func (s *Share[K, T]) join(ctx context.Context, caller *node, key K) (*call[T], 
 	if self := key; self == key { // false for NaN, which a map could not delete
 		s.calls[key] = c
 	}
+	if trace.On {
+		s.traceJoin("JoinNew", caller, key, c, d)
+	}
 	go s.run(key, c)
 	return c, true
 }
@@ -152,10 +173,16 @@ func (s *Share[K, T]) run(key K, c *call[T]) {
 	ctx := c.ctx
 	// Deferred, because f and the hook may call runtime.Goexit.
 	defer func() {
+		if trace.On {
+			s.traceRun("Close", c)
+		}
 		c.cancel(nil) // release the context
 		close(c.done)
 	}()
 	defer func() {
+		if trace.On {
+			s.traceRun("Finish", c, core.Echoes(ctx, c.err))
+		}
 		s.forget(key, c) // first, so that Panicked can call Do for key
 		core.ReportAll(ctx, core.HookFrom(ctx), c.err)
 	}()
@@ -171,12 +198,15 @@ func (s *Share[K, T]) forget(key K, c *call[T]) {
 	if s.calls[key] == c {
 		delete(s.calls, key)
 	}
+	if trace.On {
+		s.traceForget(key, c)
+	}
 }
 
 // leave takes a caller out of c. The last one cancels c and waits for it. It
 // returns nil if c then ended with a result of its own, which is not thrown
 // away.
-func (s *Share[K, T]) leave(ctx context.Context, key K, c *call[T]) error {
+func (s *Share[K, T]) leave(ctx context.Context, key K, c *call[T], d *int) error {
 	err := core.Canceled(ctx)
 	s.mu.Lock()
 	c.callers--
@@ -188,12 +218,21 @@ func (s *Share[K, T]) leave(ctx context.Context, key K, c *call[T]) error {
 			delete(s.calls, key)
 		}
 	}
+	if trace.On {
+		s.traceLeave(key, c, d)
+	}
 	s.mu.Unlock()
 	if last {
+		if trace.On {
+			trace.Step(s, "Cancel", nil, traceDo(d)) // before the call can see it
+		}
 		c.cancel(err)
 		<-c.done
 		if !core.Echoes(c.ctx, c.err) {
 			return nil
+		}
+		if trace.On {
+			s.traceTake(d, true)
 		}
 		if core.Panicked(c.ctx, c.err) || errors.Is(c.err, core.ErrGoexit) {
 			// More went wrong than the cancel, for example in a hook.
@@ -242,8 +281,15 @@ func (n *node) reaches(target *node, seen map[*node]bool) bool {
 
 // unwait removes what one wait recorded.
 func (n *node) unwait(target *node) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
 	graph.Lock()
 	defer graph.Unlock()
 	i := slices.Index(n.waits, target)
 	n.waits = slices.Delete(n.waits, i, i+1)
+	if trace.On {
+		n.traceUnwait(target)
+	}
 }

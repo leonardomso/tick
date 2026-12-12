@@ -8,6 +8,7 @@ import (
 
 	"github.com/leonardomso/tick/internal/contest"
 	"github.com/leonardomso/tick/internal/core"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // Run is tick.Race.
@@ -24,6 +25,9 @@ func Run[T any](ctx context.Context, limit int, name string, tasks ...func(conte
 	for i, task := range tasks {
 		select {
 		case slots <- struct{}{}:
+			if trace.On {
+				trace.Step(c, "Slot", nil)
+			}
 		case <-c.Over():
 		}
 		if !c.Begin() {
@@ -33,7 +37,12 @@ func Run[T any](ctx context.Context, limit int, name string, tasks ...func(conte
 			break
 		}
 		wg.Go(func() {
-			defer func() { <-slots }()
+			defer func() {
+				if trace.On {
+					trace.Step(c, "Release", nil, i) // before the loop can see it
+				}
+				<-slots
+			}()
 			c.Run(i, task)
 		})
 	}

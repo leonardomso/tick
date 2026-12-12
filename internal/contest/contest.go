@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/leonardomso/tick/internal/core"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // Contest runs copies of a task until one succeeds. Race and Hedge decide
@@ -52,10 +53,20 @@ func (c *Contest[T]) IsOver() bool { return c.ctx.Err() != nil }
 func (c *Contest[T]) Begin() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
 	if c.closed || c.ctx.Err() != nil {
+		if trace.On {
+			trace.Step(c, "Refuse", nil)
+		}
 		return false
 	}
 	c.running++
+	if trace.On {
+		trace.Step(c, "Begin", nil)
+	}
 	return true
 }
 
@@ -71,7 +82,7 @@ func (c *Contest[T]) Run(i int, f func(context.Context) (T, error)) {
 // finish records the result of copy i. The first success or panic decides the
 // contest and cancels the other copies.
 func (c *Contest[T]) finish(i int, val T, err error) {
-	late, cut := false, err != nil && c.parent.Err() != nil
+	late, cut := false, c.parentCut(i, err)
 	c.mu.Lock()
 	c.running--
 	loud := core.Panicked(c.parent, err)
@@ -89,10 +100,30 @@ func (c *Contest[T]) finish(i int, val T, err error) {
 		c.setErr(i, err)
 		c.cut = c.cut || cut
 	}
+	if trace.On {
+		trace.Step(c, "Finish", trace.State{"closed": c.closed}, i)
+	}
 	c.mu.Unlock()
 	if late {
+		if trace.On {
+			trace.Step(c, "Report", nil, i)
+		}
 		core.ReportAll(c.parent, c.hook, err)
 	}
+}
+
+// parentCut reports whether copy i, whose function has just ended with err,
+// failed after the end of the parent.
+func (c *Contest[T]) parentCut(i int, err error) bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
+	cut := err != nil && c.parent.Err() != nil
+	if trace.On {
+		c.traceEnd(i, err, cut)
+	}
+	return cut
 }
 
 // close decides the contest. c.mu is held.
@@ -129,6 +160,9 @@ func (c *Contest[T]) Skip(i int) {
 	defer c.mu.Unlock()
 	if !c.closed {
 		c.setErr(i, core.NotStarted(core.Label(c.name, i), core.Canceled(c.parent)))
+	}
+	if trace.On {
+		trace.Step(c, "Skip", trace.State{"closed": c.closed}, i)
 	}
 }
 

@@ -43,7 +43,7 @@ type Drain struct {
 	Ctx    context.Context // of the work; canceled if Shutdown cannot wait
 	Idle   chan struct{}   // the owner closes it when no work is left and none can come
 	cancel context.CancelCauseFunc
-	cut    atomic.Bool // the cancel reached some work
+	cut    atomic.Bool // the cancel came before some work was complete
 }
 
 // NewDrain returns the drain of an owner that can have work.
@@ -52,10 +52,12 @@ func NewDrain() *Drain {
 	return &Drain{Ctx: ctx, Idle: make(chan struct{}), cancel: cancel}
 }
 
-// NoteCut must be called for work that was dropped or has ended. It records
-// whether the cancel came before that.
-func (d *Drain) NoteCut() {
-	if d.Ctx.Err() != nil {
+// NoteCut must be called for work that was dropped or has ended. err says why it
+// was dropped, or is the error with which it ended. Work that ended without an
+// error is complete, so a cancel did not cut it. For an error after the cancel
+// nobody can know if the cancel is the reason, so that work counts as cut.
+func (d *Drain) NoteCut(err error) {
+	if err != nil && d.Ctx.Err() != nil {
 		d.cut.Store(true)
 	}
 }

@@ -76,7 +76,12 @@ If you ignore the task, nobody reads its error. Handle the error inside the func
 
 Call `Shutdown` once, when no more work will come. It refuses new tasks and finishes the tasks in the queue.
 
-Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the running tasks, drops the tasks in the queue, and returns an error. It still waits for the running tasks, so they must watch their context.
+Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the running tasks and drops the tasks in the queue. It still waits for the running tasks, so they must watch their context.
+
+| What happened after the cancel | `Shutdown` returns |
+|---|---|
+| Each task returned without an error, and the queue was empty | nil |
+| A task failed, or a task in the queue was dropped | An error |
 
 A task must not call `Shutdown` of its own pool, because it would wait for itself.
 

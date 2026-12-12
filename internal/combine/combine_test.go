@@ -244,7 +244,7 @@ func TestEveryShutdownReportsACut(t *testing.T) {
 		cutTwice(t, p)
 	})
 	check.Bubble(t, "Batcher", func(t *testing.T) {
-		b := batch.New("b", func(ctx context.Context, n []int) ([]int, error) { <-ctx.Done(); return n, nil }, 1, 0, 1)
+		b := batch.New("b", func(ctx context.Context, n []int) ([]int, error) { <-ctx.Done(); return n, ctx.Err() }, 1, 0, 1)
 		go func() { _, _ = b.Do(t.Context(), 1) }()
 		synctest.Wait()
 		cutTwice(t, b)

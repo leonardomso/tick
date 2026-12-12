@@ -214,7 +214,9 @@ func (p *Pool) leave() {
 //
 // If ctx ends first, Shutdown cancels the running tasks and drops the tasks in
 // the queue. It still waits for the running tasks, so that no goroutine stays
-// behind. It returns an error if it canceled or dropped a task.
+// behind. It returns an error if it dropped a task, or if a task failed after the
+// cancel. A task that still returns without an error was not cut. If all of them
+// do, Shutdown returns nil.
 //
 // You can call Shutdown more than once. Each call returns an error if one of
 // them cut work. A task of the pool must not call it, because it would wait for
@@ -259,8 +261,8 @@ func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
 		return
 	}
 	if p.drain.Ctx.Err() != nil {
-		p.drain.NoteCut()
-		t.refuse(p, context.Cause(p.drain.Ctx))
+		p.drain.NoteCut(ErrClosed)
+		t.refuse(p, ErrClosed)
 		return
 	}
 	defer t.settle(w)
@@ -284,9 +286,10 @@ func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
 
 func (t *poolTask[T]) settle(w *poolWorker) {
 	defer t.release() // deferred, since Hook.Panicked may call runtime.Goexit
-	w.pool.drain.NoteCut()
+	err := core.ErrorOf(&t.Task)
+	w.pool.drain.NoteCut(err)
 	// Count before release, which wakes the callers that wait for the task.
-	if err := core.ErrorOf(&t.Task); err != nil {
+	if err != nil {
 		w.failed.Add(1)
 		core.ReportAll(t.ctx, t.hook, err)
 	} else {

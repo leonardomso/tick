@@ -290,14 +290,36 @@ func TestHookInsideBatch(t *testing.T) {
 }
 
 func TestBatcherShutdownCutsOneBatch(t *testing.T) {
-	check.Bubble(t, "is an error", func(t *testing.T) {
-		b := batch.New("b", func(ctx context.Context, n []int) ([]int, error) { <-ctx.Done(); return n, nil }, 1, 0, 1)
-		go func() { _, _ = b.Do(t.Context(), 1) }()
-		synctest.Wait()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		check.Is(t, b.Shutdown(ctx), context.DeadlineExceeded)
-	})
+	for _, tt := range []struct {
+		name string
+		f    func(context.Context, []int) ([]int, error)
+		cut  bool
+	}{
+		{"that finishes after the cancel is not cut", func(_ context.Context, n []int) ([]int, error) { return n, nil }, false},
+		{"that returns the cause is cut", func(ctx context.Context, _ []int) ([]int, error) { return nil, context.Cause(ctx) }, true},
+		{"that fails after the cancel is cut", func(context.Context, []int) ([]int, error) { return nil, check.ErrBoom }, true},
+		{"that returns too few results is cut", func(context.Context, []int) ([]int, error) { return nil, nil }, true},
+		{"that calls Goexit is cut", func(context.Context, []int) ([]int, error) { runtime.Goexit(); return nil, nil }, true},
+	} {
+		check.Bubble(t, tt.name, func(t *testing.T) {
+			b := batch.New("b", func(ctx context.Context, n []int) ([]int, error) { <-ctx.Done(); return tt.f(ctx, n) }, 1, 0, 1)
+			go func() { _, _ = b.Do(t.Context(), 1) }()
+			synctest.Wait()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			err := b.Shutdown(ctx)
+			again := b.Shutdown(t.Context()) // each call gives the same answer
+			if !tt.cut {
+				check.Nil(t, err)
+				check.Nil(t, again)
+				return
+			}
+			check.Is(t, err, context.DeadlineExceeded)
+			if again == nil {
+				t.Fatal("the second Shutdown does not report the cut")
+			}
+		})
+	}
 }
 
 func ExampleBatcher() {

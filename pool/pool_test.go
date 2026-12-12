@@ -210,6 +210,40 @@ func TestPoolShutdown(t *testing.T) {
 	})
 }
 
+func TestPoolShutdownCutsOneTask(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		f    func(context.Context) (int, error)
+		cut  bool
+	}{
+		{"that finishes after the cancel is not cut", check.Value(1), false},
+		{"that returns the cause is cut", func(ctx context.Context) (int, error) { return 0, context.Cause(ctx) }, true},
+		{"that fails after the cancel is cut", check.Failure(check.ErrBoom), true},
+		{"that calls Goexit is cut", func(context.Context) (int, error) { runtime.Goexit(); return 0, nil }, true},
+	} {
+		check.Bubble(t, tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			time.AfterFunc(time.Second, cancel)
+			for _, parent := range []context.Context{t.Context(), context.Background()} { // with and without a Done channel
+				p := pool.New("p", 1, 1)
+				p.Go(parent, func(ctx context.Context) (int, error) { <-ctx.Done(); return tt.f(ctx) })
+				synctest.Wait()
+				err := p.Shutdown(ctx)
+				again := p.Shutdown(t.Context()) // each call gives the same answer
+				if !tt.cut {
+					check.Nil(t, err)
+					check.Nil(t, again)
+					continue
+				}
+				check.Is(t, err, context.Canceled)
+				if again == nil {
+					t.Fatal("the second Shutdown does not report the cut")
+				}
+			}
+		})
+	}
+}
+
 // detached is a context of a user that keeps the values of a request, but not
 // its end. Some programs wrote this before context.WithoutCancel existed.
 type detached struct{ context.Context }

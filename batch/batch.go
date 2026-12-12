@@ -274,8 +274,8 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 		return
 	}
 	if b.drain.Ctx.Err() != nil {
-		b.drain.NoteCut()
-		c.err = core.NotStarted(b.name, context.Cause(b.drain.Ctx))
+		b.drain.NoteCut(ErrClosed)
+		c.err = core.NotStarted(b.name, ErrClosed)
 		return
 	}
 	ctx := b.drain.Ctx
@@ -283,7 +283,7 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 		ctx = tick.WithHook(ctx, c.hook)
 	}
 	defer func() {
-		b.drain.NoteCut()
+		b.drain.NoteCut(c.err)
 		c.items = nil // a caller may take long to read its result
 		core.ReportAll(ctx, c.hook, c.err)
 	}()
@@ -308,8 +308,9 @@ func (b *Batcher[T, R]) checkIdle() {
 // the items that wait at once. It returns nil when all batches have ended.
 //
 // If ctx ends first, Shutdown cancels the running batches and drops the others.
-// It still waits for the running ones. It returns an error if it canceled or
-// dropped a batch.
+// It still waits for the running ones. It returns an error if it dropped a
+// batch, or if a batch failed after the cancel. A batch that still returns
+// without an error was not cut. If all of them do, Shutdown returns nil.
 //
 // You can call Shutdown more than once. Each call returns an error if one of
 // them cut work. The function of the batcher must not call it, because it would

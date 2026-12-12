@@ -10,6 +10,7 @@ import (
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/core"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // RateLimiter allows count starts in each per, spread evenly. After a quiet
@@ -27,7 +28,7 @@ type RateLimiter struct {
 	// The slot after the last start is at base + n*per/count, in nanoseconds
 	// since origin. Keeping n below count and moving base by a whole period
 	// whenever n reaches count makes every slot exact: a rounded interval
-	// would drift.
+	// would drift. If the new base does not fit, n grows instead.
 	base int64
 	n    uint64
 	// Callers that have to wait, in the order of their arrival.
@@ -45,6 +46,10 @@ type waiter struct {
 // NewRateLimiter returns a limiter that allows count starts in each per. After
 // a quiet time it allows up to burst starts at once. A burst of 1 spreads the
 // starts evenly. It panics if count, per or burst is below 1.
+//
+// A burst comes on top of the rate. So at most count + burst - 1 calls start in
+// one period. If a service counts the calls in each period, choose count and
+// burst so that this sum is within its quota.
 func NewRateLimiter(count int, per time.Duration, burst int) *RateLimiter {
 	if count < 1 {
 		panic(fmt.Sprintf("tick: rate limiter count must be at least 1, got %d", count))
@@ -82,12 +87,14 @@ func (r *RateLimiter) Wait(ctx context.Context) error {
 	// The path with no waiting must not allocate.
 	if r.head == nil && r.ready(now) {
 		r.take(now)
+		r.trace("Pass", now, nil)
 		r.mu.Unlock()
 		return nil
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		turn := max(now, r.turn(now, r.waiting))
 		if turn >= int64(dl.Sub(r.origin)) {
+			r.trace("Refuse", now, nil)
 			r.mu.Unlock()
 			return fmt.Errorf("%w: rate limiter: the turn is in %v, after the deadline: %w",
 				tick.ErrNotStarted, time.Duration(turn-now), context.DeadlineExceeded)
@@ -96,6 +103,7 @@ func (r *RateLimiter) Wait(ctx context.Context) error {
 	w := &waiter{wake: make(chan struct{}, 1)}
 	r.push(w)
 	first := r.head == w
+	r.trace("Push", now, w)
 	r.mu.Unlock()
 
 	if !first {
@@ -106,10 +114,16 @@ func (r *RateLimiter) Wait(ctx context.Context) error {
 			return limiterCanceled(ctx)
 		}
 	}
+	return r.lead(ctx, w)
+}
+
+// lead waits for the turn of w, which is the first in the queue.
+func (r *RateLimiter) lead(ctx context.Context, w *waiter) error {
 	for {
 		r.mu.Lock()
 		if ctx.Err() != nil {
 			r.remove(w)
+			r.trace("GiveUp", -1, w)
 			r.mu.Unlock()
 			return limiterCanceled(ctx)
 		}
@@ -117,10 +131,12 @@ func (r *RateLimiter) Wait(ctx context.Context) error {
 		if r.ready(now) {
 			r.take(now)
 			r.remove(w)
+			r.trace("Start", now, w)
 			r.mu.Unlock()
 			return nil
 		}
 		d := time.Duration(r.turn(now, 0) - now)
+		r.trace("Sleep", now, w)
 		r.mu.Unlock()
 
 		timer := time.NewTimer(d)
@@ -180,15 +196,17 @@ func (r *RateLimiter) slot(now int64) (base int64, n uint64) {
 	return r.base, r.n
 }
 
-// advance moves the slot by k starts.
+// advance moves the slot by k starts. If base + a period does not fit in 63
+// bits, it only counts them in n. A rounded base would be too early, and would
+// allow more starts than the burst.
 func (r *RateLimiter) advance(base int64, n, k uint64) (newBase int64, newN uint64) {
-	n += k // k is a queue length, so this cannot overflow n < count <= MaxInt64
-	periods, n := n/r.count, n%r.count
+	n += k // both count callers, so the sum fits
+	periods, rest := n/r.count, n%r.count
 	hi, lo := bits.Mul64(periods, r.per)
-	if hi != 0 || lo > math.MaxInt64 {
-		return math.MaxInt64, 0
+	if hi != 0 || lo > math.MaxInt64-uint64(base) { //nolint:gosec // base is a time since origin, so not negative
+		return base, n
 	}
-	return core.AddSaturated(base, int64(lo)), n
+	return base + int64(lo), rest //nolint:gosec // the sum fits, see above
 }
 
 // at returns the time of slot n + shift, counted from base, rounded down. It
@@ -253,8 +271,26 @@ func (r *RateLimiter) remove(w *waiter) {
 	r.waiting--
 }
 
+// leave takes w out of the queue because its context has ended.
 func (r *RateLimiter) leave(w *waiter) {
 	r.mu.Lock()
 	r.remove(w)
+	r.trace("Leave", -1, w)
 	r.mu.Unlock()
+}
+
+// trace records a step of models/ratelimit. w is nil if the caller does not
+// wait, and now is -1 if the step does not look at the clock. The caller holds
+// r.mu.
+func (r *RateLimiter) trace(action string, now int64, w *waiter) {
+	if trace.On {
+		if w == nil {
+			w = &waiter{}
+		}
+		state := trace.State{"base": r.base, "n": r.n}
+		if now >= 0 {
+			state["now"] = now
+		}
+		trace.Step(r, action, state, trace.Name("c", w))
+	}
 }

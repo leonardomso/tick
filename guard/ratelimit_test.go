@@ -15,6 +15,7 @@ import (
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/guard"
 	"github.com/leonardomso/tick/internal/check"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // limiterWait waits for a turn and returns the time of the start.
@@ -411,6 +412,9 @@ func TestRateLimiterWrap(t *testing.T) {
 
 // Wait on the path where a turn is free must not allocate.
 func TestRateLimiterFreeTurnDoesNotAllocate(t *testing.T) {
+	if trace.On {
+		t.Skip("the trace allocates")
+	}
 	r := guard.NewRateLimiter(1, time.Hour, math.MaxInt32)
 	ctx := context.Background()
 	if n := testing.AllocsPerRun(1000, func() { _ = r.Wait(ctx) }); n != 0 {
@@ -521,6 +525,43 @@ func TestRateLimiterDoesNotDrift(t *testing.T) {
 			}
 		}
 	})
+}
+
+// startsNow counts the starts that r allows at this moment, up to most.
+func startsNow(t *testing.T, r *guard.RateLimiter, most int) int {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 1)
+	defer cancel()
+	for i := range most {
+		if err := r.Wait(ctx); err != nil {
+			check.Is(t, err, tick.ErrNotStarted)
+			return i
+		}
+	}
+	return most
+}
+
+func TestRateLimiterBurstLongerThanTheClock(t *testing.T) {
+	const year = 365 * 24 * time.Hour
+	for _, c := range []struct {
+		count int
+		per   time.Duration
+		burst int
+	}{
+		{1, time.Duration(math.MaxInt64), 1},
+		{1, time.Duration(math.MaxInt64), 2},
+		{math.MaxInt32, time.Duration(math.MaxInt64), 100},
+		{3, time.Duration(math.MaxInt64) / 2, 9},
+		{1, year, 300},
+		{1, time.Hour, 3_000_000}, // the burst is worth 342 years
+	} {
+		check.Bubble(t, fmt.Sprintf("%d in %v, %d at once", c.count, c.per, c.burst), func(t *testing.T) {
+			r := guard.NewRateLimiter(c.count, c.per, c.burst)
+			if got := startsNow(t, r, c.burst+100); got != c.burst {
+				t.Fatalf("%d starts at once, want %d", got, c.burst)
+			}
+		})
+	}
 }
 
 func ExampleRateLimiter() {

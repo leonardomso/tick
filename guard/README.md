@@ -97,6 +97,8 @@ send := limiter.Wrap(func(context.Context) (string, error) { return "sent", nil 
 
 The arguments are the number of starts, the period, and the burst. The burst is the number of starts that can happen at once after a quiet time. A burst of 1 spreads the starts evenly.
 
+The burst comes on top of the rate: at most `count + burst - 1` calls start in one period. For a strict quota, keep this sum within it.
+
 - Callers get their turns in the order in which they arrive.
 - If the deadline of a caller comes before its turn, the call fails at once and takes no turn.
 - It limits how often calls start. To limit how many run at the same time, use the limit of `tick.Run` or the workers of a pool.

@@ -210,6 +210,43 @@ func TestPoolShutdown(t *testing.T) {
 	})
 }
 
+// detached is a context of a user that keeps the values of a request, but not
+// its end. Some programs wrote this before context.WithoutCancel existed.
+type detached struct{ context.Context }
+
+func (detached) Done() <-chan struct{}       { return nil }
+func (detached) Err() error                  { return nil }
+func (detached) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func TestPoolCauseOfDetachedContext(t *testing.T) {
+	type key struct{}
+	check.Bubble(t, "is the one of the pool, and not of the request", func(t *testing.T) {
+		request, end := context.WithCancelCause(context.WithValue(t.Context(), key{}, "v"))
+		p := pool.New("p", 1, 1)
+		task := p.Go(detached{request}, func(ctx context.Context) (any, error) {
+			if err := context.Cause(ctx); err != nil {
+				t.Errorf("the cause before the end is %v", err)
+			}
+			<-ctx.Done()
+			child, cancel := context.WithCancel(ctx)
+			defer cancel()
+			check.Is(t, context.Cause(child), pool.ErrClosed)
+			return ctx.Value(key{}), context.Cause(ctx)
+		})
+		synctest.Wait()
+		end(check.ErrBoom) // the request has ended, and the task goes on
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		check.Is(t, p.Shutdown(ctx), context.DeadlineExceeded)
+		v, err := task.Wait()
+		check.Is(t, err, pool.ErrClosed)
+		check.NotIs(t, err, check.ErrBoom)
+		if v != "v" {
+			t.Fatalf("got the value %v", v)
+		}
+	})
+}
+
 func TestPanicInPanicked(t *testing.T) {
 	l := check.CaptureLogs(t)
 	synctest.Test(t, func(t *testing.T) {

@@ -2,6 +2,12 @@
 \* guard.Breaker in guard/breaker.go. Each action that changes the breaker is
 \* one critical section of Breaker.mu.
 \*
+\* While the breaker is closed and counts no failure, Admit and the Settle of a call
+\* that did not fail only read Breaker.calm, without the lock. Both change nothing
+\* in that state, and one read of calm proves the state and the epoch. The other
+\* steps store calm once, under the lock, and take effect at that moment. So each
+\* step is still one action. The recorded runs check this too.
+\*
 \* Calls have no name, because the breaker cannot tell them apart. It knows only
 \* the epoch that admit gave to each call.
 \*

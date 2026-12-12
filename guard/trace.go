@@ -18,10 +18,25 @@ func (b *Breaker) trace(action string) {
 	}
 }
 
-// traceSettle records a settle. The caller holds b.mu.
-func (b *Breaker) traceSettle(epoch uint64, outcome breakerOutcome) {
+// traceSettle records a settle. The caller holds b.mu, and done comes from
+// [trace.Order].
+func (b *Breaker) traceSettle(done func(), epoch uint64, outcome breakerOutcome) {
 	if trace.On {
 		trace.Step(b, "Settle", b.traceState(), epoch, outcome.String())
+		done()
+	}
+}
+
+// traceCalm records a step that only read b.calm. done comes from [trace.Order].
+func (b *Breaker) traceCalm(done func(), epoch uint64, action string, outcome ...breakerOutcome) {
+	if trace.On {
+		state := trace.State{"state": breakerClosed.String(), "failures": 0, "epoch": epoch}
+		if len(outcome) == 0 {
+			trace.Step(b, action, state)
+		} else {
+			trace.Step(b, action, state, epoch, outcome[0].String())
+		}
+		done()
 	}
 }
 

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/core"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // ErrBreakerOpen is in the error of a call that a [Breaker] refused because it
@@ -64,6 +66,12 @@ const (
 type Breaker struct {
 	policy BreakerPolicy
 
+	// calm is epoch+1 while the breaker is closed and counts no failure, and 0 at
+	// other times. Calls then read it and nothing else, so many callers do not wait
+	// for each other while the service is well. It changes only under mu. A change
+	// of the state takes effect for such calls when calm changes.
+	calm atomic.Uint64
+
 	mu       sync.Mutex
 	state    breakerState
 	failures int       // in a row, while closed
@@ -82,7 +90,9 @@ func NewBreaker(policy BreakerPolicy) *Breaker {
 	if policy.Cooldown <= 0 {
 		panic(fmt.Sprintf("tick: BreakerPolicy.Cooldown must be above 0, got %v", policy.Cooldown))
 	}
-	return &Breaker{policy: policy}
+	b := &Breaker{policy: policy}
+	b.calm.Store(1)
+	return b
 }
 
 // Wrap returns a task that calls f if the breaker lets it. If not, the task
@@ -137,6 +147,12 @@ func (b *Breaker) judge(ctx context.Context, err error) breakerOutcome {
 
 // admit reports whether a call may run, and the epoch it runs in.
 func (b *Breaker) admit() (epoch uint64, ok bool) {
+	done := trace.Order()
+	if calm := b.calm.Load(); calm != 0 {
+		b.traceCalm(done, calm-1, "Admit")
+		return calm - 1, true
+	}
+	done()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch b.state {
@@ -159,12 +175,33 @@ func (b *Breaker) admit() (epoch uint64, ok bool) {
 
 // settle records the outcome of a call that ran in epoch.
 func (b *Breaker) settle(epoch uint64, outcome breakerOutcome) {
+	if outcome != breakerFailed && b.changesNothing(epoch, outcome) {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if epoch == b.epoch {
 		b.count(outcome)
 	}
-	b.traceSettle(epoch, outcome)
+	done := trace.Order()
+	if b.state == breakerClosed && b.failures == 0 {
+		b.calm.Store(b.epoch + 1)
+	} else {
+		b.calm.Store(0)
+	}
+	b.traceSettle(done, epoch, outcome)
+}
+
+// changesNothing reports whether a call that did not fail ran in the present epoch,
+// and there is no count to set back. It does not need b.mu.
+func (b *Breaker) changesNothing(epoch uint64, outcome breakerOutcome) bool {
+	done := trace.Order()
+	if b.calm.Load() != epoch+1 {
+		done()
+		return false
+	}
+	b.traceCalm(done, epoch, "Settle", outcome)
+	return true
 }
 
 // count records the outcome of a call of this epoch. The caller holds b.mu.

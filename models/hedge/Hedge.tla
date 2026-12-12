@@ -8,9 +8,8 @@
 \*
 \* Checked with everystate 0.4.10, with all invariants and properties:
 \*   Attempts   distinct states
-\*      3                4,470    Hedge.cfg, StuckHedge.cfg
-\*      4               49,981    LargeHedge.cfg
-\*      5              592,394    without Ends
+\*      3                3,733    Hedge.cfg, StuckHedge.cfg
+\*      4               39,260    LargeHedge.cfg
 \*
 \* The model leaves out: the value of the delay, because a timer can fire at any
 \* moment; the order of the errors; and a hook that does not return.
@@ -133,15 +132,15 @@ Leave(i) ==
 
 \* ---- the caller ----
 
-\* Result after its first wait, lock. With a timer, that wait ends with the context.
-\* After runtime.Goexit in copy 0, Close comes at once and does not wait for that.
+\* Result, lock. It waits for all copies first. After runtime.Goexit in copy 0, Close
+\* comes instead, and does not wait before this step.
 Halt ==
   /\ caller = "copy" /\ pc[0] = "done"
-  /\ out[0] = "goexit" \/ over \/ live = 0
+  /\ out[0] = "goexit" \/ live = 0 \/ Mistake = "no wait"
   /\ caller' = "wait" /\ Halts(pc, live, timer)
   /\ UNCHANGED <<decided, parent, panics, reported, out>>
 
-\* The second wait ends, and Hedge returns. After a Goexit, Close reports the panic
+\* Hedge returns. After a Goexit, Close waits for the copies, and reports the panic
 \* of another copy, because nobody reads the result.
 End ==
   /\ caller = "wait" /\ (live = 0 \/ Mistake = "no wait")

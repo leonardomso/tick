@@ -63,6 +63,21 @@ func TestCancelAfterTheLastCopy(t *testing.T) {
 	})
 }
 
+// The end of the contest and a copy that leaves come at the same moment. Both wake
+// the caller, and only one of them may count.
+func TestResultWaitsForAllCopies(t *testing.T) {
+	check.Bubble(t, "a loser runs long after the winner", func(t *testing.T) {
+		start := time.Now()
+		got, err := tick.Race(t.Context(), 2, "r", check.After(time.Second),
+			func(context.Context) (int, error) { time.Sleep(time.Minute); return 0, check.ErrBoom }, check.Value(1))
+		check.Nil(t, err)
+		if got != 1 {
+			t.Errorf("got %d, want 1", got)
+		}
+		check.Elapsed(t, start, time.Minute)
+	})
+}
+
 // brokenError is an error of a user with a bug in one of its methods.
 type brokenError struct{ method string }
 

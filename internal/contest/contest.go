@@ -75,11 +75,9 @@ func (c *Contest[T]) Run(delay time.Duration, attempts int, f func(context.Conte
 // Result waits for the copies. It returns the first success, or what went wrong.
 func (c *Contest[T]) Result() (T, error) {
 	c.mu.Lock()
-	// Without a timer no copy can come, and the copies see the end of ctx too.
-	c.await(1, c.timer != nil)
-	c.halt()
-	c.trace("Halt")
 	c.await(1, false)
+	c.halt() // release the context
+	c.trace("Halt")
 	c.mu.Unlock()
 	c.drawn = true
 	return c.outcome()

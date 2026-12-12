@@ -233,7 +233,6 @@ func (b *Batcher[T, R]) take() *batch[T, R] {
 func (b *Batcher[T, R]) startNext() {
 	if b.running < b.limit && (len(b.ready) > 0 || b.due) {
 		b.running++
-		b.drain.Join()
 		go core.Keep((*worker[T, R])(b), struct{}{})
 	}
 }
@@ -267,13 +266,21 @@ func (b *Batcher[T, R]) next() *batch[T, R] {
 	default:
 		b.running--
 		b.step("Take")
-		b.drain.Leave()
+		b.leave()
 		return nil
 	}
 	c.started = true
 	c.compact()
 	b.traceTake(c)
 	return c
+}
+
+// leave tells Shutdown that nothing is left, if that is so. b.mu is held, so running
+// counts the goroutines, and they need no counter of the drain.
+func (b *Batcher[T, R]) leave() {
+	if b.closed && b.running == 0 {
+		b.drain.Leave()
+	}
 }
 
 // compact removes the items whose callers left.
@@ -354,7 +361,7 @@ func (b *Batcher[T, R]) Shutdown(ctx context.Context) error {
 	}
 	b.step("Close")
 	if first {
-		b.drain.Leave()
+		b.leave()
 	}
 	b.mu.Unlock()
 	return b.drain.Await(ctx, fmt.Sprintf("batcher %q", b.name), func() {})

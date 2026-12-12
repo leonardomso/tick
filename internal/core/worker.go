@@ -62,9 +62,6 @@ func NewDrain(closed error, live int) *Drain {
 	return d
 }
 
-// Join adds a user. Only a user that has not left can add another one.
-func (d *Drain) Join() { d.live.Add(1) }
-
 // Leave says that a user has no work, and gets none any more.
 func (d *Drain) Leave() {
 	if d.live.Add(-1) == 0 {

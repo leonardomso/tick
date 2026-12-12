@@ -30,12 +30,11 @@ func TestDrain(t *testing.T) {
 		{"work that fails after the cancel", true, check.ErrBoom, true},
 	} {
 		check.Bubble(t, tt.name, func(t *testing.T) {
-			d := core.NewDrain(errClosed, 1)
+			d := core.NewDrain(errClosed, 2) // the second one has no work
 			ctx, cancel := context.WithCancelCause(context.Background())
 			if !d.Start() {
 				t.Fatal("work cannot start before the cancel")
 			}
-			d.Join() // a second user, which has no work
 			interrupts := 0
 			result := make(chan error, 2)
 			go func() { result <- d.Await(ctx, "owner", func() { interrupts++ }) }()

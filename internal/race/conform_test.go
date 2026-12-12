@@ -113,7 +113,7 @@ func TestRaceConforms(t *testing.T) {
 	t.Log(seen)
 	// A run in which nothing happens would prove nothing.
 	for _, action := range []string{
-		"Slot", "Begin", "Refuse", "Skip", "End", "Finish", "Report", "Release", "Result won", "Result panic", "Result failed",
+		"Begin", "Refuse", "End", "Finish", "Report", "Leave", "Halt", "Result won", "Result panic", "Result failed",
 	} {
 		if seen[action] == 0 {
 			t.Errorf("no run has the step %s", action)

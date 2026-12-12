@@ -1,17 +1,17 @@
 -------------------------------- MODULE Race --------------------------------
-\* race.Run in internal/race/race.go, and contest.Contest in
-\* internal/contest/contest.go: copies of a task of which the first success wins.
+\* race.Run in internal/race/race.go: copies of a task of which the first success
+\* wins. Contest in internal/contest/contest.go starts them and waits for them.
 \*
 \* A step of the model is a part of the code that holds Contest.mu, or that is
-\* one operation on a channel or a context. The number of tasks and the limit are
+\* one operation on a context. The number of tasks and the limit are
 \* chosen in the first state, so one run checks all the smaller sizes too.
 \*
 \* Checked with everystate 0.4.10. The number is that of distinct states.
 \*
-\*   Race, RaceStubborn                         1 to 3 tasks, limit 1 to 3        22,552
-\*   LargeRaceReturns, LargeRaceStubborn        1 to 4 tasks, limit 1 to 4       570,099
-\*   LargeRace, without liveness                1 to 5 tasks, limit 1 to 5    14,961,028
-\*   Runs.conf, -simulate                       1 to 12 tasks, limit 1 to 12  4,000,000 runs, 20 seeds
+\*   Race, RaceStubborn                         1 to 3 tasks, limit 1 to 3         8,495
+\*   LargeRaceReturns, LargeRaceStubborn        1 to 4 tasks, limit 1 to 4       140,475
+\*   LargeRace, without liveness                1 to 5 tasks, limit 1 to 5     2,582,150
+\*   Runs.conf, for recorded runs               1 to 12 tasks, limit 1 to 12
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS MaxTasks, MaxLimit, Mistake
@@ -26,16 +26,16 @@ VARIABLES
   winner,    \* the copy of Contest.val, or MaxTasks
   fatal,     \* the copy of Contest.fatal, or MaxTasks
   failed,    \* the copies in Contest.errs that ran
-  cut,       \* Contest.cut, or an error of Skip that says the same
-  held,      \* slots in use
+  cut,       \* Contest.cut, or an error of start that says the same
+  live,      \* Contest.live
   next,      \* the loop of Run: the task that it starts next
-  loop,      \* what the loop of Run does
+  loop,      \* what Run does
   copy,      \* each copy. early is FALSE if it failed after the parent ended
   decisions, \* how often the contest was decided
   reports,   \* how often the panic of each copy was reported
   result
 
-vars == <<tasks, limit, parent, canceled, closed, winner, fatal, failed, cut, held, next, loop, copy,
+vars == <<tasks, limit, parent, canceled, closed, winner, fatal, failed, cut, live, next, loop, copy,
           decisions, reports, result>>
 contest == <<canceled, closed, winner, fatal, failed, cut, decisions>>
 
@@ -47,7 +47,7 @@ Init ==
   /\ tasks \in 1..MaxTasks /\ limit \in 1..MaxLimit
   /\ parent = FALSE /\ canceled = FALSE /\ closed = FALSE
   /\ winner = None /\ fatal = None /\ failed = {} /\ cut = FALSE
-  /\ held = 0 /\ next = 0 /\ loop = "slot"
+  /\ live = 0 /\ next = 0 /\ loop = "start"
   /\ copy = [i \in Ids |-> [pc |-> "none", out |-> "none", early |-> FALSE]]
   /\ decisions = 0 /\ reports = [i \in Ids |-> 0] /\ result = NoResult
 
@@ -57,45 +57,43 @@ Over == parent \/ canceled
 ParentEnd ==
   /\ ~parent /\ loop # "returned"
   /\ parent' = TRUE
-  /\ UNCHANGED <<tasks, limit, contest, held, next, loop, copy, reports, result>>
+  /\ UNCHANGED <<tasks, limit, contest, live, next, loop, copy, reports, result>>
 
 (***************************************************************************)
-(* The loop of race.Run                                                    *)
+(* race.Run                                                                *)
 (***************************************************************************)
 
-Slot ==
-  /\ loop = "slot"
-  /\ held < limit \/ Mistake = "noLimit"
-  /\ held' = held + 1 /\ loop' = "begin"
-  /\ UNCHANGED <<tasks, limit, parent, contest, next, copy, reports, result>>
+After(i) == /\ next' = i + 1
+            /\ loop' = IF i + 1 = tasks THEN "wait" ELSE "start"
 
-After(i, then) == /\ next' = i + 1
-                  /\ loop' = IF i + 1 = tasks THEN "wait" ELSE then
-
-\* Begin, when it returns true.
+\* start, when it returns true. await lets it pass only if there is room. After the
+\* wait nothing can take that room, because only this loop starts copies.
 Begin(i) ==
-  /\ loop = "begin" /\ i = next /\ ~Over /\ ~closed
-  /\ copy' = [copy EXCEPT ![i].pc = "run"]
-  /\ After(i, "slot")
-  /\ UNCHANGED <<tasks, limit, parent, contest, held, reports, result>>
+  /\ loop = "start" /\ i = next /\ ~Over
+  /\ live < limit \/ Mistake = "noLimit"
+  /\ copy' = [copy EXCEPT ![i].pc = "run"] /\ live' = live + 1
+  /\ After(i)
+  /\ UNCHANGED <<tasks, limit, parent, contest, reports, result>>
 
-\* Begin, when it returns false. The loop then has a slot, or saw Contest.Over.
-Refuse ==
-  /\ loop \in {"slot", "begin"} /\ Over
-  /\ loop' = "skip"
-  /\ UNCHANGED <<tasks, limit, parent, contest, held, next, copy, reports, result>>
-
-Skip(i) ==
-  /\ loop = "skip" /\ i = next
+\* start, when it returns false. await has room, or saw the end of the context.
+Refuse(i) ==
+  /\ loop = "start" /\ i = next /\ Over
   /\ copy' = [copy EXCEPT ![i].pc = IF closed THEN "dropped" ELSE "skipped"]
   /\ cut' = (cut \/ ~closed)
-  /\ After(i, "skip")
-  /\ UNCHANGED <<tasks, limit, parent, canceled, closed, winner, fatal, failed, decisions, held, reports, result>>
+  /\ After(i)
+  /\ UNCHANGED <<tasks, limit, parent, canceled, closed, winner, fatal, failed, decisions, live, reports, result>>
 
-\* Result. The error says that the context ended only if this cut some work.
-Result ==
+\* Result, up to the unlock. It waits for all copies, and cancels the context to
+\* release it.
+Halt ==
   /\ loop = "wait"
-  /\ (\A i \in Tasks : copy[i].pc \in {"gone", "skipped", "dropped"}) \/ Mistake = "noWait"
+  /\ live = 0 \/ Mistake = "noWait"
+  /\ loop' = "halted" /\ canceled' = TRUE
+  /\ UNCHANGED <<tasks, limit, parent, closed, winner, fatal, failed, cut, decisions, live, next, copy, reports, result>>
+
+\* outcome. The error says that the context ended only if this cut some work.
+Result ==
+  /\ loop = "halted"
   /\ loop' = "returned"
   /\ result' = [kind |-> IF winner # None THEN "won" ELSE IF fatal # None THEN "panic" ELSE "failed",
                 canceled |-> /\ winner = None /\ fatal = None
@@ -103,64 +101,67 @@ Result ==
                 notStarted |-> /\ winner = None /\ fatal = None
                                /\ \E i \in Tasks : copy[i].pc = "skipped"
                                /\ failed = {} \/ Mistake = "noMarkRan"]
-  /\ UNCHANGED <<tasks, limit, parent, contest, held, next, copy, reports>>
+  /\ UNCHANGED <<tasks, limit, parent, contest, live, next, copy, reports>>
 
 (***************************************************************************)
 (* A copy                                                                  *)
 (***************************************************************************)
 
-\* Run: the function of the copy has returned, panicked or ended its goroutine.
-\* Then parentCut looks if the parent has ended. The end of the function itself is
+\* run: the function of the copy has returned, panicked or ended its goroutine.
+\* Then finish looks if the parent has ended. The end of the function itself is
 \* not a step, because nobody sees it.
 End(i, out) ==
   /\ copy[i].pc = "run"
   /\ copy' = [copy EXCEPT ![i] = [pc |-> "end", out |-> out, early |-> out = "ok" \/ ~parent]]
-  /\ UNCHANGED <<tasks, limit, parent, contest, held, next, loop, reports, result>>
+  /\ UNCHANGED <<tasks, limit, parent, contest, live, next, loop, reports, result>>
 
 Decide == /\ closed' = TRUE
           /\ canceled' = (Mistake # "noCancel")
           /\ decisions' = decisions + 1
+
+\* leave. The goroutine of the copy ends.
+Leaves == live' = IF Mistake = "keepSlot" THEN live ELSE live - 1
 
 \* finish, up to the unlock.
 Finish(i) ==
   LET out == copy[i].out
       late == closed /\ Mistake # "twoWinners" IN
   /\ copy[i].pc = "end"
-  /\ copy' = [copy EXCEPT ![i].pc = IF out = "panic" /\ late /\ Mistake # "dropLate" THEN "report" ELSE "release"]
+  /\ copy' = [copy EXCEPT ![i].pc = IF out = "panic" /\ late /\ Mistake # "dropLate" THEN "report" ELSE "gone"]
+  /\ IF copy'[i].pc = "gone" THEN Leaves ELSE UNCHANGED live
   /\ IF ~late /\ out # "error" THEN Decide ELSE UNCHANGED <<closed, canceled, decisions>>
   /\ winner' = IF ~late /\ out = "ok" THEN i ELSE winner
   /\ fatal' = IF ~late /\ out = "panic" THEN i ELSE fatal
   /\ failed' = IF ~late /\ out = "error" THEN failed \cup {i} ELSE failed
   /\ cut' = (cut \/ (~late /\ out = "error" /\ ~copy[i].early))
-  /\ UNCHANGED <<tasks, limit, parent, held, next, loop, reports, result>>
+  /\ UNCHANGED <<tasks, limit, parent, next, loop, reports, result>>
 
 \* ReportAll in finish.
 Report(i) ==
   /\ copy[i].pc = "report"
-  /\ copy' = [copy EXCEPT ![i].pc = "release"]
+  /\ copy' = [copy EXCEPT ![i].pc = "leave"]
   /\ reports' = [reports EXCEPT ![i] = @ + 1]
-  /\ UNCHANGED <<tasks, limit, parent, contest, held, next, loop, result>>
+  /\ UNCHANGED <<tasks, limit, parent, contest, live, next, loop, result>>
 
-\* The copy gives back its slot, and its goroutine ends.
-Release(i) ==
-  /\ copy[i].pc = "release"
-  /\ copy' = [copy EXCEPT ![i].pc = "gone"]
-  /\ held' = IF Mistake = "keepSlot" THEN held ELSE held - 1
+\* leaveLate, after the report.
+Leave(i) ==
+  /\ copy[i].pc = "leave"
+  /\ copy' = [copy EXCEPT ![i].pc = "gone"] /\ Leaves
   /\ UNCHANGED <<tasks, limit, parent, contest, next, loop, reports, result>>
 
 (***************************************************************************)
 
 Outs == {"ok", "error", "panic"}
-LoopStep == Slot \/ Refuse \/ Result \/ (\E i \in Ids : Begin(i)) \/ (\E i \in Ids : Skip(i))
-CopyStep(i) == Finish(i) \/ Report(i) \/ Release(i)
+LoopStep == Halt \/ Result \/ (\E i \in Ids : Begin(i)) \/ (\E i \in Ids : Refuse(i))
+CopyStep(i) == Finish(i) \/ Report(i) \/ Leave(i)
 Next ==
-  \/ ParentEnd \/ Slot \/ Refuse \/ Result
+  \/ ParentEnd \/ Halt \/ Result
   \/ \E i \in Ids : Begin(i)
-  \/ \E i \in Ids : Skip(i)
+  \/ \E i \in Ids : Refuse(i)
   \/ \E i \in Ids, out \in Outs : End(i, out)
   \/ \E i \in Ids : Finish(i)
   \/ \E i \in Ids : Report(i)
-  \/ \E i \in Ids : Release(i)
+  \/ \E i \in Ids : Leave(i)
 
 Steps == WF_vars(LoopStep) /\ \A i \in Ids : WF_vars(CopyStep(i))
 \* The tasks end.
@@ -173,13 +174,13 @@ TypeOK ==
   /\ tasks \in 1..MaxTasks /\ limit \in 1..MaxLimit
   /\ {parent, canceled, closed, cut} \subseteq BOOLEAN
   /\ winner \in 0..MaxTasks /\ fatal \in 0..MaxTasks /\ failed \subseteq Ids
-  /\ held \in 0..limit \/ Mistake = "noLimit"
-  /\ next \in 0..MaxTasks /\ loop \in {"slot", "begin", "skip", "wait", "returned"}
-  /\ copy \in [Ids -> [pc : {"none", "run", "end", "report", "release", "gone", "skipped", "dropped"},
+  /\ live \in 0..limit \/ Mistake = "noLimit"
+  /\ next \in 0..MaxTasks /\ loop \in {"start", "wait", "halted", "returned"}
+  /\ copy \in [Ids -> [pc : {"none", "run", "end", "report", "leave", "gone", "skipped", "dropped"},
                        out : Outs \cup {"none"}, early : BOOLEAN]]
 
 AtMostOneWinner == decisions <= 1
-AtMostLimit == Cardinality({i \in Ids : copy[i].pc \in {"run", "end", "report", "release"}}) <= limit
+AtMostLimit == Cardinality({i \in Ids : copy[i].pc \in {"run", "end", "report", "leave"}}) <= limit
 \* Owned goroutines: Race returns after all the copies.
 WaitsForAll ==
   loop = "returned" => \A i \in Tasks : copy[i].pc \in {"gone", "skipped", "dropped"}

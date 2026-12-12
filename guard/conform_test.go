@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -22,6 +22,7 @@ import (
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/guard"
 	"github.com/leonardomso/tick/internal/check"
+	"github.com/leonardomso/tick/internal/contest"
 	"github.com/leonardomso/tick/internal/trace"
 )
 
@@ -35,16 +36,10 @@ func conformRuns() int {
 }
 
 // conforms compares the steps with a model, with constants in place of those
-// in its .cfg. It ignores the steps of other models. hidden is the number of
-// steps that the model may take between two recorded ones.
+// in its .cfg. hidden is the number of steps that the model may take between two
+// recorded ones.
 func conforms(t *testing.T, dir, module string, constants map[string]any, hidden int, steps []trace.Event) {
 	t.Helper()
-	var own []trace.Event
-	for _, s := range steps {
-		if !strings.HasPrefix(fmt.Sprintf("%T", s.Object), "*contest.") {
-			own = append(own, s)
-		}
-	}
 	cfg, err := os.ReadFile(filepath.Join("..", "models", dir, module+".cfg"))
 	check.Nil(t, err)
 	for name, v := range constants {
@@ -56,7 +51,7 @@ func conforms(t *testing.T, dir, module string, constants map[string]any, hidden
 	}
 	file := filepath.Join(t.TempDir(), "conform.cfg")
 	check.Nil(t, os.WriteFile(file, cfg, 0o600))
-	check.Conforms(t, dir, own, "-hidden", strconv.Itoa(hidden), "-config", file, module+".tla")
+	check.Conforms(t, dir, steps, "-hidden", strconv.Itoa(hidden), "-config", file, module+".tla")
 }
 
 // pause gives other goroutines a chance to run, for a time that is different
@@ -99,7 +94,7 @@ func TestHedgeConforms(t *testing.T) {
 			}
 			outcome := func() string { return []string{"ok", "fail", "fail", "panic", "goexit"}[rand.N(5)] }
 			f := func(ctx context.Context) (int, error) {
-				i := guard.CopyOf(ctx)
+				i := contest.CopyOf(ctx)
 				pause()
 				o := outcome()
 				if rand.N(2) == 0 {
@@ -139,7 +134,8 @@ func TestHedgeConforms(t *testing.T) {
 			})
 			others.Wait()
 		}
-		steps := trace.Record(run)
+		// The function of a copy records its end itself, also if that is a Goexit.
+		steps := slices.DeleteFunc(trace.Record(run), func(s trace.Event) bool { return s.Action == "End" && s.Object != nil })
 		// Each step also says what only recorded steps change, so that the
 		// check has fewer states to follow.
 		out, parent := map[int]string{}, false

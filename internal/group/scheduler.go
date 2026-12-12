@@ -34,6 +34,7 @@ type scheduler struct {
 	ending bool // the body has returned
 	closed bool // users is 0, so nothing can come
 
+	yielding    int     // calls of Go that let the workers run first
 	first, last *caller // calls of Go that wait for a slot
 	spare       *caller // to use again
 }
@@ -116,9 +117,11 @@ func (s *scheduler) submit(ctx context.Context, t runner) answer {
 	s.mu.Lock()
 	if s.held == s.limit {
 		// Tasks are often tiny. To let a worker end them costs less than to wait.
+		s.yielding++
 		s.mu.Unlock()
 		runtime.Gosched()
 		s.mu.Lock()
+		s.yielding--
 	}
 	if s.closed {
 		s.mu.Unlock()
@@ -269,8 +272,12 @@ func (s *scheduler) next(done bool) runner { //nolint:ireturn // a task has any 
 	sig := s.call()
 	sig.caller = admitted
 	s.stepTake(t, done)
+	dry := done && s.yielding > 0 && s.ready.head == nil && !s.tiny
 	s.mu.Unlock()
 	s.send(sig)
+	if dry { // a long task here could keep the caller of Go from giving more work
+		runtime.Gosched()
+	}
 	return t
 }
 

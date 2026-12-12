@@ -7,6 +7,7 @@ import (
 	"errors"
 	"iter"
 	"sync"
+	"sync/atomic"
 
 	"github.com/leonardomso/tick/internal/core"
 	"github.com/leonardomso/tick/internal/group"
@@ -55,6 +56,9 @@ type stream[T, R any] struct {
 	queue fifo[*core.Task[R]] // the unread ones, in order; closed by the producer
 	end   error               // how the producer ended; read it once queue is closed
 	shown error               // the error that the reader yielded
+
+	read int          // the results that next has returned
+	own  atomic.Int64 // 1 + the index of the first call that failed before any cancel, or 0
 }
 
 // produce takes the items and starts their tasks. Its error, if any, comes
@@ -90,7 +94,7 @@ func (s *stream[T, R]) produce(items iter.Seq[T]) {
 				s.step("Drop")
 				break // while items was busy
 			}
-			t := group.Start(s.group, s.name, issued, func(ctx context.Context) (R, error) { return s.f(ctx, item) })
+			t := s.start(issued, item)
 			s.step("Push") // before push, so that Pop comes after it
 			s.queue.push(t)
 			issued++
@@ -100,6 +104,32 @@ func (s *stream[T, R]) produce(items iter.Seq[T]) {
 		}
 	}
 	returned = true
+}
+
+// start gives the call for item to the group.
+func (s *stream[T, R]) start(index int, item T) *core.Task[R] {
+	return group.Start(s.group, s.name, index, func(ctx context.Context) (R, error) {
+		r, err := s.f(ctx, item)
+		if err != nil {
+			s.noteOwn(index)
+		}
+		return r, err
+	})
+}
+
+// noteOwn records that a call failed, unless a cancel may be the reason. Its
+// error can still match [context.Canceled], for example if a server hung up.
+// The reader may look at it only after a real cancel, and must not mix them up.
+func (s *stream[T, R]) noteOwn(index int) {
+	if s.group.Context().Err() != nil || s.parent.Err() != nil {
+		return
+	}
+	n := int64(index) + 1
+	for old := s.own.Load(); old == 0 || n < old; old = s.own.Load() {
+		if s.own.CompareAndSwap(old, n) {
+			return
+		}
+	}
 }
 
 // wantsItem waits until a new result has a place. It reports false if no more
@@ -144,9 +174,11 @@ func (s *stream[T, R]) next() (val R, more bool, err error) {
 		return val, false, nil
 	}
 	if err == nil {
+		s.read++
 		return val, true, nil
 	}
-	if ctx := s.group.Context(); core.Echoes(ctx, err) {
+	// The reader stops at the first failure, so own is this call or a later one.
+	if ctx := s.group.Context(); s.own.Load() != int64(s.read)+1 && core.Echoes(ctx, err) {
 		switch cause := context.Cause(ctx); {
 		case core.Panicked(s.parent, cause):
 			err = cause // the call was cut short by the panic, so it has no result

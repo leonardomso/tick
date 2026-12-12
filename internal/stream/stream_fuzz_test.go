@@ -346,6 +346,9 @@ func (s script) run(t *testing.T) (outcome, []bool) { //nolint:gocritic // it is
 		} else {
 			time.Sleep(it.call)
 		}
+		if it.end == endFail && s.exact && ctx.Err() == nil {
+			return -1, fmt.Errorf("s[%d]: %w: %w", i, check.ErrBoom, context.Canceled) // it is not the cancel of ctx
+		}
 		if it.end == endFail {
 			return -1, fmt.Errorf("s[%d]: %w", i, check.ErrBoom)
 		}

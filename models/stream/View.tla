@@ -130,8 +130,9 @@ Refuse(i) ==
   /\ call' = [call EXCEPT ![i] = "refused"]
   /\ UNCHANGED <<limit, parent, cause, items, given, noted, reader, read, shown, reported>>
 
-\* A call can ignore the cancel. "cut" is an error that only repeats it. A
-\* runtime.Goexit is a "fail".
+\* A call can ignore the cancel. "cut" is an error that only repeats it. Without
+\* a cancel it is a "fail", also if it matches context.Canceled. A
+\* runtime.Goexit is a "fail" too.
 End(i, how) ==
   /\ call[i] = "running"
   /\ how = "cut" => cause # None

@@ -641,6 +641,50 @@ func TestStreamSeveralFailures(t *testing.T) {
 	})
 }
 
+// A call can fail with an error that only looks like a cancel, such as one of a
+// server. The reader must get it, also if it comes for it after a real cancel.
+func TestStreamFailureThatLooksLikeACancel(t *testing.T) {
+	stop := errors.New("stop")
+	ends := map[string]struct {
+		end func(cancel context.CancelCauseFunc) error // after the failure
+		log []string
+	}{
+		"a later panic":     {func(context.CancelCauseFunc) error { panic("later") }, []string{"s[2]"}},
+		"the cancel of ctx": {func(cancel context.CancelCauseFunc) error { cancel(stop); return nil }, nil},
+		"one more of them, and the cancel": {func(cancel context.CancelCauseFunc) error {
+			time.AfterFunc(time.Second, func() { cancel(stop) })
+			return fmt.Errorf("the next one too: %w", context.Canceled)
+		}, nil},
+	}
+	for name, later := range ends {
+		for _, pause := range []time.Duration{0, time.Minute} {
+			check.Bubble(t, fmt.Sprintf("%s, reader pauses for %v", name, pause), func(t *testing.T) {
+				var r check.Reports
+				ctx, cancel := context.WithCancelCause(tick.WithHook(t.Context(), r.Hook()))
+				defer cancel(nil)
+				own := fmt.Errorf("the server closed the connection: %w", context.Canceled)
+				var failure error
+				for _, err := range tick.Stream(ctx, 3, "s", streamInts(3), func(_ context.Context, n int) (int, error) {
+					time.Sleep(time.Duration(n) * time.Second)
+					switch n {
+					case 1:
+						return 0, own
+					case 2:
+						return 0, later.end(cancel)
+					}
+					return n, nil
+				}) {
+					failure = err
+					time.Sleep(pause)
+				}
+				check.Is(t, failure, own)
+				check.NotIs(t, failure, stop)
+				streamUnseen(t, &r, later.log...)
+			})
+		}
+	}
+}
+
 func TestStreamHookThatFails(t *testing.T) {
 	type callback = func()
 	ways := map[string]callback{"panic": func() { panic("hook") }, "Goexit": runtime.Goexit}

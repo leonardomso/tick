@@ -6,30 +6,62 @@ import (
 	"github.com/leonardomso/tick/internal/trace"
 )
 
-// The names of variables in models/group.
-const (
-	stateEnded   = "ended"
-	stateStarted = "started"
-	stateBlocked = "blocked"
-)
+const stateEnded = "ended" // a variable of models/group
 
-// step records a step of models/group. t is its task. If t is nil, a worker or the
+// record records a step of models/group. t is its task. If t is nil, a worker or the
 // body did it. The type of the object says that the step is one of a group. Call it
 // only if trace.On.
-func step(action string, t runner, state trace.State) {
-	switch {
-	case t != nil:
-		trace.Step((*Group)(nil), action, state, trace.Name("t", t))
-	case action == "TakeSlot", action == "Full":
-		trace.Step((*Group)(nil), action, state, "worker")
-	default:
-		trace.Step((*Group)(nil), action, state)
+func record(action string, t runner, state trace.State, params ...any) {
+	if t != nil {
+		params = append([]any{trace.Name("t", t)}, params...)
+	}
+	trace.Step((*Group)(nil), action, state, params...)
+}
+
+// step records a step of the scheduler. Call it at the end of the step, under the
+// lock.
+func (s *scheduler) step(action string, t runner) {
+	if trace.On {
+		record(action, t, s.state())
 	}
 }
 
-func stepReturn() {
+// stepTake records that a worker got t. done says if it had a task before.
+func (s *scheduler) stepTake(t runner, done bool) {
 	if trace.On {
-		step("Return", nil, nil)
+		record("Take", t, s.state(), done)
+	}
+}
+
+func (s *scheduler) stepQuit(done bool) {
+	if trace.On {
+		record("Quit", nil, s.state(), done)
+	}
+}
+
+// stepGiveUp records that a caller left. The end of the context is a step before it.
+func stepGiveUp(t runner) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		record("GiveUp", t, nil)
+	}
+}
+
+// state is what the model knows about s. Once s has closed, the workers that still
+// wait count as gone here, but not in the model.
+func (s *scheduler) state() trace.State {
+	state := trace.State{"held": s.held, "users": s.users, "ending": s.ending, "closed": s.closed}
+	if !s.closed {
+		state["coming"], state["idle"] = s.coming, s.idle
+	}
+	return state
+}
+
+// stepWorker records a step that is not under the lock of the scheduler.
+func stepWorker(action string) {
+	if trace.On {
+		record(action, nil, nil)
 	}
 }
 
@@ -42,7 +74,7 @@ func (g *Group) ended(action string, t runner) bool {
 	done := trace.Order()
 	defer done()
 	ended := g.outcome.ctx.Err() != nil
-	step(action, t, trace.State{stateEnded: ended})
+	record(action, t, trace.State{stateEnded: ended})
 	return ended
 }
 
@@ -72,18 +104,9 @@ func (g *Group) settle(t runner, err error) {
 func (g *Group) ordered(action string, t runner) func() {
 	done := trace.Order()
 	return func() {
-		step(action, t, trace.State{stateEnded: g.outcome.ctx.Err() != nil})
+		record(action, t, trace.State{stateEnded: g.outcome.ctx.Err() != nil})
 		done()
 	}
-}
-
-func (g *Group) setEnding() {
-	if trace.On {
-		done := trace.Order()
-		defer done()
-		defer step("Ending", nil, trace.State{"ending": true})
-	}
-	g.scheduler.ending.Store(true)
 }
 
 // traceTake takes an item of a Map and records that as a step of models/map. first

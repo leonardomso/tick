@@ -1,22 +1,16 @@
 ------------------------------- MODULE Group -------------------------------
-\* Group in internal/group/group.go: workers that start on demand, callers of Go
-\* that wait for a slot, and the end of Run.
+\* Group in internal/group: the slots and the workers in scheduler.go, the callers of
+\* Go that wait for a slot, and the end of Run.
 \*
-\* Checked with everystate 0.4.10. The number is that of distinct states. The rows
-\* "also" have no config: change N, Limit and Collect to repeat them.
+\* Each step under the lock of the scheduler is one action here.
 \*
-\*   Group           4 tasks, limit 2, Run             172,826
-\*   GroupAll        3 tasks, limit 2, RunAll           37,749
-\*   GroupOne        5 tasks, limit 1, Run               8,314
-\*   LargeGroup      5 tasks, limit 2, Run             688,321
-\*   LargeGroupAll   4 tasks, limit 3, RunAll          779,163
-\*   also            8 tasks, limit 1, Run, RunAll      24,679 and    54,098
-\*   also            7 tasks, limit 2, Run, RunAll   4,952,007 and 9,492,617
-\*   also            5 tasks, limit 3, Run, RunAll   6,618,469 and 8,283,033
+\* Checked with everystate 0.4.10. The number is that of distinct states.
 \*
-\* Not checked to the end: random runs (-simulate) of 12 tasks with limit 4, and of
-\* 20 tasks with limit 3. They had 8 seeds each and found nothing. A time limit
-\* stopped each seed after 7,000 to 12,000 runs.
+\*   Group           4 tasks, limit 2, Run              53,152
+\*   GroupAll        3 tasks, limit 2, RunAll           11,752
+\*   GroupOne        5 tasks, limit 1, Run               4,045
+\*   LargeGroup      5 tasks, limit 2, Run             224,187
+\*   LargeGroupAll   4 tasks, limit 3, RunAll          176,984
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
 CONSTANTS
@@ -33,12 +27,13 @@ Callers == Tasks \cup {"body"}
 VARIABLES
   next,       \* number of tasks so far
   ended,      \* the context of the group has ended
-  first,      \* Group.errs[0]: who failed first, or "none"
-  started,    \* Group.started
-  blocked,    \* Group.blocked
-  ending,     \* Group.ending
-  users,      \* Gate.users
-  closed,     \* Group.tasks is closed
+  first,      \* outcome.errs[0]: who failed first, or "none"
+  held,       \* scheduler.held
+  users,      \* scheduler.users
+  ending,     \* scheduler.ending
+  closed,     \* scheduler.closed
+  ready,      \* scheduler.ready
+  queue,      \* the callers that wait, from scheduler.first on
   call,       \* call[t]: the next step of the call of Go for t
   by,         \* by[t]: who calls Go for t, until that call returns
   task,       \* task[t]: what happens to t
@@ -47,26 +42,26 @@ VARIABLES
   body,       \* the next step of Run
   \* The other variables count workers. A worker has no name, because two
   \* workers at the same step are equal.
-  respawning, \* its goroutine called Goexit, and Keep starts a new one
-  looking,    \* before it loads ending
-  peeking,    \* gave up its slot, before it loads blocked
-  retaking,   \* saw a caller that waits, before it takes a slot again
-  idle,       \* receives from tasks
-  leaving     \* returned from Work, before Ended
+  coming,     \* scheduler.coming: new, or woken
+  respawning, \* its goroutine called Goexit, and work starts a new one
+  looking,    \* its task has ended, and it calls scheduler.next
+  idle,       \* scheduler.idle: waits for scheduler.wake
+  leaving     \* returned from next without a task
 
-shared  == <<started, blocked, ending, users, closed>>
-workers == <<respawning, looking, peeking, retaking, idle, leaving>>
+shared  == <<held, users, ending, closed, ready, queue>>
+workers == <<coming, respawning, looking, idle, leaving>>
 ghosts  == <<ran, refused>>
 vars == <<next, ended, first, shared, call, by, task, ghosts, body, workers>>
 
 Init ==
   /\ next = 0 /\ ended = FALSE /\ first = "none"
-  /\ started = 0 /\ blocked = 0 /\ ending = FALSE /\ users = 1 /\ closed = FALSE
+  /\ held = 0 /\ users = 1 /\ ending = FALSE /\ closed = FALSE
+  /\ ready = <<>> /\ queue = <<>>
   /\ call = [t \in Tasks |-> "none"] /\ by = [t \in Tasks |-> "none"]
   /\ task = [t \in Tasks |-> "none"]
   /\ ran = [t \in Tasks |-> 0] /\ refused = [t \in Tasks |-> 0]
   /\ body = "runs"
-  /\ respawning = 0 /\ looking = 0 /\ peeking = 0 /\ retaking = 0 /\ idle = 0 /\ leaving = 0
+  /\ coming = 0 /\ respawning = 0 /\ looking = 0 /\ idle = 0 /\ leaving = 0
 
 --------------------------------------------------------------------------------
 \* Go. A caller makes one call at a time.
@@ -78,107 +73,70 @@ Free(c) ==
 To(t, step) == call' = [call EXCEPT ![t] = step]
 \* Go returns: its caller is free again.
 Back(t) == To(t, "returned") /\ by' = [by EXCEPT ![t] = "none"]
-Give(t) == task' = [task EXCEPT ![t] = "given"]
 
-\* Gate.Enter in Group.add
-Enter ==
-  /\ next < N
-  /\ next' = next + 1
-  /\ \E c \in Callers :
-       LET t == "t" \o ToString(next + 1) IN
-       /\ Free(c)
-       /\ by' = [by EXCEPT ![t] = c]
-       /\ To(t, "entered")
-  /\ users' = IF Mistake = "no gate" THEN users ELSE users + 1
-  /\ UNCHANGED <<ended, first, started, blocked, ending, closed, task, ghosts, body, workers>>
+\* scheduler.call: enough workers come for the tasks in ready. The code decides how
+\* many, from the number of CPUs and from how short the last task was. The model
+\* allows each choice, but at least one worker must come.
+Call(rest) ==
+  \/ /\ coming > 0 \/ Mistake = "calls nobody"
+     /\ coming' = coming /\ idle' = idle
+  \/ /\ coming < Len(rest)
+     /\ coming' = coming + 1
+     /\ idle' = IF idle > 0 THEN idle - 1 ELSE 0
 
-\* submit: is the context still alive?
+\* Group.add: is the context still alive?
 Look(t) ==
-  /\ call[t] = "entered"
-  /\ To(t, IF ended THEN "refuse" ELSE "try")
-  /\ UNCHANGED <<next, ended, first, shared, by, task, ghosts, body, workers>>
+  /\ next < N /\ t = "t" \o ToString(next + 1)
+  /\ next' = next + 1
+  /\ \E c \in Callers : Free(c) /\ by' = [by EXCEPT ![t] = c]
+  /\ To(t, IF ended THEN "enter" ELSE "submit")
+  /\ UNCHANGED <<ended, first, shared, task, ghosts, body, workers>>
 
-\* submit: the send that does not wait, to an idle worker
-Pass(t) ==
-  /\ call[t] = "try" /\ idle > 0 /\ ~closed
-  /\ idle' = idle - 1
-  /\ Give(t) /\ Back(t)
-  /\ UNCHANGED <<next, ended, first, shared, ghosts, body, respawning, looking, peeking, retaking, leaving>>
+\* scheduler.enter, for a task that is refused
+Enter(t) ==
+  /\ call[t] = "enter" /\ ~closed
+  /\ users' = users + 1
+  /\ To(t, "refuse")
+  /\ UNCHANGED <<next, ended, first, held, ending, closed, ready, queue, by, task, ghosts, body, workers>>
 
-\* submit: the default case. A worker that is idle here may not receive yet.
-NoWorker(t) ==
-  /\ call[t] = "try"
-  /\ To(t, "slot")
-  /\ UNCHANGED <<next, ended, first, shared, by, task, ghosts, body, workers>>
+\* scheduler.submit, when a slot is free
+Admit(t) ==
+  /\ call[t] = "submit" /\ ~closed
+  /\ held < Limit
+  /\ held' = held + 1
+  /\ users' = IF Mistake = "no gate" THEN users ELSE users + 1
+  /\ ready' = Append(ready, t)
+  /\ Call(ready')
+  /\ task' = [task EXCEPT ![t] = "ready"] /\ Back(t)
+  /\ UNCHANGED <<next, ended, first, ending, closed, queue, ghosts, body, respawning, looking, leaving>>
 
-\* takeSlot, when it returns true. who is a task for which Go takes the slot, or a
-\* worker that ends. The compare-and-swap makes it one step.
-TakeSlot(who) ==
-  /\ started < Limit \/ (who \in Tasks /\ call[who] = "saw room")
-  /\ started' = started + 1
-  /\ \/ /\ who = "worker" /\ retaking > 0
-        /\ retaking' = retaking - 1 /\ idle' = idle + 1
-        /\ UNCHANGED <<call, by, task>>
-     \/ /\ who \in Tasks /\ call[who] = (IF Mistake = "no swap" THEN "saw room" ELSE "slot")
-        /\ Give(who) /\ Back(who)
-        /\ UNCHANGED <<retaking, idle>>
-     \/ /\ who \in Tasks /\ call[who] = "slot again"
-        /\ Give(who) /\ To(who, "unblock")
-        /\ UNCHANGED <<by, retaking, idle>>
-  /\ UNCHANGED <<next, ended, first, blocked, ending, users, closed, ghosts, body, respawning, looking, peeking, leaving>>
+\* scheduler.submit, when no slot is free
+Wait(t) ==
+  /\ call[t] = "submit" /\ ~closed
+  /\ held >= Limit
+  /\ users' = users + 1
+  /\ queue' = Append(queue, t)
+  /\ To(t, "wait")
+  /\ UNCHANGED <<next, ended, first, held, ending, closed, ready, by, task, ghosts, body, workers>>
 
-\* The mistake "no swap": the load and the add of takeSlot are two steps.
-SeeRoom(t) ==
-  /\ Mistake = "no swap" /\ call[t] = "slot" /\ started < Limit
-  /\ To(t, "saw room")
-  /\ UNCHANGED <<next, ended, first, shared, by, task, ghosts, body, workers>>
+\* scheduler.submit, after a worker gave it a slot
+Resume(t) ==
+  /\ call[t] = "admitted" /\ Back(t)
+  /\ UNCHANGED <<next, ended, first, shared, task, ghosts, body, workers>>
 
-\* takeSlot, when it returns false
-Full(who) ==
-  /\ started >= Limit
-  /\ \/ /\ who = "worker" /\ retaking > 0
-        /\ retaking' = retaking - 1 /\ leaving' = leaving + 1
-        /\ UNCHANGED call
-     \/ /\ who \in Tasks /\ call[who] = "slot"
-        /\ To(who, "block")
-        /\ UNCHANGED <<retaking, leaving>>
-     \/ /\ who \in Tasks /\ call[who] = "slot again"
-        /\ To(who, "wait")
-        /\ UNCHANGED <<retaking, leaving>>
-  /\ UNCHANGED <<next, ended, first, shared, by, task, ghosts, body, respawning, looking, peeking, idle>>
-
-\* submit: blocked.Add(1)
-Block(t) ==
-  /\ call[t] = "block"
-  /\ blocked' = blocked + 1
-  /\ To(t, IF Mistake = "caller looks first" THEN "wait" ELSE "slot again")
-  /\ UNCHANGED <<next, ended, first, started, ending, users, closed, by, task, ghosts, body, workers>>
-
-\* submit: the last select, when a worker receives t
-HandOver(t) ==
-  /\ call[t] = "wait" /\ idle > 0 /\ ~closed
-  /\ idle' = idle - 1
-  /\ Give(t) /\ To(t, "unblock")
-  /\ UNCHANGED <<next, ended, first, shared, by, ghosts, body, respawning, looking, peeking, retaking, leaving>>
-
-\* submit: the last select, when the context has ended
+\* scheduler.giveUp, when it returns true. In Go the caller stays in the queue, and
+\* nextCaller skips it. That is the same.
 GiveUp(t) ==
   /\ ended /\ Mistake # "never gives up"
-  /\ call[t] = "wait" \/ (Mistake = "gives up late" /\ call[t] = "unblock" /\ task[t] = "given")
-  /\ To(t, "unblock and refuse")
-  /\ UNCHANGED <<next, ended, first, shared, by, task, ghosts, body, workers>>
-
-\* submit: blocked.Add(-1)
-Unblock(t) ==
-  /\ \/ call[t] = "unblock" /\ Back(t)
-     \/ call[t] = "unblock and refuse" /\ To(t, "refuse") /\ UNCHANGED by
-  /\ blocked' = blocked - 1
-  /\ UNCHANGED <<next, ended, first, started, ending, users, closed, task, ghosts, body, workers>>
+  /\ call[t] = "wait" \/ (Mistake = "gives up late" /\ call[t] = "admitted")
+  /\ queue' = SelectSeq(queue, LAMBDA u : u # t)
+  /\ To(t, "refuse")
+  /\ UNCHANGED <<next, ended, first, held, users, ending, closed, ready, by, task, ghosts, body, workers>>
 
 --------------------------------------------------------------------------------
 \* Failures.
 
-\* Group.record, under the lock, for a failure that is not an echo
+\* outcome.record, under the lock, for a failure that is not an echo
 Record(c, panics) ==
   /\ first' = IF first = "none" THEN c ELSE first
   /\ ended' = (ended \/ ~Collect \/ panics)
@@ -199,21 +157,24 @@ Start(t) ==
 Settle(t) ==
   \/ /\ task[t] = "runs" /\ Free(t)
      /\ \E how \in Outcomes :
-          /\ IF how \in {"ok", "echo"}
-               THEN UNCHANGED <<first, ended>> /\ task' = [task EXCEPT ![t] = "leaves"]
-             ELSE IF Mistake = "no lock" /\ first = "none"
-               THEN UNCHANGED <<first, ended>> /\ task' = [task EXCEPT ![t] = "saw no failure"]
+          /\ IF how \in {"ok", "echo"} THEN UNCHANGED <<first, ended>>
+             ELSE IF Mistake = "no lock" /\ first = "none" THEN UNCHANGED <<first, ended>>
              ELSE Record(t, how = "panics")
-                  /\ task' = [task EXCEPT ![t] = IF how = "exits" THEN "leaves and exits" ELSE "leaves"]
-     /\ UNCHANGED <<next, shared, call, by, ghosts, body, workers>>
+          /\ task' = [task EXCEPT ![t] =
+               IF how \notin {"ok", "echo"} /\ Mistake = "no lock" /\ first = "none"
+                 THEN "saw no failure" ELSE "ended"]
+          /\ IF task'[t] # "ended" THEN UNCHANGED <<respawning, looking>>
+             ELSE IF how = "exits" THEN respawning' = respawning + 1 /\ UNCHANGED looking
+             ELSE looking' = looking + 1 /\ UNCHANGED respawning
+     /\ UNCHANGED <<next, shared, call, by, ghosts, body, coming, idle, leaving>>
   \/ /\ task[t] = "saw no failure"
      /\ first' = t /\ ended' = (ended \/ ~Collect)
-     /\ task' = [task EXCEPT ![t] = "leaves"]
-     /\ UNCHANGED <<next, shared, call, by, ghosts, body, workers>>
+     /\ task' = [task EXCEPT ![t] = "ended"] /\ looking' = looking + 1
+     /\ UNCHANGED <<next, shared, call, by, ghosts, body, coming, respawning, idle, leaving>>
   \/ /\ task[t] = "refuse"
      /\ refused' = [refused EXCEPT ![t] = IF Mistake = "drops a task" THEN @ ELSE @ + 1]
-     /\ task' = [task EXCEPT ![t] = "leaves"]
-     /\ UNCHANGED <<next, ended, first, shared, call, by, ran, body, workers>>
+     /\ task' = [task EXCEPT ![t] = "ended"] /\ looking' = looking + 1
+     /\ UNCHANGED <<next, ended, first, shared, call, by, ran, body, coming, respawning, idle, leaving>>
   \/ /\ call[t] = "refuse"
      /\ refused' = [refused EXCEPT ![t] = @ + 1]
      /\ To(t, "leave")
@@ -226,79 +187,83 @@ Cancel ==
   /\ UNCHANGED <<next, first, shared, call, by, task, ghosts, body, workers>>
 
 --------------------------------------------------------------------------------
-\* Group.Leave, by a caller that refused, a worker or the body. The last one
-\* closes tasks. That is one step, because nobody else can act on it in between.
+\* scheduler.leaveLocked: the last one closes the scheduler.
+LeaveLocked(n) == users' = n /\ closed' = (closed \/ n = 0)
 
-LeaveGate(counted) ==
-  /\ users' = IF counted THEN users - 1 ELSE users
-  /\ closed' = (closed \/ users' = 0)
-
-Leave ==
-  \/ \E t \in Tasks :
-       /\ call[t] = "leave" /\ Back(t) /\ LeaveGate(Mistake # "no gate")
-       /\ UNCHANGED <<task, body, workers>>
-       /\ UNCHANGED <<next, ended, first, started, blocked, ending, ghosts>>
-  \/ \E t \in Tasks :
-       /\ task[t] \in {"leaves", "leaves and exits"}
-       /\ LeaveGate(Mistake # "no gate")
-       /\ IF task[t] = "leaves"
-            THEN looking' = looking + 1 /\ UNCHANGED respawning
-            ELSE respawning' = respawning + 1 /\ UNCHANGED looking
-       /\ task' = [task EXCEPT ![t] = "ended"]
-       /\ UNCHANGED <<call, by, body, peeking, retaking, idle, leaving>>
-       /\ UNCHANGED <<next, ended, first, started, blocked, ending, ghosts>>
-  \/ /\ body = "leaves" /\ LeaveGate(TRUE)
-     /\ body' = "waits"
-     /\ UNCHANGED <<call, by, task, workers>>
-     /\ UNCHANGED <<next, ended, first, started, blocked, ending, ghosts>>
+\* scheduler.leave, by a caller of Go that refused its task
+Leave(t) ==
+  /\ call[t] = "leave" /\ Back(t) /\ LeaveLocked(users - 1)
+  /\ UNCHANGED <<next, ended, first, held, ending, ready, queue, task, ghosts, body, workers>>
 
 --------------------------------------------------------------------------------
-\* Workers.
+\* Workers. Each one calls scheduler.next, which does one of three things: Take, Idle
+\* or Quit. done says that the worker had a task. Then next first gives back the slot
+\* of that task: scheduler.release.
 
-unchangedByWorkers == <<next, ended, first, blocked, ending, users, closed, call, by, task, ghosts, body>>
-
-\* core.Keep after Goexit: a new goroutine calls Work without a task.
+\* A worker whose goroutine was ended by Goexit has a new one.
 Respawn ==
   /\ respawning > 0 /\ Mistake # "no respawn"
   /\ respawning' = respawning - 1 /\ looking' = looking + 1
-  /\ UNCHANGED <<unchangedByWorkers, started, peeking, retaking, idle, leaving>>
+  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, body, coming, idle, leaving>>
 
-\* Work: it loads ending, and gives up its slot if the body has returned. These
-\* are two steps in Go. ending never changes back, so one step is the same.
-Check ==
-  /\ looking > 0
-  /\ looking' = looking - 1
-  /\ IF ~ending THEN idle' = idle + 1 /\ UNCHANGED <<started, peeking, retaking, leaving>>
-     ELSE IF Mistake = "worker looks first"
-       THEN \* it loads blocked, and then gives up its slot
-            /\ IF blocked = 0 THEN peeking' = peeking + 1 /\ UNCHANGED idle
-                              ELSE idle' = idle + 1 /\ UNCHANGED peeking
-            /\ UNCHANGED <<started, retaking, leaving>>
-     ELSE started' = started - 1 /\ peeking' = peeking + 1 /\ UNCHANGED <<retaking, idle, leaving>>
-  /\ UNCHANGED <<unchangedByWorkers, respawning>>
+\* The caller that gets the free slot, or "none". The mistake: the slot stays free.
+Heir == IF queue = <<>> \/ Mistake = "forgets the caller" THEN "none" ELSE Head(queue)
+\* ready after the release
+Filled == IF Heir = "none" THEN ready ELSE Append(ready, Heir)
 
-\* Work: it loads blocked.
-Peek ==
-  /\ peeking > 0
-  /\ peeking' = peeking - 1
-  /\ IF Mistake = "worker looks first"
-       THEN started' = started - 1 /\ leaving' = leaving + 1 /\ UNCHANGED retaking
-       ELSE /\ IF blocked = 0 THEN leaving' = leaving + 1 /\ UNCHANGED retaking
-                              ELSE retaking' = retaking + 1 /\ UNCHANGED leaving
-            /\ UNCHANGED started
-  /\ UNCHANGED <<unchangedByWorkers, respawning, looking, idle>>
+Release ==
+  /\ looking > 0 /\ looking' = looking - 1
+  /\ LeaveLocked(IF Mistake = "no gate" THEN users ELSE users - 1)
+  /\ held' = IF Heir = "none" \/ Mistake = "counts no slot" THEN held - 1 ELSE held
+  /\ queue' = IF Heir = "none" THEN queue ELSE Tail(queue)
+  /\ call' = IF Heir = "none" THEN call ELSE [call EXCEPT ![Heir] = "admitted"]
 
-\* Work: the channel is closed.
-Closed ==
-  /\ idle > 0 /\ closed
-  /\ idle' = idle - 1 /\ leaving' = leaving + 1
-  /\ UNCHANGED <<unchangedByWorkers, started, respawning, looking, peeking, retaking>>
+NoRelease == UNCHANGED <<looking, users, closed, held, queue, call>>
 
-\* Ended
+\* A worker that had no task: a new one, one that was called, or one that waited
+\* until the end.
+Came(woken) ==
+  /\ NoRelease
+  /\ IF woken THEN closed /\ idle > 0 ELSE coming > 0
+
+Take(t, done) ==
+  LET now  == IF done THEN Filled ELSE ready
+      rest == Tail(now) IN
+  /\ now # <<>> /\ t = Head(now)
+  /\ IF done THEN Release ELSE Came(FALSE)
+  /\ ready' = rest
+  \* Call(rest), for a worker that itself may be one of those that came
+  /\ LET came == IF done THEN coming ELSE coming - 1 IN
+       \/ /\ rest = <<>> \/ came > 0 \/ Mistake = "calls nobody"
+          /\ coming' = came /\ idle' = idle
+       \/ /\ came < Len(rest)
+          /\ \E k \in 1..(Len(rest) - came) :
+               /\ coming' = came + k
+               /\ idle' = IF idle > k THEN idle - k ELSE 0
+  /\ task' = [u \in Tasks |-> IF u = t THEN "given" ELSE IF done /\ u = Heir THEN "ready" ELSE task[u]]
+  /\ UNCHANGED <<next, ended, first, ending, by, ghosts, body, respawning, leaving>>
+
+Idle ==
+  /\ Release /\ Filled = <<>> /\ ready' = ready
+  /\ ~ending /\ ~closed'
+  /\ idle' = idle + 1
+  /\ UNCHANGED <<next, ended, first, ending, by, task, ghosts, body, coming, respawning, leaving>>
+
+Quit(done) ==
+  /\ IF done
+       THEN Release /\ Filled = <<>> /\ (ending \/ closed') /\ UNCHANGED <<coming, idle>>
+       ELSE /\ ready = <<>>
+            /\ \/ Came(FALSE) /\ coming' = coming - 1 /\ UNCHANGED idle
+               \/ Came(TRUE) /\ Mistake # "wakes nobody" /\ idle' = idle - 1 /\ UNCHANGED coming
+  /\ ready' = ready
+  /\ leaving' = leaving + 1
+  /\ UNCHANGED <<next, ended, first, ending, by, task, ghosts, body, respawning>>
+
+\* The deferred function of work
 Ended ==
   /\ leaving > 0
   /\ leaving' = leaving - 1
-  /\ UNCHANGED <<unchangedByWorkers, started, respawning, looking, peeking, retaking, idle>>
+  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, body, coming, respawning, looking, idle>>
 
 --------------------------------------------------------------------------------
 \* Run.
@@ -311,18 +276,18 @@ BodyEnds ==
        IF how = "ok" THEN UNCHANGED <<first, ended>> ELSE Record("body", how = "panics")
   /\ UNCHANGED <<next, shared, call, by, task, ghosts, workers>>
 
-\* Finish: ending.Store(true)
+\* scheduler.end
 Ending ==
   /\ body = "ended"
-  /\ body' = "leaves" /\ ending' = TRUE
-  /\ UNCHANGED <<next, ended, first, started, blocked, users, closed, call, by, task, ghosts, workers>>
+  /\ body' = "waits" /\ ending' = TRUE
+  /\ LeaveLocked(users - 1)
+  /\ UNCHANGED <<next, ended, first, held, ready, queue, call, by, task, ghosts, workers>>
 
 \* Tasks that a goroutine holds
-Held == {t \in Tasks : task[t] \notin {"none", "ended"}}
-Workers == respawning + looking + peeking + retaking + idle + leaving + Cardinality(Held)
+Given == {t \in Tasks : task[t] \notin {"none", "ready", "ended"}}
+Workers == coming + respawning + looking + idle + leaving + Cardinality(Given)
 
-\* Finish: workers.Wait returns. Closing the channel is one of the things that it
-\* waits for.
+\* Finish: workers.Wait returns. Closing is one of the things that it waits for.
 Return ==
   /\ body = "waits" /\ closed
   /\ Workers = 0 \/ Mistake = "no wait"
@@ -330,13 +295,12 @@ Return ==
   /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, workers>>
 
 Program ==
-  \/ Enter
   \/ \E t \in Tasks :
-       \/ Look(t) \/ Pass(t) \/ NoWorker(t) \/ SeeRoom(t) \/ Block(t)
-       \/ HandOver(t) \/ GiveUp(t) \/ Unblock(t) \/ Start(t) \/ Settle(t)
-  \/ \E who \in Tasks \cup {"worker"} : TakeSlot(who) \/ Full(who)
-  \/ Leave
-  \/ Respawn \/ Check \/ Peek \/ Closed \/ Ended
+       \/ Look(t) \/ Enter(t) \/ Admit(t) \/ Wait(t) \/ Resume(t) \/ GiveUp(t)
+       \/ Start(t) \/ Settle(t) \/ Leave(t)
+       \/ \E done \in BOOLEAN : Take(t, done)
+  \/ Respawn \/ Idle \/ Ended
+  \/ \E done \in BOOLEAN : Quit(done)
   \/ BodyEnds \/ Ending \/ Return
 
 Next == Program \/ Cancel
@@ -349,19 +313,27 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Program)
 
 TypeOK ==
   /\ next \in 0..N /\ ended \in BOOLEAN /\ first \in Callers \cup {"none"}
-  /\ blocked \in 0..N /\ ending \in BOOLEAN /\ users \in 0..(N + 1) /\ closed \in BOOLEAN
-  /\ respawning \in Nat /\ looking \in Nat /\ peeking \in Nat
-  /\ retaking \in Nat /\ idle \in Nat /\ leaving \in Nat
+  /\ ending \in BOOLEAN /\ users \in 0..(N + 1) /\ closed \in BOOLEAN
+  /\ coming \in Nat /\ respawning \in Nat /\ looking \in Nat /\ idle \in Nat /\ leaving \in Nat
+  /\ held = Len(ready) + looking + respawning + Cardinality(Given)
 
-\* Chosen limits: never more functions than the limit.
-LimitKept == Cardinality({t \in Tasks : task[t] = "runs"}) <= Limit /\ started \in 0..Limit
+\* Chosen limits: never more functions than the limit, and no more workers.
+LimitKept ==
+  /\ Cardinality({t \in Tasks : task[t] = "runs"}) <= Limit /\ held \in 0..Limit
+  /\ Workers - leaving <= Limit
+
+\* A task that has a slot also gets a worker, even if no other task ends.
+SomebodyComes == ready # <<>> => coming > 0
+
+\* A caller waits only if all slots are taken.
+NoNeedlessWait == queue # <<>> => held = Limit
 
 \* A task runs or is refused, and never both.
 AtMostOnce == \A t \in Tasks : ran[t] + refused[t] <= 1
 ExactlyOnce == body = "returned" => \A t \in Tasks : call[t] # "none" => ran[t] + refused[t] = 1
 
-\* A send on a closed channel would panic.
-NoSendOnClosed == closed => \A t \in Tasks : call[t] \notin {"try", "wait"}
+\* Go panics if the group has closed. That must not happen while Run still waits.
+NoneTooLate == closed => \A t \in Tasks : call[t] \in {"none", "returned"}
 
 \* Owned goroutines: nothing is left when Run returns.
 NothingLeft == body = "returned" => Workers = 0 /\ users = 0 /\ \A t \in Tasks : by[t] = "none"

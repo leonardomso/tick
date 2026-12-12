@@ -5,6 +5,7 @@ package group
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sync"
 
 	"github.com/leonardomso/tick/internal/core"
@@ -19,6 +20,13 @@ type Group struct {
 	mu       sync.Mutex
 	cleanups []cleanup
 	sealed   bool // no more cleanups
+}
+
+// runner is a groupTask of any result type, or a helperTask.
+type runner interface {
+	place() *link
+	run(g *Group)
+	refuse(g *Group) // instead of run, if the context ended first
 }
 
 type cleanup struct {
@@ -74,7 +82,7 @@ func run[R any](ctx context.Context, limit int, collect bool, name string, f fun
 func New(ctx context.Context, limit int, collect bool) *Group {
 	g := &Group{hook: core.HookFrom(ctx)}
 	g.outcome.open(ctx, collect)
-	g.scheduler.open(limit)
+	g.scheduler.open(limit, func() { g.work(false) })
 	return g
 }
 
@@ -89,15 +97,15 @@ func (g *Group) Cancel(cause error) { g.outcome.cancel(cause) }
 
 // Enter makes the group wait for one more user, until that user calls
 // [Group.Leave]. The caller must be a user of the group itself.
-func (g *Group) Enter() { g.scheduler.gate.Enter() }
+func (g *Group) Enter() { g.scheduler.enter(nil) }
 
 // Finish waits for the tasks, runs the cleanups and returns the final error.
 func (g *Group) Finish(err error) error {
 	g.endBody(err)
-	g.setEnding()
-	g.Leave()
+	g.scheduler.end()
+	runtime.Gosched() // if the tasks end now, Wait does not have to stop this goroutine
 	g.scheduler.workers.Wait()
-	stepReturn()
+	stepWorker("Return")
 	defer g.outcome.cancel(nil) // deferred, since a cleanup may call runtime.Goexit
 	g.runCleanups()
 	return g.outcome.result()
@@ -129,21 +137,50 @@ func (g *Group) SpawnExtra(name string, f func(ctx context.Context, err *error))
 }
 
 func (g *Group) add(name string, t runner) {
-	if !g.scheduler.gate.Enter() {
-		panic(fmt.Sprintf("tick: task %q started after Run had waited for the tasks", name))
+	how := refused
+	if !g.ended("Look", t) {
+		how = g.scheduler.submit(g.outcome.ctx, t)
+	} else if !g.scheduler.enter(t) {
+		how = tooLate
 	}
-	if !g.submit(t) {
+	switch how {
+	case accepted:
+	case refused:
 		t.refuse(g)
-		g.Leave()
+		g.scheduler.leave(t)
+	case tooLate:
+		panic(fmt.Sprintf("tick: task %q started after Run had waited for the tasks", name))
 	}
 }
 
+// work is the code of a worker. respawned says that it takes over from one whose
+// task called runtime.Goexit.
+func (g *Group) work(respawned bool) {
+	if respawned {
+		stepWorker("Respawn")
+	}
+	returned := false
+	defer func() {
+		if returned {
+			stepWorker("Ended")
+			g.scheduler.workers.Done()
+		} else {
+			go g.work(true)
+		}
+	}()
+	for t := g.scheduler.next(respawned); t != nil; t = g.scheduler.next(true) {
+		t.run(g)
+	}
+	returned = true
+}
+
 // Leave ends what [Group.Enter] began.
-func (g *Group) Leave() { g.scheduler.leave() }
+func (g *Group) Leave() { g.scheduler.leave(nil) }
 
 // groupTask is the task and all it needs to run, in one allocation.
 type groupTask[T any] struct {
 	core.Task[T]
+	link
 
 	name  string
 	index int
@@ -151,7 +188,6 @@ type groupTask[T any] struct {
 }
 
 func (t *groupTask[T]) run(g *Group) {
-	defer g.Leave()
 	// The context can end while the task is handed over. It must not start then.
 	if g.ended("Start", t) {
 		t.refuse(g)
@@ -174,13 +210,14 @@ func (t *groupTask[T]) refuse(g *Group) {
 
 // helperTask runs code of tick; see Spawn.
 type helperTask struct {
+	link
+
 	name  string
 	f     func(ctx context.Context, err *error)
 	extra bool // see SpawnExtra
 }
 
 func (t *helperTask) run(g *Group) {
-	defer g.Leave()
 	if g.ended("Start", t) {
 		t.refuse(g)
 		return

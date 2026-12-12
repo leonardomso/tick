@@ -188,8 +188,8 @@ func (g *Group) Spawn(name string, f func(ctx context.Context, err *error)) {
 	g.add(name, &helperTask{name: name, f: f})
 }
 
-// SpawnExtra is like [Group.Spawn], for code that only helps code that already
-// runs. If the context ends before f starts, that is not a failure.
+// SpawnExtra is like [Group.Spawn], but the end of the context before f starts cuts
+// no work. It is for code that only helps code that already runs, and for a loop.
 func (g *Group) SpawnExtra(name string, f func(ctx context.Context, err *error)) {
 	g.add(name, &helperTask{name: name, f: f, extra: true})
 }

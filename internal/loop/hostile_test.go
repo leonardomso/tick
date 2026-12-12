@@ -256,7 +256,39 @@ func TestLoopInItsGroup(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			err := repeat(ctx, start, tick.RestartPolicy{}, func(context.Context) error { t.Error("called"); return nil })
+			check.Nil(t, err) // a cancel is a normal end
+		})
+	}
+}
+
+// The loop ends normally, but the task beside it was cut.
+func TestLoopAndATaskThatACancelReachesFirst(t *testing.T) {
+	for name, start := range starters() {
+		check.Bubble(t, name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, err := tick.Run(ctx, 2, func(g *tick.Group) (check.None, error) {
+				start(g, tick.RestartPolicy{}, func(context.Context) error { t.Error("called"); return nil })
+				g.Go("t", check.Value(1))
+				return check.None{}, nil
+			})
 			check.Is(t, err, context.Canceled)
+		})
+	}
+}
+
+// A full group has no slot for the loop before the cancel.
+func TestLoopCanceledWhileItWaitsForASlot(t *testing.T) {
+	for name, start := range starters() {
+		check.Bubble(t, name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			time.AfterFunc(time.Second, cancel)
+			_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+				g.Go("t", check.After(2*time.Second))
+				start(g, tick.RestartPolicy{}, func(context.Context) error { t.Error("called"); return nil })
+				return check.None{}, nil
+			})
+			check.Nil(t, err)
 		})
 	}
 }
@@ -272,7 +304,7 @@ func TestLoopCanceledBeforeItsWorkerRuns(t *testing.T) {
 				cancel()
 				return check.None{}, nil
 			})
-			check.Is(t, err, context.Canceled)
+			check.Nil(t, err)
 		})
 	}
 }

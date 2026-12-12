@@ -103,7 +103,8 @@ func loop(g *group.Group, name string, policy Policy, f func(context.Context) er
 	if policy.MaxPanics < 0 {
 		panic(fmt.Sprintf("tick: RestartPolicy.MaxPanics must be at least 0, got %d", policy.MaxPanics))
 	}
-	g.Spawn(name, func(ctx context.Context, err *error) {
+	// Extra, because a cancel is a normal end, also if it comes before the first call.
+	g.SpawnExtra(name, func(ctx context.Context, err *error) {
 		wait, end := begin()
 		defer end()
 		stop, failed := false, false

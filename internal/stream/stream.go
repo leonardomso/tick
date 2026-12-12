@@ -178,9 +178,9 @@ func (s *stream[T, R]) next() (val R, more bool, err error) {
 		return val, true, nil
 	}
 	// The reader stops at the first failure, so own is this call or a later one.
-	if ctx := s.group.Context(); s.own.Load() != int64(s.read)+1 && core.Echoes(ctx, err) {
+	if ctx := s.group.Context(); s.own.Load() != int64(s.read)+1 && core.MeaningOf(ctx, err) == core.Echo {
 		switch cause := context.Cause(ctx); {
-		case core.Panicked(s.parent, cause):
+		case core.MeaningOf(s.parent, cause) == core.NewPanic:
 			err = cause // the call was cut short by the panic, so it has no result
 		case s.parent.Err() != nil:
 			err = core.CanceledAs(s.parent, err)

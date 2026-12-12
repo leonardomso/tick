@@ -112,24 +112,25 @@ func loop(g *group.Group, name string, policy Policy, f func(context.Context) er
 			if errors.Is(err, ErrStop) {
 				stop, err = true, nil
 			}
-			failed = err != nil && !core.Panicked(ctx, err) && !core.Echoes(ctx, err)
+			meaning := core.MeaningOf(ctx, err)
+			failed = meaning == core.NeverRan || meaning == core.Failure
 			return none, err
 		}
 		var none struct{}
 		budget := budget{policy: policy}
 		for ctx.Err() == nil {
 			core.Exec(ctx, g.Hook(), name, core.Single, turn, &none, err)
-			if *err == nil {
+			switch meaning := core.MeaningOf(ctx, *err); {
+			case meaning == core.Success:
 				if stop {
 					return
 				}
 				wait(ctx, 0)
 				continue
-			}
-			if failed || !core.Panicked(ctx, *err) { // TaskEnd can add a panic to a failure
-				if core.Echoes(ctx, *err) && !core.Panicked(ctx, *err) {
-					*err = nil // the normal end of a loop
-				}
+			case meaning == core.Echo:
+				*err = nil // the normal end of a loop
+				return
+			case failed || meaning != core.NewPanic: // TaskEnd can add a panic to a failure
 				return
 			}
 			if !budget.spend() {

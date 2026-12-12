@@ -127,14 +127,16 @@ func (b *Breaker) Wrap[T any](f func(context.Context) (T, error)) func(context.C
 
 // judge decides what the result of a call says about the service.
 func (b *Breaker) judge(ctx context.Context, err error) breakerOutcome {
-	switch {
-	case err == nil:
+	switch core.MeaningOf(ctx, err) {
+	case core.Success:
 		return breakerSucceeded
-	case core.Panicked(ctx, err):
+	case core.NewPanic:
 		return breakerFailed
-	case core.Echoes(ctx, err), errors.Is(err, tick.ErrNotStarted):
+	case core.Echo, core.NeverRan:
 		return breakerIgnored
-	case b.policy.FailIf == nil || b.policy.FailIf(err):
+	case core.Failure: // FailIf decides
+	}
+	if b.policy.FailIf == nil || b.policy.FailIf(err) {
 		return breakerFailed
 	}
 	return breakerSucceeded

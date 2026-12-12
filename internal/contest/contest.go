@@ -74,35 +74,15 @@ func (c *Contest[T]) Begin() bool {
 func (c *Contest[T]) Run(i int, f func(context.Context) (T, error)) {
 	var val T
 	var err error
-	loud := false
 	// Deferred, because Exec does not return when f calls runtime.Goexit.
-	defer func() { c.finish(i, val, err, loud) }()
-	defer func() { c.read(i, &err, &loud) }()
+	defer func() { c.finish(i, val, err) }()
 	core.Exec(c.ctx, c.hook, c.name, i, f, &val, &err)
-}
-
-// read finds out whether err holds a panic. This calls methods of err, which a
-// user wrote. If one of them panics, that is a panic of copy i, and err becomes
-// that. So read must come before finish, which holds c.mu.
-func (c *Contest[T]) read(i int, err *error, loud *bool) {
-	if *err == nil {
-		return
-	}
-	returned := false
-	defer func() {
-		if !returned {
-			v := recover()
-			*err, *loud = core.Unreturned(core.Label(c.name, i), v), v != nil
-		}
-	}()
-	*loud = core.Panicked(c.parent, *err)
-	_ = errors.Is(*err, core.ErrNotStarted) // Result asks for this, too
-	returned = true
 }
 
 // finish records the result of copy i. The first success or panic decides the
 // contest and cancels the other copies.
-func (c *Contest[T]) finish(i int, val T, err error, loud bool) {
+func (c *Contest[T]) finish(i int, val T, err error) {
+	loud := core.MeaningOf(c.parent, err) == core.NewPanic // before the lock, because it calls methods of err
 	late, cut := false, c.parentCut(i, err, loud)
 	c.mu.Lock()
 	c.running--

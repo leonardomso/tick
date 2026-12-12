@@ -131,14 +131,6 @@ func NewPanics(ctx context.Context, err error) iter.Seq[*PanicError] {
 	}
 }
 
-// Panicked reports whether err holds a panic that did not just cancel ctx.
-func Panicked(ctx context.Context, err error) bool {
-	for p := range NewPanics(ctx, err) {
-		return p != nil
-	}
-	return false
-}
-
 // cancelError is a cancel that has a cause of its own. It matches both.
 type cancelError struct{ err, cause error }
 
@@ -190,7 +182,8 @@ func NotStarted(name string, reason error) error {
 	return fmt.Errorf("%w: %q: %w", ErrNotStarted, name, reason)
 }
 
-// Echoes reports whether err only repeats that ctx has ended.
+// Echoes reports whether err repeats that ctx has ended. It can say more than that:
+// see [MeaningOf].
 func Echoes(ctx context.Context, err error) bool {
 	ctxErr := ctx.Err()
 	return ctxErr != nil && (errors.Is(err, ctxErr) || Matches(err, causeOf(ctx)))
@@ -203,15 +196,23 @@ func Matches(err, target error) bool {
 	return reflect.ValueOf(target).Comparable() && errors.Is(err, target)
 }
 
+// errNobody matches no error.
+var errNobody = errors.New("tick: nobody")
+
 // TryMethods calls the methods of err that tick needs later, and that a user wrote.
 // Call it where a panic belongs to the function that returned err. Later, such a
 // panic could end the program, or keep a lock.
+//
+// [Exec] does this for every function of a user. So other code can look at such an
+// error without a protection of its own.
 func TryMethods(err error) {
 	if err == nil {
 		return
 	}
 	_, _ = AsPanic(err)
-	_ = errors.Is(err, ErrNotStarted)
+	for _, target := range [...]error{errNobody, ErrNotStarted, context.Canceled} {
+		_ = errors.Is(err, target) // errNobody visits the whole tree
+	}
 }
 
 // causeOf is context.Cause. If the methods of the cause panic, it returns another

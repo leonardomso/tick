@@ -9,12 +9,19 @@ import (
 
 // Task is a started task, and later its result. It is safe for concurrent use.
 type Task[T any] struct {
-	val      T
-	err      error
-	finished atomic.Bool // set after val and err, which are then read-only
-	mu       sync.Mutex
-	done     chan struct{} // created by the first caller that has to wait
+	val   T
+	err   error
+	state atomic.Uint32 // running, awaited or finished
+	mu    sync.Mutex    // for the callers that have to wait
+	done  chan struct{} // created by the first of them
 }
+
+// The states of a Task. val and err are read-only once it is finished.
+const (
+	running  = iota
+	awaited  // running, and done has been created
+	finished // the last state
+)
 
 // Wait waits for the task to finish, and returns its result.
 func (t *Task[T]) Wait() (T, error) {
@@ -41,16 +48,17 @@ func (t *Task[T]) WaitContext(ctx context.Context) (T, error) {
 // waitChan returns nil if the task has finished. The channel is created here,
 // and not with the task, so that a task nobody waits for does not pay for it.
 func (t *Task[T]) waitChan() <-chan struct{} {
-	if t.finished.Load() {
+	if t.state.Load() == finished {
 		return nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.finished.Load() {
-		return nil
-	}
 	if t.done == nil {
 		t.done = make(chan struct{})
+		t.state.CompareAndSwap(running, awaited) // after done, which Finish reads without the lock
+	}
+	if t.state.Load() == finished {
+		return nil // perhaps without a look at done, so nobody would close it
 	}
 	return t.done
 }
@@ -58,12 +66,8 @@ func (t *Task[T]) waitChan() <-chan struct{} {
 // Finish releases the callers that wait for t. Its result must not change after
 // that.
 func Finish[T any](t *Task[T]) {
-	t.mu.Lock()
-	t.finished.Store(true)
-	done := t.done
-	t.mu.Unlock()
-	if done != nil {
-		close(done)
+	if t.state.Swap(finished) == awaited {
+		close(t.done)
 	}
 }
 

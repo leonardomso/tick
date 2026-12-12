@@ -211,3 +211,27 @@ func TestExecEndings(t *testing.T) {
 		}
 	}
 }
+
+// TestFinishReleasesEachWaiter finishes a task at the moment in which callers start
+// to wait. A caller that nobody wakes would end the test with a deadlock.
+func TestFinishReleasesEachWaiter(t *testing.T) {
+	check.Bubble(t, "also one that comes at the same time", func(t *testing.T) {
+		for i := range 5000 {
+			var task core.Task[int]
+			var wg sync.WaitGroup
+			for range i % 4 {
+				wg.Go(func() {
+					_, err := task.Wait()
+					check.Is(t, err, check.ErrBoom)
+				})
+			}
+			wg.Go(func() {
+				core.Fail(&task, check.ErrBoom)
+				core.Finish(&task)
+			})
+			wg.Wait()
+			_, err := task.Wait()
+			check.Is(t, err, check.ErrBoom)
+		}
+	})
+}

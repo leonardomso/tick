@@ -1,5 +1,5 @@
 -------------------------------- MODULE Map --------------------------------
-\* Map in internal/group/map.go: workers that take the items of a slice.
+\* work in internal/item/item.go: workers that take the items of a slice.
 \*
 \* The model of the group is in models/group. Here, the group is only what Map
 \* needs of it: a limit, a context, and a Run that waits for the workers.
@@ -55,6 +55,7 @@ Init ==
   /\ returned = FALSE
 
 InHand(i) == item[i] \notin {"left", "done", "failed", "cut"}
+\* "helps": the item is done, but its worker starts more workers before the next one.
 Workers == (IF opener = "given" THEN 1 ELSE 0) + given + fresh + ready + Cardinality({i \in Items : InHand(i)})
 
 \* Group.noteParent
@@ -122,24 +123,48 @@ Spawn(i) ==
        ELSE Workers < Limit /\ given' = given + 1 /\ UNCHANGED cut
   /\ UNCHANGED <<next, count, ended, first, writes, failed, opener, fresh, ready, returned>>
 
-\* core.Exec calls the function of the user.
+\* run calls the function of the user, through core.Exec if there is a hook.
 Call(i) ==
   /\ item[i] = "starts"
   /\ item' = [item EXCEPT ![i] = "runs"]
   /\ UNCHANGED <<next, count, ended, first, writes, failed, cut, opener, given, fresh, ready, returned>>
 
-\* It returns, and core.Exec writes results[i]. After a failure, the worker ends.
-\* runtime.Goexit and a panic are failures too.
+\* It returns, and run writes results[i]. After a failure, the worker ends.
+\* runtime.Goexit and a panic are failures too. If the first item of a worker was
+\* slow, the worker goes on with startAll.
 End(i) ==
   /\ item[i] = "runs"
   /\ writes' = [writes EXCEPT ![i] = @ + 1]
   /\ \/ item' = [item EXCEPT ![i] = "done"] /\ ready' = ready + 1 /\ UNCHANGED <<ended, failed, cut>>
+     \/ /\ first[i] /\ item' = [item EXCEPT ![i] = "helps"]
+        /\ UNCHANGED <<ended, failed, cut, ready>>
      \/ /\ item' = [item EXCEPT ![i] = "fails"]
         /\ UNCHANGED <<ended, failed, cut, ready>>
      \/ /\ ended # "no" \* the function returns the error of the context
         /\ item' = [item EXCEPT ![i] = "cut"] /\ NoteCut
         /\ UNCHANGED <<ended, failed, ready>>
   /\ UNCHANGED <<next, count, first, opener, given, fresh, returned>>
+
+\* startAll: one more worker, if items remain. The number of CPUs is not in the model:
+\* the loop can stop at any time.
+Help(i) ==
+  /\ item[i] = "helps" /\ next < N
+  /\ count' = count + 1
+  /\ IF count + 1 < Highest \/ Mistake = "no count"
+       THEN item' = [item EXCEPT ![i] = "gives"] /\ UNCHANGED ready
+       ELSE item' = [item EXCEPT ![i] = "done"] /\ ready' = ready + 1
+  /\ UNCHANGED <<next, ended, first, writes, failed, cut, opener, given, fresh, returned>>
+
+HelpSpawn(i) ==
+  /\ item[i] = "gives"
+  /\ item' = [item EXCEPT ![i] = "helps"]
+  /\ IF ended # "no" THEN UNCHANGED given ELSE Workers < Limit /\ given' = given + 1
+  /\ UNCHANGED <<next, count, ended, first, writes, failed, cut, opener, fresh, ready, returned>>
+
+HelpEnds(i) ==
+  /\ item[i] = "helps"
+  /\ item' = [item EXCEPT ![i] = "done"] /\ ready' = ready + 1
+  /\ UNCHANGED <<next, count, ended, first, writes, failed, cut, opener, given, fresh, returned>>
 
 \* Group.Fail, after the worker has ended
 Fail(i) ==
@@ -163,6 +188,7 @@ Return ==
 Program ==
   \/ Open \/ Begin \/ Take(TRUE) \/ Take(FALSE)
   \/ \E i \in Items : TakeAgain(i) \/ Look(i) \/ Count(i) \/ Spawn(i) \/ Call(i) \/ End(i) \/ Fail(i)
+                      \/ Help(i) \/ HelpSpawn(i) \/ HelpEnds(i)
   \/ Return
 
 Next == Program \/ Cancel
@@ -172,7 +198,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Program)
 \* The promises.
 
 TypeOK ==
-  /\ next \in 0..(N + Limit) /\ count \in 0..N
+  /\ next \in 0..(N + Limit) /\ count \in 0..(N + Limit)
   /\ ended \in {"no", "parent", "failure"}
   /\ given \in 0..Limit /\ fresh \in 0..Limit /\ ready \in 0..Limit
 
@@ -180,7 +206,7 @@ TypeOK ==
 \* one never waits for a slot.
 LimitKept ==
   /\ Workers <= Highest
-  /\ \A i \in Items : item[i] = "spawns" => Workers < Highest
+  /\ \A i \in Items : item[i] \in {"spawns", "gives"} => Workers < Highest
 
 \* Each result has one writer.
 OneWriter == \A i \in Items : writes[i] <= 1

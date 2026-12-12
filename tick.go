@@ -7,6 +7,7 @@ import (
 
 	"github.com/leonardomso/tick/internal/core"
 	"github.com/leonardomso/tick/internal/group"
+	"github.com/leonardomso/tick/internal/item"
 	"github.com/leonardomso/tick/internal/loop"
 	"github.com/leonardomso/tick/internal/race"
 	"github.com/leonardomso/tick/internal/stream"
@@ -176,7 +177,7 @@ func RunAll[R any](ctx context.Context, limit Limit, f func(*Group) (R, error)) 
 // To let every item finish and collect all the errors, use [RunAll] with one
 // task for each item.
 func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f func(context.Context, T) (R, error)) ([]R, error) {
-	return group.Map(ctx, int(limit), name, items, f)
+	return item.Map(ctx, int(limit), name, items, f)
 }
 
 // Collect runs a number of tasks that is not known at the start, and returns their

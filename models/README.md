@@ -37,7 +37,7 @@ You need everystate only for this. Users of tick do not need it.
 |---|---|
 | [gate](gate/Gate.tla) | `Gate` in [internal/core](../internal/core/worker.go) |
 | [group](group/Group.tla) | `Group` in [internal/group](../internal/group/scheduler.go) |
-| [map](map/Map.tla) | `Map` in [internal/group](../internal/group/map.go) |
+| [map](map/Map.tla) | `Map` in [internal/item](../internal/item/item.go) |
 | [loop](loop/Loop.tla) | `Loop` and `Every` in [internal/loop](../internal/loop/loop.go) |
 | [stream](stream/Stream.tla) | The scheduler in [internal/stream](../internal/stream/stream.go). [View.tla](stream/View.tla) is what users see |
 | [pool](pool/Pool.tla) | `Pool` in [pool](../pool/pool.go), with `Drain`, `Gate` and `Keep` |

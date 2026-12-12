@@ -1,10 +1,6 @@
 package group
 
-import (
-	"sync/atomic"
-
-	"github.com/leonardomso/tick/internal/trace"
-)
+import "github.com/leonardomso/tick/internal/trace"
 
 const stateEnded = "ended" // a variable of models/group
 
@@ -107,14 +103,4 @@ func (g *Group) ordered(action string, t runner) func() {
 		record(action, t, trace.State{stateEnded: g.outcome.ctx.Err() != nil})
 		done()
 	}
-}
-
-// traceTake takes an item of a Map and records that as a step of models/map. first
-// is true for the first item of a worker. In a trace, next stands for the Map.
-func traceTake(next *atomic.Int64, first bool) int {
-	done := trace.Order()
-	defer done()
-	n := next.Add(1)
-	trace.Step(next, "Take", trace.State{"next": n}, first)
-	return int(n) - 1
 }

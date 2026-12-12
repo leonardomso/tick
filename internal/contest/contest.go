@@ -23,6 +23,7 @@ type Contest[T any] struct {
 	mu      sync.Mutex
 	closed  bool // decided: later results are dropped, and nothing starts
 	running int
+	cut     bool // a copy failed after the end of the parent
 	won     bool
 	val     T
 	fatal   error   // the panic that decided
@@ -70,7 +71,7 @@ func (c *Contest[T]) Run(i int, f func(context.Context) (T, error)) {
 // finish records the result of copy i. The first success or panic decides the
 // contest and cancels the other copies.
 func (c *Contest[T]) finish(i int, val T, err error) {
-	late := false
+	late, cut := false, err != nil && c.parent.Err() != nil
 	c.mu.Lock()
 	c.running--
 	loud := core.Panicked(c.parent, err)
@@ -86,6 +87,7 @@ func (c *Contest[T]) finish(i int, val T, err error) {
 		c.close()
 	default:
 		c.setErr(i, err)
+		c.cut = c.cut || cut
 	}
 	c.mu.Unlock()
 	if late {
@@ -142,9 +144,9 @@ func (c *Contest[T]) Result() (T, error) {
 	}
 	errs := slices.DeleteFunc(c.errs, func(err error) bool { return err == nil })
 	ran := slices.ContainsFunc(errs, func(err error) bool { return !errors.Is(err, core.ErrNotStarted) })
-	if err := c.parent.Err(); err != nil {
+	if c.cut { // and not only a parent that ended after all the work
 		all := errors.Join(errs...)
-		if !errors.Is(all, err) || !errors.Is(all, context.Cause(c.parent)) {
+		if !errors.Is(all, c.parent.Err()) || !errors.Is(all, context.Cause(c.parent)) {
 			errs = slices.Insert(errs, 0, core.Canceled(c.parent))
 		}
 	}

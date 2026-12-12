@@ -1,0 +1,210 @@
+package research
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/alitto/pond/v2"
+	"github.com/sourcegraph/conc"
+	cpool "github.com/sourcegraph/conc/pool"
+	"golang.org/x/sync/errgroup"
+)
+
+// pond: panic in a Submit whose Task is ignored
+func TestPondPanicSilent(t *testing.T) {
+	p := pond.NewPool(1)
+	p.Submit(func() { panic("boom") })
+	p.StopAndWait()
+	t.Logf("pond ignored Task: process alive, failed=%d, nothing printed", p.FailedTasks())
+	p2 := pond.NewPool(1)
+	t.Logf("pond Task.Wait is ErrPanic: %v", errors.Is(p2.Submit(func() { panic("x") }).Wait(), pond.ErrPanic))
+}
+
+// pond: does Stop cancel running or queued tasks?
+func TestPondStopDrainsQueue(t *testing.T) {
+	p := pond.NewPool(1)
+	var ran atomic.Int64
+	rel := make(chan struct{})
+	p.Submit(func() { <-rel; ran.Add(1) })
+	for range 9 {
+		p.Submit(func() { ran.Add(1) })
+	}
+	st := p.Stop()
+	time.Sleep(50 * time.Millisecond)
+	t.Logf("pond after Stop: ctx err=%v waiting=%d", p.Context().Err(), p.WaitingTasks())
+	close(rel)
+	st.Wait()
+	t.Logf("pond after Stop: %d of 10 ran", ran.Load())
+}
+
+// conc: panic is held until Wait
+func TestConcPanicHeld(t *testing.T) {
+	var wg conc.WaitGroup
+	wg.Go(func() { panic("boom") })
+	time.Sleep(50 * time.Millisecond)
+	t.Log("conc: 50ms after the panic, nobody told")
+	r := wg.WaitAndRecover()
+	t.Logf("conc: Wait reports %v", r.Value)
+}
+
+// conc: a canceled context still runs submitted tasks; Go blocks past cancel
+func TestConcGoIgnoresCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := cpool.New().WithMaxGoroutines(1).WithContext(ctx)
+	rel := make(chan struct{})
+	p.Go(func(context.Context) error { <-rel; return nil })
+	cancel()
+	var ran atomic.Bool
+	back := make(chan struct{})
+	go func() { p.Go(func(context.Context) error { ran.Store(true); return nil }); close(back) }()
+	select {
+	case <-back:
+		t.Log("conc Go returned")
+	case <-time.After(100 * time.Millisecond):
+		t.Log("conc: Go still blocked 100ms after cancel")
+	}
+	close(rel)
+	<-back
+	_ = p.Wait()
+	t.Logf("conc: task submitted after cancel ran=%v", ran.Load())
+}
+
+var sink atomic.Int64
+
+func work() { sink.Add(1) }
+
+const limit = 16
+
+func BenchmarkRawGo(b *testing.B) {
+	b.ReportAllocs()
+	var wg sync.WaitGroup
+	for b.Loop() {
+		wg.Add(1)
+		go func() { defer wg.Done(); work() }()
+	}
+	wg.Wait()
+}
+func BenchmarkConcWaitGroup(b *testing.B) {
+	b.ReportAllocs()
+	var wg conc.WaitGroup
+	for b.Loop() {
+		wg.Go(work)
+	}
+	wg.Wait()
+}
+func BenchmarkConcPool16(b *testing.B) {
+	b.ReportAllocs()
+	p := cpool.New().WithMaxGoroutines(limit)
+	for b.Loop() {
+		p.Go(work)
+	}
+	p.Wait()
+}
+func BenchmarkErrgroup16(b *testing.B) {
+	b.ReportAllocs()
+	var g errgroup.Group
+	g.SetLimit(limit)
+	for b.Loop() {
+		g.Go(func() error { work(); return nil })
+	}
+	_ = g.Wait()
+}
+func BenchmarkPondGo16(b *testing.B) {
+	b.ReportAllocs()
+	p := pond.NewPool(limit, pond.WithQueueSize(1024))
+	for b.Loop() {
+		_ = p.Go(work)
+	}
+	p.StopAndWait()
+}
+func BenchmarkPondSubmit16(b *testing.B) {
+	b.ReportAllocs()
+	p := pond.NewPool(limit, pond.WithQueueSize(1024))
+	for b.Loop() {
+		p.Submit(work)
+	}
+	p.StopAndWait()
+}
+
+// small batches: start 8 tasks and wait, the shape of most fan-outs
+func BenchmarkBatch8ConcWG(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		var wg conc.WaitGroup
+		for range 8 {
+			wg.Go(work)
+		}
+		wg.Wait()
+	}
+}
+func BenchmarkBatch8ConcPool(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		p := cpool.New().WithMaxGoroutines(4)
+		for range 8 {
+			p.Go(work)
+		}
+		p.Wait()
+	}
+}
+func BenchmarkBatch8PondGroup(b *testing.B) {
+	b.ReportAllocs()
+	p := pond.NewPool(limit)
+	for b.Loop() {
+		g := p.NewGroup()
+		for range 8 {
+			g.Submit(work)
+		}
+		_ = g.Wait()
+	}
+}
+
+// lazy effect values vs plain calls: five dependent steps
+type Eff[A any] func(context.Context) (A, error)
+
+//go:noinline
+func FlatMap[A, B any](e Eff[A], f func(A) Eff[B]) Eff[B] {
+	return func(ctx context.Context) (B, error) {
+		a, err := e(ctx)
+		if err != nil {
+			var z B
+			return z, err
+		}
+		return f(a)(ctx)
+	}
+}
+
+//go:noinline
+func step(_ context.Context, n int) (int, error) { return n + 1, nil }
+func stepE(n int) Eff[int]                       { return func(ctx context.Context) (int, error) { return step(ctx, n) } }
+
+func BenchmarkFiveStepsPlain(b *testing.B) {
+	b.ReportAllocs()
+	ctx := context.Background()
+	for b.Loop() {
+		n := 0
+		var err error
+		for range 5 {
+			if n, err = step(ctx, n); err != nil {
+				b.Fatal(err)
+			}
+		}
+		sink.Store(int64(n))
+	}
+}
+func BenchmarkFiveStepsLazyEffect(b *testing.B) {
+	b.ReportAllocs()
+	ctx := context.Background()
+	for b.Loop() {
+		e := stepE(0)
+		for range 4 {
+			e = FlatMap(e, stepE)
+		}
+		n, _ := e(ctx)
+		sink.Store(int64(n))
+	}
+}

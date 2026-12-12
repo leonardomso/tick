@@ -475,6 +475,7 @@ func TestStreamLeavingTheLoop(t *testing.T) {
 			defer close(left)
 			for _, err := range tick.Stream(context.Background(), 2, "work", items, streamDouble) {
 				check.Nil(t, err)
+				synctest.Wait() // items is blocked, and not still in yield
 				break
 			}
 		}()

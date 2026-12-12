@@ -31,6 +31,8 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Metrics and traces | `Hook`, a struct of optional functions in the context. A new field does not break users. OpenTelemetry is a separate module |
 | Base of the other parts | `Map`, `Loop` and `Stream` run on a `Group`. This makes `Stream` slower, see [benchmarks.md](benchmarks.md) |
 | Packages | One for each area: `pool`, `batch`, `share` and `guard` beside `tick`. Shared code is in `internal` |
+| Root directory | Only the names, the comments and the examples. The code of `tick` is in `internal`. A reader makes one more step, and users see no difference |
+| Lint | Every linter is on, except those that .golangci.yml turns off with a reason. GitHub runs it |
 | Second round of features | `Race`, `Hedge`, `Share`, `Breaker`, `Stream`, `Every`, `Pool.Stats`, `RateLimiter` |
 | Documents | Simple English, and one README for each package |
 
@@ -62,23 +64,25 @@ The owner can change these.
 
 | Package | Contents | Why it is separate |
 |---|---|---|
-| `tick` | Groups, all work that ends with its call, and the names that all packages use | Most programs need only this |
+| `tick` | The names for work that ends with its call, and the names that all packages use. The code is in `internal` | Most programs need only this |
 | `pool`, `batch` | Workers that an owner must shut down | They live longer than one call |
 | `share` | One call for many callers | It has its own errors and its own graph of calls |
 | `guard` | `Timeout`, `Retry`, `Hedge`, `Breaker`, `RateLimiter` | They need no group. Users combine them, so they are in one package |
 | `internal` | See its [README](../internal/README.md) | Shared code that users must not see |
 
-**Imports go in one direction.** `pool`, `batch`, `share` and `guard` import `tick`. All of them import `internal/core`. `tick` imports none of the four. Only its tests and examples do.
+**Imports go in one direction.** `pool`, `batch`, `share` and `guard` import `tick`. `tick` imports `internal`. Nothing in `internal` imports `tick`, except the tests, and the linter checks this.
+
+**`Group` and `RestartPolicy` are types of `tick`,** made from a type of `internal` with the same fields. A conversion between the two costs nothing. So `go doc` shows their methods and fields, and the methods that only tick may use stay hidden.
 
 **Some types have two comments.** `Task`, `Hook`, `TaskInfo`, `PanicError` and `Backoff` are in `internal/core`, because other packages need parts of them that users must not see. `tick` gives them to users as aliases. Go does not show the fields and methods of such an alias. So the comments in tick.go list them. Change both comments together.
 
 ## How it works
 
-Names without a package are in `internal/core`.
+Each part has its package in `internal`. Names such as `Exec` and `Drain` are in `internal/core`.
 
 **Group.** `Go` gives a task to a free worker. If there is none, it starts a worker. If the limit is reached, it waits on an unbuffered channel. A gate counts the body and all tasks that have not ended. The last one to leave closes the channel. After the body has returned, workers end and do not wait for more tasks.
 
-Keep this order in group.go:
+Keep this order in `internal/group`:
 
 - A worker that ends first gives up its slot, and then looks for callers that wait.
 - A caller first says that it waits, and then looks for a free slot.
@@ -87,7 +91,7 @@ So at least one of the two always sees the other.
 
 **Task.** `Exec` is the only place that calls a function of the user for a task. It changes a panic into an error, calls the hook, and stores the result in a deferred function. It must be deferred because `Goexit` never returns. For the same reason, the callers of `Exec` also finish their work in a deferred function.
 
-`Group.spawn` starts code of tick, such as a worker of `Map`. That code calls `Exec` for each item, so `spawn` does not use `Exec` itself.
+`Group.Spawn` starts code of tick, such as a worker of `Map`. That code calls `Exec` for each item, so `Spawn` does not use `Exec` itself.
 
 **Stream.** The reader is the body of a group like that of `RunAll`. One more goroutine, the producer, takes the items. For each item it starts a task and puts the task in a queue. The reader waits for the tasks in that order.
 

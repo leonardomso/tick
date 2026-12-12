@@ -1,12 +1,23 @@
 # internal
 
-These packages hold what the public packages share. Go stops other modules from importing them.
+These packages hold the code of `tick`, and what the public packages share. Go stops other modules from importing them.
 
 | Package | What it does | Use it when |
 |---|---|---|
+| `group` | The code of `tick.Run`, `tick.RunAll`, `tick.Map` and `tick.Group` | You change them, or you build something on a group |
+| `stream` | The code of `tick.Stream` | You change it |
+| `race` | The code of `tick.Race` | You change it |
+| `loop` | The code of `tick.Loop` and `tick.Every` | You change them |
+| `combine` | Only tests, of several packages together | Your test needs more than one public package |
 | `core` | Runs a task, makes its errors, and ends the workers | You start a function of the user, or make an error about a task |
 | `contest` | Runs copies of a task until one succeeds | You need "the first success wins". `Race` and `Hedge` use it |
 | `check` | Helpers for tests | You write a test |
+
+## group, stream, race and loop
+
+Why they exist: the root of the repository has only the public names and their comments. So a user finds them at once, and the code has room here.
+
+The full comment of a function is in [tick.go](../tick.go). When you change what a function does, change that comment too.
 
 ## core
 

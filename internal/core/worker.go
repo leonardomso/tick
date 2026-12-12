@@ -38,62 +38,85 @@ func Keep[T any](w Worker[T], first T) {
 	returned = true
 }
 
-// Drain is the end of a Pool or a Batcher.
+// Drain is the life of the work of a Pool or a Batcher, until its Shutdown returns.
+// The owner says when work starts and ends, and who can still have work. So Drain
+// knows when nothing is left, and if a cancel cut work.
+//
+// The owner itself refuses new work, under the lock or the channel that guards its
+// queue.
 type Drain struct {
 	Ctx    context.Context // of the work; canceled if Shutdown cannot wait
-	Idle   chan struct{}   // the owner closes it when no work is left and none can come
 	cancel context.CancelCauseFunc
-	cut    atomic.Bool // the cancel came before some work was complete
+	closed error         // the cause of that cancel
+	cut    atomic.Bool   // the cancel came before some work was complete
+	live   atomic.Int64  // those who can still have work
+	idle   chan struct{} // closed when live is 0
 }
 
-// NewDrain returns the drain of an owner that can have work.
-func NewDrain() *Drain {
+// NewDrain returns a drain for live users, such as workers. Each of them can have
+// work until it calls Leave. closed is the cause if Await cancels the work.
+func NewDrain(closed error, live int) *Drain {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	return &Drain{Ctx: ctx, Idle: make(chan struct{}), cancel: cancel}
+	d := &Drain{Ctx: ctx, cancel: cancel, closed: closed, idle: make(chan struct{})}
+	d.live.Store(int64(live))
+	return d
 }
 
-// NoteCut must be called for work that was dropped or has ended. err says why it
-// was dropped, or is the error with which it ended. Work that ended without an
-// error is complete, so a cancel did not cut it. For an error after the cancel
-// nobody can know if the cancel is the reason, so that work counts as cut.
-func (d *Drain) NoteCut(err error) {
+// Join adds a user. Only a user that has not left can add another one.
+func (d *Drain) Join() { d.live.Add(1) }
+
+// Leave says that a user has no work, and gets none any more.
+func (d *Drain) Leave() {
+	if d.live.Add(-1) == 0 {
+		close(d.idle)
+	}
+}
+
+// Start must be called before accepted work runs. If it reports false, the work has
+// been canceled, and the owner must drop it.
+func (d *Drain) Start() bool {
+	if d.Ctx.Err() == nil {
+		return true
+	}
+	d.cut.Store(true)
+	return false
+}
+
+// End must be called after work for which Start reported true. err is the error with
+// which it ended. Work that ended without an error is complete, so a cancel did not
+// cut it. For an error after the cancel nobody can know if the cancel is the reason,
+// so that work counts as cut.
+func (d *Drain) End(err error) {
 	if err != nil && d.Ctx.Err() != nil {
 		d.cut.Store(true)
 	}
 }
 
-// Await waits until the owner, such as a pool, is idle. If ctx ends first, it
-// cancels the work with the cause closed, calls interrupt, and still waits.
-func (d *Drain) Await(ctx context.Context, owner string, closed error, interrupt func()) error {
-	defer d.cancel(closed) // release the context
+// Await waits until all users have left. If ctx ends first, it cancels the work,
+// calls interrupt, and still waits. owner is the name in the error, which says that
+// work was cut.
+func (d *Drain) Await(ctx context.Context, owner string, interrupt func()) error {
+	defer d.cancel(d.closed) // release the context
 	d.step("Await", ctx)
 	select {
-	case <-d.Idle:
+	case <-d.idle:
 	case <-ctx.Done():
-		d.stop(ctx, closed)
+		done := trace.Order()
+		d.step("Cancel", ctx) // before the work can see it
+		d.cancel(d.closed)
+		done()
 		interrupt()
-		<-d.Idle
+		<-d.idle
 	}
+	cut := d.cut.Load()
+	d.traceReturn(ctx, cut)
 	switch {
-	case !d.wasCut(ctx):
+	case !cut:
 		return nil
 	case ctx.Err() == nil: // another Shutdown did it
 		return fmt.Errorf("tick: %s was stopped before it was done", owner) //nolint:err113 // there is no cause to match
 	}
 	return fmt.Errorf("tick: %s was stopped before it was done: %w", owner, Canceled(ctx))
-}
-
-func (d *Drain) stop(ctx context.Context, closed error) {
-	done := trace.Order()
-	d.step("Cancel", ctx) // before the work can see it
-	d.cancel(closed)
-	done()
-}
-
-func (d *Drain) wasCut(ctx context.Context) bool {
-	cut := d.cut.Load()
-	d.traceReturn(ctx, cut)
-	return cut
 }
 
 // Gate counts the users of something that is closed when the last one leaves.

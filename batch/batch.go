@@ -83,7 +83,7 @@ func New[T, R any](name string, f func(context.Context, []T) ([]R, error), size 
 		size:  int(size),
 		wait:  time.Duration(wait),
 		limit: int(limit),
-		drain: core.NewDrain(),
+		drain: core.NewDrain(ErrClosed, 1), // the batcher itself, until Shutdown
 	}
 	return b
 }
@@ -216,6 +216,7 @@ func (b *Batcher[T, R]) take() *batch[T, R] {
 func (b *Batcher[T, R]) startNext() {
 	if b.running < b.limit && (len(b.ready) > 0 || b.due) {
 		b.running++
+		b.drain.Join()
 		go core.Keep((*worker[T, R])(b), struct{}{})
 	}
 }
@@ -249,7 +250,7 @@ func (b *Batcher[T, R]) next() *batch[T, R] {
 	default:
 		b.running--
 		b.step("Take")
-		b.checkIdle()
+		b.drain.Leave()
 		return nil
 	}
 	c.started = true
@@ -282,13 +283,13 @@ func (c *batch[T, R]) compact() {
 func (b *Batcher[T, R]) run(c *batch[T, R]) {
 	defer close(c.done)
 	done := trace.Order()
-	empty, stopped := c.callers == 0, b.drain.Ctx.Err() != nil
-	b.traceCheck(done, c, empty, stopped)
+	empty := c.callers == 0
+	dropped := !empty && !b.drain.Start()
+	b.traceCheck(done, c, empty, dropped)
 	if empty {
 		return
 	}
-	if stopped {
-		b.drain.NoteCut(ErrClosed)
+	if dropped {
 		c.err = core.NotStarted(b.name, ErrClosed)
 		return
 	}
@@ -298,7 +299,7 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 	}
 	defer func() {
 		done := trace.Order()
-		b.drain.NoteCut(c.err)
+		b.drain.End(c.err)
 		b.traceSettle(done, c)
 		c.items = nil // a caller may take long to read its result
 		core.ReportAll(ctx, c.hook, c.err)
@@ -311,13 +312,6 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 		}
 		return results, err
 	}, &c.results, &c.err)
-}
-
-// checkIdle tells Shutdown that nothing is left. b.mu is held.
-func (b *Batcher[T, R]) checkIdle() {
-	if b.closed && b.running == 0 {
-		close(b.drain.Idle)
-	}
 }
 
 // Shutdown stops the batcher. It refuses new items with [ErrClosed], and runs
@@ -343,8 +337,8 @@ func (b *Batcher[T, R]) Shutdown(ctx context.Context) error {
 	}
 	b.step("Close")
 	if first {
-		b.checkIdle()
+		b.drain.Leave()
 	}
 	b.mu.Unlock()
-	return b.drain.Await(ctx, fmt.Sprintf("batcher %q", b.name), ErrClosed, func() {})
+	return b.drain.Await(ctx, fmt.Sprintf("batcher %q", b.name), func() {})
 }

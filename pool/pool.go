@@ -45,7 +45,6 @@ type Pool struct {
 	drain   *core.Drain
 
 	workers []poolWorker
-	live    atomic.Int64 // the last worker closes idle
 }
 
 // job is a poolTask of any result type.
@@ -100,7 +99,7 @@ func New(name string, workers Workers, queue Queue) *Pool {
 		queue:   make(chan job, queue),
 		closing: make(chan struct{}),
 		workers: make([]poolWorker, workers),
-		drain:   core.NewDrain(),
+		drain:   core.NewDrain(ErrClosed, int(workers)),
 	}
 	p.close = sync.OnceFunc(func() {
 		done := trace.Order()
@@ -110,7 +109,6 @@ func New(name string, workers Workers, queue Queue) *Pool {
 		p.leave()
 	})
 	p.gate.Open()
-	p.live.Store(int64(workers))
 	for i := range p.workers {
 		w := &p.workers[i]
 		w.pool = p
@@ -253,7 +251,7 @@ func (p *Pool) leave() {
 // itself.
 func (p *Pool) Shutdown(ctx context.Context) error {
 	p.close()
-	return p.drain.Await(ctx, fmt.Sprintf("pool %q", p.name), ErrClosed, func() {
+	return p.drain.Await(ctx, fmt.Sprintf("pool %q", p.name), func() {
 		for i := range p.workers {
 			p.workers[i].stop(ErrClosed)
 		}
@@ -268,9 +266,7 @@ func (w *poolWorker) Work(struct{}) {
 
 func (w *poolWorker) Ended() {
 	w.step("Gone") // before Shutdown can see it
-	if w.pool.live.Add(-1) == 0 {
-		close(w.pool.drain.Idle)
-	}
+	w.pool.drain.Leave()
 }
 
 // poolTask is the task and all it needs to run, in one allocation.
@@ -291,8 +287,7 @@ func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
 		t.refuse(p, core.Canceled(t.ctx))
 		return
 	}
-	if !w.look(trace.Order(), "CheckDrain", p.drain.Ctx.Err() == nil) {
-		p.drain.NoteCut(ErrClosed)
+	if !w.look(trace.Order(), "CheckDrain", p.drain.Start()) {
 		t.refuse(p, ErrClosed)
 		return
 	}
@@ -322,7 +317,7 @@ func (t *poolTask[T]) settle(w *poolWorker) {
 	defer t.release() // deferred, since Hook.Panicked may call runtime.Goexit
 	err := core.ErrorOf(&t.Task)
 	done := trace.Order()
-	w.pool.drain.NoteCut(err)
+	w.pool.drain.End(err)
 	w.look(done, "Settle", err != nil)
 	// Count before release, which wakes the callers that wait for the task.
 	if err != nil {

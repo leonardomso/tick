@@ -30,12 +30,16 @@ func TestDrain(t *testing.T) {
 		{"work that fails after the cancel", true, check.ErrBoom, true},
 	} {
 		check.Bubble(t, tt.name, func(t *testing.T) {
-			d := core.NewDrain()
+			d := core.NewDrain(errClosed, 1)
 			ctx, cancel := context.WithCancelCause(context.Background())
+			if !d.Start() {
+				t.Fatal("work cannot start before the cancel")
+			}
+			d.Join() // a second user, which has no work
 			interrupts := 0
 			result := make(chan error, 2)
-			go func() { result <- d.Await(ctx, "owner", errClosed, func() { interrupts++ }) }()
-			go func() { result <- d.Await(context.Background(), "owner", errClosed, func() { t.Error("interrupt") }) }()
+			go func() { result <- d.Await(ctx, "owner", func() { interrupts++ }) }()
+			go func() { result <- d.Await(context.Background(), "owner", func() { t.Error("interrupt") }) }()
 			synctest.Wait()
 			if tt.canceled {
 				cancel(check.ErrBoom)
@@ -45,8 +49,13 @@ func TestDrain(t *testing.T) {
 			if len(result) > 0 {
 				t.Fatal("Await returned before the owner was idle")
 			}
-			d.NoteCut(tt.err)
-			close(d.Idle)
+			d.Leave()
+			synctest.Wait()
+			if len(result) > 0 {
+				t.Fatal("Await returned before the last user had left")
+			}
+			d.End(tt.err)
+			d.Leave()
 			if interrupts != map[bool]int{true: 1}[tt.canceled] {
 				t.Fatalf("%d interrupts", interrupts)
 			}
@@ -58,7 +67,7 @@ func TestDrain(t *testing.T) {
 			check.Is(t, context.Cause(d.Ctx), errClosed) // Await releases it in each case
 			cancel(check.ErrBoom)
 			// A later call gives the same answer, with the reason of its own context.
-			err := d.Await(ctx, "owner", errClosed, func() {})
+			err := d.Await(ctx, "owner", func() {})
 			if !tt.cut {
 				check.Nil(t, err)
 				return
@@ -67,6 +76,21 @@ func TestDrain(t *testing.T) {
 			check.Is(t, err, check.ErrBoom)
 		})
 	}
+}
+
+func TestDrainDropsWork(t *testing.T) {
+	check.Bubble(t, "that starts after the cancel", func(t *testing.T) {
+		d := core.NewDrain(errClosed, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := d.Await(ctx, "owner", func() {
+			if d.Start() {
+				t.Error("work can start after the cancel")
+			}
+			d.Leave()
+		})
+		check.Is(t, err, context.Canceled)
+	})
 }
 
 // goexiter is a worker whose tasks end its goroutine.

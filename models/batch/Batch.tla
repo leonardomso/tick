@@ -187,6 +187,7 @@ Expire ==
 Kept(b) == SelectSeq(items[b], LAMBDA c : c \notin left[b])
 
 \* next, under the lock: a full batch, or the current one if it is due, or nothing.
+\* After Close, the last goroutine that finds nothing is the last to leave the Drain.
 Take ==
   /\ loops > 0 /\ loops' = loops - 1
   /\ LET b == IF ready # <<>> THEN Head(ready) ELSE IF due THEN current ELSE None IN
@@ -202,7 +203,7 @@ Take ==
           /\ UNCHANGED <<current, due, ready, timer, bpc, sent>>
   /\ UNCHANGED <<callerVars, closed, fired, aged, items, left, outcome, calls, canceled, forced, cut, shutdownVars>>
 
-\* The start of run: nobody waits, or Drain.Ctx has ended, or f is called.
+\* The start of run: nobody waits, or Drain.Start reports false, or f is called.
 Check(b, how) ==
   /\ bpc[b] = "taken"
   /\ how = IF sent[b] = <<>> /\ Mistake # "empty" THEN "empty" ELSE IF canceled THEN "dropped" ELSE "run"
@@ -222,7 +223,7 @@ FunctionEnds(b, how) ==
   /\ outcome' = [outcome EXCEPT ![b] = how]
   /\ UNCHANGED <<callerVars, queueVars, timerVars, items, left, sent, calls, workerVars, drainVars, shutdownVars>>
 
-\* The deferred function of run, with NoteCut.
+\* The deferred function of run, with Drain.End.
 Settle(b, failed) ==
   /\ bpc[b] = "returned" /\ failed = (outcome[b] # "ok")
   /\ cut' = (cut \/ (canceled /\ (failed \/ Mistake = "note all")))
@@ -267,7 +268,7 @@ Cancel(s) ==
   /\ spc' = [spc EXCEPT ![s] = "stopped"]
   /\ UNCHANGED <<callerVars, queueVars, timerVars, batchVars, workerVars, cut, idleCloses, late, result>>
 
-\* Await returns after Idle is closed. Its deferred cancel comes after all work.
+\* Await returns after idle is closed. Its deferred cancel comes after all work.
 Return(s, failed) ==
   /\ spc[s] \in {"waiting", "stopped"}
   /\ idleCloses > 0 \/ (Mistake = "no wait" /\ spc[s] = "stopped")

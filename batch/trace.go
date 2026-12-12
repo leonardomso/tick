@@ -50,13 +50,13 @@ func (b *Batcher[T, R]) traceTake(c *batch[T, R]) {
 }
 
 // traceCheck records if c has no callers, or is dropped, or runs. It calls done.
-func (b *Batcher[T, R]) traceCheck(done func(), c *batch[T, R], empty, stopped bool) {
+func (b *Batcher[T, R]) traceCheck(done func(), c *batch[T, R], empty, dropped bool) {
 	if trace.On {
 		how := "run"
 		switch {
 		case empty:
 			how = "empty"
-		case stopped:
+		case dropped:
 			how = "dropped"
 		}
 		trace.Step(b, "Check", nil, c.caller(0), how)

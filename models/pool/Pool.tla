@@ -200,7 +200,7 @@ Receive(w) ==
   /\ WGoto(w, "took")
   /\ UNCHANGED <<callerVars, closing, users, queueCloses, registered, hit, live, drainVars, shutdownVars, taskVars>>
 
-\* The range over the queue is at its end. Ended closes Idle if this is the last worker.
+\* The range over the queue is at its end. The last worker to leave the Drain closes idle.
 Gone(w) ==
   /\ wpc[w] = "idle" /\ queue = <<>> /\ queueCloses > 0
   /\ WGoto(w, "gone")
@@ -216,7 +216,7 @@ CheckTask(w, ok) ==
   /\ IF ok THEN WGoto(w, "checked") /\ UNCHANGED <<held, taskVars>> ELSE Drop(w, "refused")
   /\ UNCHANGED <<callerVars, poolVars, registered, hit, live, drainVars, shutdownVars>>
 
-\* The look at Drain.Ctx. A task whose context cannot end starts at once.
+\* Drain.Start. A task whose context cannot end starts at once.
 CheckDrain(w, ok) ==
   /\ wpc[w] = "checked" /\ ok = ~canceled
   /\ IF ok
@@ -261,7 +261,7 @@ Unregister(w) ==
   /\ WGoto(w, "settling")
   /\ UNCHANGED <<callerVars, poolVars, held, hit, live, drainVars, shutdownVars, taskVars>>
 
-\* settle: NoteCut, and then the result becomes visible. After a Goexit, Keep
+\* settle: Drain.End, and then the result becomes visible. After a Goexit, Keep
 \* starts a new goroutine for the worker. Both take some time to come back to the
 \* queue, so this is one step for both.
 Settle(w, failed) ==
@@ -315,7 +315,7 @@ Stop(w) == \E s \in Shutdowns :
   /\ SGoto(s, IF w = Workers THEN "stopped" ELSE "stopping")
   /\ UNCHANGED <<callerVars, poolVars, wpc, held, registered, live, drainVars, once, late, result, taskVars>>
 
-\* Await returns after Idle is closed. Its deferred cancel comes after all work.
+\* Await returns after idle is closed. Its deferred cancel comes after all work.
 Return(s, failed) ==
   /\ spc[s] \in {"waiting", "stopped"}
   /\ idleCloses > 0 \/ (Mistake = "no wait" /\ spc[s] = "stopped")

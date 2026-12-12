@@ -11,6 +11,9 @@ import (
 // until f returns, so f must watch its context. If f fails because of the
 // timeout, the error matches [context.DeadlineExceeded], also if the context of
 // the caller ends later.
+//
+// If d is 0 or below, f runs with a context that has already ended. So d can be
+// computed, as in time.Until(deadline).
 func Timeout[T any](d time.Duration, f func(context.Context) (T, error)) func(context.Context) (T, error) {
 	return func(parent context.Context) (T, error) {
 		deadline := time.Now().Add(d)

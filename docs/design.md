@@ -59,6 +59,8 @@ The owner can change these.
 | A call in a `Breaker` never ran | Does not count | A refusal by a rate limiter says nothing about the service |
 | The caller of a `Breaker` cancels | Does not count | It says nothing about the service. For a deadline that counts, put `Timeout` inside |
 | A method of a user's error panics | A `PanicError` of the task | If not, it ends the program or keeps a lock |
+| The cause of a context has a method that panics | Still a cancel. The text has the panic | The caller of cancel is not a task |
+| A `Timeout` of 0 or below | Runs the function with an ended context | Durations are often computed, and then 0 means that no time is left |
 | Retry of `ErrBreakerOpen` | `RetryIf` decides | With a long backoff, the retry can come after the cooldown |
 
 ## Packages

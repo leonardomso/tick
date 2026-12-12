@@ -74,6 +74,7 @@ Add each attempt here, also if it failed. Then nobody does it again.
 |---|---|
 | Group workers end once the body has returned, instead of waiting for the channel to close | 8 tasks 13% faster, `Map` 20% faster |
 | `Map`: each worker starts the next one only while items remain | 1000 items 69% faster, 53 to 13 allocations |
+| `Map`: a helper function for each item | 1 to 2 ns more for each item, so tiny items take 7 to 14% longer. This is also true if Go inlines the function |
 | `Map`: each worker starts 2, 3 or 4 others | Half as fast on small items, no measurable gain on large ones |
 | `Stream`: a buffered channel of jobs | No gain |
 | `Stream`: a ring of results and workers of its own, instead of a `Group` | 1000 small items take 801 to 929 us, before 1107 to 1192. Allocations go from 2477 to 36. The owner chose the `Group`, because it needs half the code and only one scheduler |

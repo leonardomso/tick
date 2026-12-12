@@ -29,6 +29,8 @@ Why it exists: each public package must keep the same [contract](../docs/design.
 | Call a function of the user | `Exec`, or `ExecTask` for a `Task`. They handle panics, `runtime.Goexit` and the hook |
 | Say that work never ran | `NotStarted` |
 | Say why a context ended | `Canceled` |
+| Compare with an error of a user | `Matches`, and not `errors.Is`, which panics if the target cannot be compared |
+| Call the methods of a user's error safely | `TryMethods`, where a panic still belongs to the function that returned the error |
 | Report a panic that nobody might read | `ReportAll` |
 | Keep a worker alive after `runtime.Goexit` | `Keep` |
 | Wait for the last work in `Shutdown` | `Drain` |

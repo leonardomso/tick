@@ -141,7 +141,9 @@ func (b *Batcher[T, R]) add(ctx context.Context, item T) (*batch[T, R], int, err
 			done:  make(chan struct{}),
 		}
 		b.current = c
-		b.schedule(c)
+		if b.size > 1 { // a batch of one item is full at once, so it needs no timer
+			b.schedule(c)
+		}
 	}
 	i := len(c.items)
 	c.items = append(c.items, item)

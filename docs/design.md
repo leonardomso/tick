@@ -104,7 +104,7 @@ So at least one of the two always sees the other.
 
 **Shutdown.** `Pool` and `Batcher` use `Drain`. It waits, cancels, and knows if the cancel reached any work. `Keep` replaces a worker after a task called `Goexit`.
 
-**RateLimiter.** Only the first caller in the queue has a timer. The time of the next turn is a base time plus the fraction `n/count` of the period. It uses integers, so no error adds up over time.
+**RateLimiter.** Only the first caller in the queue has a timer. The time of the next turn is a base time plus the fraction `n/count` of the period. It uses integers, so no error adds up over time. If the base time does not fit in 63 bits, only the fraction grows. A cut base time would allow every start.
 
 ## Limits that come from Go
 

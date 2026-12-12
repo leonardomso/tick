@@ -14,6 +14,8 @@ models/check.sh gate          # one folder
 go test -tags ticktrace -run Conforms ./...
 ```
 
+Set `TICK_CONFORM_RUNS=500` to compare more recorded runs of `guard`.
+
 You need everystate only for this. Users of tick do not need it.
 
 ## The files
@@ -30,6 +32,9 @@ You need everystate only for this. Users of tick do not need it.
 | Folder | Code |
 |---|---|
 | [gate](gate/Gate.tla) | `Gate` in [internal/core](../internal/core/worker.go) |
+| [hedge](hedge/Hedge.tla) | `Hedge` in [guard](../guard/hedge.go), with `Contest` in [internal/contest](../internal/contest/contest.go) |
+| [breaker](breaker/Breaker.tla) | `Breaker` in [guard](../guard/breaker.go) |
+| [ratelimit](ratelimit/RateLimiter.tla) | `RateLimiter` in [guard](../guard/ratelimit.go) |
 
 ## Compare the code with a model
 

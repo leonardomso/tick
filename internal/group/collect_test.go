@@ -14,6 +14,7 @@ import (
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/check"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 func TestCollect(t *testing.T) {
@@ -263,6 +264,9 @@ func TestCollectHook(t *testing.T) {
 }
 
 func TestCollectAllocations(t *testing.T) {
+	if trace.On {
+		t.Skip("to record the steps needs memory")
+	}
 	cost := func(tasks int) float64 {
 		return testing.AllocsPerRun(200, func() {
 			_, _ = tick.Collect(context.Background(), 4, func(_ context.Context, c *tick.Collector[int]) error {

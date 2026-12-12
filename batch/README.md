@@ -6,7 +6,7 @@ Package `batch` joins many small calls into a few large calls. Each caller still
 
 Suppose that 500 requests each write one row to a database. That is 500 round trips. One statement with 500 rows is one round trip, and it is much faster.
 
-To do this by hand, you must collect the rows and start the write at the correct time. You must also give each caller its own result. A `Batcher` does all this for you. In [our benchmark](../docs/benchmarks.md), 500 callers with a round trip of 100 microseconds were about 170 times faster.
+To do this by hand, you must collect the rows and start the write at the correct time. You must also give each caller its own result. A `Batcher` does all this for you. In [our benchmark](../docs/benchmarks.md), 200 callers with a round trip of about 1 millisecond were about 140 times faster.
 
 ## When to use it
 

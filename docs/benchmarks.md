@@ -3,30 +3,39 @@
 This file has the cost of each part of tick, and the list of past attempts to make it faster. [bench](../bench/README.md) explains how to measure.
 
 - **Date**: 2026-12-12, with Go 1.27.5.
-- **Machine**: Apple M1 Pro with 10 CPUs, in normal use.
-- **Numbers**: the median of six runs. Most numbers change by 5 to 20% between runs.
+- **Machine**: a virtual Linux server with 4 CPUs (AMD EPYC). Other programs share its hardware.
+- **Numbers**: the median of ten runs of 200 ms. Most numbers change by 10 to 30% between runs.
 - **Versions**: conc at `5f936abd7ae8`, pond v2.7.3.
 
 ## Summary
 
 - A task costs less than 1 microsecond. A call over a network costs much more, so choose a part for its behavior and not for its speed.
-- `Batcher` is the part that makes a program faster: about 170 times in this test. The gain depends on the round trip and the number of callers.
-- Use `Map` if the items fit in a slice. `Stream` costs about 50 times more, because it starts a task for each item.
-- One `Group.Go` costs more than the other methods in its table. It also returns a typed result, names the task and stops at a cancel.
-- In a group, most of the time goes to goroutines that stop and start. The code of tick is a small part.
+- `Batcher` is the part that makes a program faster: about 140 times in this test. The gain depends on the round trip and the number of callers.
+- Against conc, tick is faster for single tasks, 8 tasks, streams and collected results. It also uses fewer allocations there.
+- `Map` is as fast as plain goroutines, and at least as fast as conc.
+- Use `Map` if the items fit in a slice. `Stream` costs about 10 times more for each item, because it gives the results one by one.
 
-Another machine gives other numbers. On a Linux server with 4 CPUs (AMD EPYC), `Group.Go` was as fast as `errgroup`. `Pool.Go` took almost twice the time of pond. `Batcher` was 110 times faster than single calls.
+tick is slower in these cases:
+
+- **8 tiny tasks**: `Run` takes 1.8 times as long as plain goroutines. It also has a limit, a context, names and errors.
+- **`Pool.Go`**: 1.8 times as long as `Go` of pond with 4 CPUs, and 2.8 times with 1. `Go` of pond gives no result. With a result, pond takes 4 times as long as tick.
+- **`ForEach`**: 1.4 times as long as conc with 1 CPU, and the same with 4. conc has no errors and no context there.
+- **64 tasks of about 30 us, with 4 CPUs**: 12% longer than conc. With 16 tasks, or with 1 CPU, there is no difference.
 
 ## Groups
 
-| Method | Start 8 small tasks and wait | Allocations | One small task in an open group | Allocations |
+| Method | One small task in an open group | Allocations | Start 8 small tasks and wait | Allocations |
 |---|---|---|---|---|
-| plain `go` with a `sync.WaitGroup` | 3.3 us | 9 | 457 ns | 1 |
-| conc pool, no errors or context | | | 613 ns | 0 |
-| `errgroup` | 4.7 us | 12 | 753 ns | 1 |
-| conc pool with a context | 6.0 us | 29 | 773 ns | 2 |
-| **tick `Run`** | 5.7 us | 17 | 821 ns | 1 |
-| pond group | 7.6 us | 45 | | |
+| **tick `Run`** | 238 ns | 1 | 5.3 us | 12 |
+| plain `go` with a `sync.WaitGroup` | 421 ns | 1 | 2.8 us | 9 |
+| conc pool, no errors or context | 456 ns | 0 | | |
+| conc pool with a context | 567 ns | 2 | 6.8 us | 29 |
+| `errgroup` | 572 ns | 1 | 5.4 us | 12 |
+| pond group | | | 8.6 us | 45 |
+
+A `Race` of 2 tasks takes 1.9 us, and plain goroutines take 1.7 us. A `Race` of 8 tasks takes 4.3 us, and plain goroutines take 5.6 us.
+
+A `Try` of a tiny function takes 17 ns without an allocation. `panics.Try` of conc takes 21 ns and 1 allocation.
 
 ## Many items
 
@@ -34,37 +43,48 @@ Another machine gives other numbers. On a Linux server with 4 CPUs (AMD EPYC), `
 
 | Method | Time | Allocations |
 |---|---|---|
-| **tick `Map`** | 22 us | 15 |
-| conc `iter.Mapper` | 52 us | 23 |
-| `errgroup` | 747 us | 2007 |
-| conc `stream`, in order | 1053 us | 3042 |
-| **tick `Stream`**, in order | 1107 us | 2477 |
+| **tick `ForEach`** | 13 us | 11 |
+| conc `iter.Iterator` | 12 us | 20 |
+| **tick `Map`** | 17 us | 11 |
+| plain goroutines that share an index | 18 us | 34 |
+| conc `iter.Mapper` | 21 us | 23 |
+| **tick `MapAll`** | 31 us | 13 |
+| **tick `Stream`**, in order | 196 us | 32 |
+| **tick `Collect`** | 270 us | 2008 |
+| **tick `StreamTasks`**, in order | 345 us | 1037 |
+| plain goroutines, in order | 559 us | 53 |
+| `errgroup` | 677 us | 2007 |
+| conc `stream`, in order | 840 us | 3041 |
+| conc result pool with a context | 1832 to 1972 us | 4341 |
 
-With 100 items of 30,000 loop steps each, `Map` takes 653 us and conc takes 698 us ± 27%. This is not a clear difference.
+With 100 items of 30,000 loop steps each, `Map` takes 731 us and conc takes 749 us. This is not a clear difference.
 
 ## Pool and batcher
 
 | Method | Time | Allocations |
 |---|---|---|
-| **tick `Pool.Go`**, context that cannot end | 485 ns | 1 to 2 |
-| pond `Go`, no result | 489 ns | 0 |
-| **tick `Pool.Go`**, context that can end | 874 ns | 2 |
-| pond `Submit`, with a result | 1385 ns | 6 |
-| **tick `Batcher`**, 500 callers, round trip of 100 us | 0.74 us for each call | 0 |
-| The same calls one by one | 124 us for each call | 0 |
+| pond `Go`, no result | 181 ns | 0 |
+| **tick `Pool.Go`**, context that cannot end | 320 ns | 1 |
+| **tick `Pool.Go`**, context that can end | 390 ns | 1 |
+| pond `Submit`, with a result | 1277 ns | 6 |
+| **tick `Batcher`**, 200 callers, round trip of about 1 ms | 7.8 us for each call | 0 |
+| The same calls one by one | 1066 us for each call | 2 |
+
+The test asks for a round trip of 100 us, but a sleep takes about 1 ms on this machine.
 
 ## Wrappers
 
-The time that a wrapper adds to a call of 9 ns:
+The time of a call through a wrapper. The call itself takes 3 ns:
 
-| Wrapper | Time | Allocations |
-|---|---|---|
-| `Retry`, when the first attempt succeeds | below 1 ns | 0 |
-| `Breaker` | 30 ns | 0 |
-| `RateLimiter`, when a turn is free | 37 ns | 0 |
-| `Timeout` | 387 ns | 4 |
-| `Hedge`, when the first copy is fast enough | 507 ns | 5 |
-| `Share`, one caller | 978 ns | 6 |
+| Wrapper | Time | Allocations | The same work without tick |
+|---|---|---|---|
+| `Retry`, when the first attempt succeeds | 6 ns | 0 | |
+| `Breaker` | 15 ns | 0 | 29 ns for one shared mutex |
+| `Breaker`, with 4 CPUs at once | 26 ns | 0 | the same |
+| `RateLimiter`, when a turn is free | 42 ns | 0 | |
+| `Timeout` | 530 ns | 4 | 539 ns |
+| `Hedge`, when the first copy is fast enough | 621 ns | 5 | 420 ns |
+| `Share`, one caller | 1368 ns | 5 | 989 ns |
 
 ## Past attempts
 

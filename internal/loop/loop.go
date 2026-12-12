@@ -106,17 +106,17 @@ func loop(g *group.Group, name string, policy Policy, f func(context.Context) er
 	g.Spawn(name, func(ctx context.Context, err *error) {
 		wait, end := begin()
 		defer end()
-		stop := false
+		stop, failed := false, false
 		turn := func(ctx context.Context) (none struct{}, err error) {
 			err = f(ctx)
 			if errors.Is(err, ErrStop) {
 				stop, err = true, nil
 			}
+			failed = err != nil && !core.Panicked(ctx, err) && !core.Echoes(ctx, err)
 			return none, err
 		}
 		var none struct{}
-		panics := 0
-		var last time.Time
+		budget := budget{policy: policy}
 		for ctx.Err() == nil {
 			core.Exec(ctx, g.Hook(), name, core.Single, turn, &none, err)
 			if *err == nil {
@@ -126,20 +126,14 @@ func loop(g *group.Group, name string, policy Policy, f func(context.Context) er
 				wait(ctx, 0)
 				continue
 			}
-			if !core.Panicked(ctx, *err) {
-				if core.Echoes(ctx, *err) {
+			if failed || !core.Panicked(ctx, *err) { // TaskEnd can add a panic to a failure
+				if core.Echoes(ctx, *err) && !core.Panicked(ctx, *err) {
 					*err = nil // the normal end of a loop
 				}
 				return
 			}
-			now := time.Now()
-			if policy.ResetAfter > 0 && now.Sub(last) >= policy.ResetAfter {
-				panics = 0
-			}
-			last = now
-			panics++
-			if panics > policy.MaxPanics {
-				*err = fmt.Errorf("tick: loop gave up after %d panics: %w", panics, *err)
+			if !budget.spend() {
+				*err = fmt.Errorf("tick: loop gave up after %d panics: %w", budget.panics, *err)
 				return
 			}
 			core.ReportAll(ctx, g.Hook(), *err)
@@ -147,7 +141,25 @@ func loop(g *group.Group, name string, policy Policy, f func(context.Context) er
 			if stop { // the panic came from TaskEnd, after f had asked for the end
 				return
 			}
-			wait(ctx, core.Delay(policy.Backoff, panics))
+			wait(ctx, core.Delay(policy.Backoff, budget.panics))
 		}
 	})
+}
+
+// budget counts the panics of a loop.
+type budget struct {
+	policy Policy
+	panics int
+	last   time.Time
+}
+
+// spend counts a panic, and reports whether the loop survives it.
+func (b *budget) spend() bool {
+	now := time.Now()
+	if b.policy.ResetAfter > 0 && now.Sub(b.last) >= b.policy.ResetAfter {
+		b.panics = 0
+	}
+	b.last = now
+	b.panics++
+	return b.panics <= b.policy.MaxPanics
 }

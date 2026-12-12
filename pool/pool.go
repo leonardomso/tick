@@ -50,38 +50,40 @@ type Pool struct {
 // job is a poolTask of any result type.
 type job interface{ run(p *Pool, w *poolWorker) }
 
-// poolWorker has the cancel of its current task, so that Shutdown can reach it.
+// poolWorker has the context of its current task, so that Shutdown can cancel it.
 // It also has the counts of its tasks, which only the worker itself writes.
 type poolWorker struct {
-	pool   *Pool
-	mu     sync.Mutex
-	cancel context.CancelCauseFunc
+	pool    *Pool
+	current atomic.Pointer[taskContext] // nil if the context of the task cannot end
 
 	started, completed, failed atomic.Int64
 
-	_ [80]byte // to 128 bytes, so that no two workers write to one cache line
+	_ [88]byte // to 128 bytes, so that no two workers write to one cache line
 }
 
-func (w *poolWorker) register(cancel context.CancelCauseFunc) {
-	w.mu.Lock()
+func (w *poolWorker) register(ctx *taskContext) {
+	done := trace.Order()
 	w.step("Register")
-	w.cancel = cancel
-	w.mu.Unlock()
+	w.current.Store(ctx)
+	done()
 }
 
-func (w *poolWorker) unregister() {
-	w.mu.Lock()
+// unregister ends the context of the task, as the last step.
+func (w *poolWorker) unregister(ctx *taskContext) {
+	done := trace.Order()
 	w.step("Unregister")
-	w.cancel = nil
-	w.mu.Unlock()
+	w.current.Store(nil)
+	done()
+	ctx.end()
 }
 
 func (w *poolWorker) stop(cause error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	done := trace.Order()
 	w.step("Stop") // before the task can see the cancel
-	if w.cancel != nil {
-		w.cancel(cause)
+	ctx := w.current.Load()
+	done()
+	if ctx != nil {
+		ctx.cancel(cause)
 	}
 }
 
@@ -298,14 +300,13 @@ func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
 		// Only the pool can cancel this task, so it needs no context of its own.
 		ctx = &valuesContext{Context: p.drain.Ctx, values: t.ctx}
 	} else {
-		var cancel context.CancelCauseFunc
-		ctx, cancel = context.WithCancelCause(t.ctx)
-		defer cancel(nil)
-		w.register(cancel)
-		defer w.unregister()
-		if !w.look(trace.Order(), "CheckAgain", p.drain.Ctx.Err() == nil) { // Shutdown may have missed the new cancel
-			cancel(ErrClosed)
+		own := &taskContext{Context: t.ctx}
+		w.register(own)
+		defer w.unregister(own)
+		if !w.look(trace.Order(), "CheckAgain", p.drain.Ctx.Err() == nil) { // Shutdown may have missed the new context
+			own.cancel(ErrClosed)
 		}
+		ctx = own
 	}
 	if trace.On { // a deferred call that does nothing would still cost time
 		defer func() { w.functionEnds(core.ErrorOf(&t.Task)) }()
@@ -338,21 +339,4 @@ func (t *poolTask[T]) refuse(p *Pool, reason error) {
 func (t *poolTask[T]) release() {
 	t.f, t.ctx = nil, nil
 	core.Finish(&t.Task)
-}
-
-// valuesContext is canceled like Context, and has the values of values.
-type valuesContext struct {
-	context.Context // Drain.Ctx
-
-	values context.Context
-}
-
-// Value asks Drain.Ctx first. It has no values of a user, but context.Cause finds
-// the canceled context through a value. A caller can pass a type that hides the
-// end of a request, and this value of the request must not win.
-func (c *valuesContext) Value(key any) any {
-	if v := c.Context.Value(key); v != nil {
-		return v
-	}
-	return c.values.Value(key)
 }

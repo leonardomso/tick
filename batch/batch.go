@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -112,10 +111,7 @@ func (b *Batcher[T, R]) Do(ctx context.Context, item T) (R, error) {
 	select {
 	case <-c.done:
 	case <-ctx.Done():
-		if trace.On { // nothing else looks at ctx, so its end can be logged here
-			trace.Step(b, "EndContext", nil, c.caller(i))
-			trace.Step(b, "GiveUp", nil, c.caller(i))
-		}
+		b.traceGiveUp(c, i)
 		if err := b.abandon(ctx, c, i); err != nil {
 			return zero, err
 		}
@@ -133,9 +129,7 @@ func (b *Batcher[T, R]) add(ctx context.Context, item T) (*batch[T, R], int, err
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
-		if trace.On {
-			b.step("Closed", trace.Name("c", new(int)))
-		}
+		b.traceClosed()
 		return nil, 0, core.NotStarted(b.name, ErrClosed)
 	}
 	c := b.current
@@ -155,9 +149,7 @@ func (b *Batcher[T, R]) add(ctx context.Context, item T) (*batch[T, R], int, err
 		b.ready = append(b.ready, b.take())
 	}
 	b.startNext()
-	if trace.On {
-		b.step("Add", c.caller(i))
-	}
+	b.callerStep("Add", c, i)
 	return c, i, nil
 }
 
@@ -166,9 +158,7 @@ func (b *Batcher[T, R]) add(ctx context.Context, item T) (*batch[T, R], int, err
 func (b *Batcher[T, R]) abandon(ctx context.Context, c *batch[T, R], i int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if trace.On {
-		b.step("Abandon", c.caller(i))
-	}
+	b.callerStep("Abandon", c, i)
 	if !c.started {
 		c.canceled = append(c.canceled, i)
 		var none T
@@ -207,9 +197,7 @@ func (b *Batcher[T, R]) expire() {
 		b.due = true
 		b.startNext()
 	}
-	if trace.On {
-		b.step("Expire")
-	}
+	b.step("Expire")
 }
 
 // take closes the current batch to new items. b.mu is held.
@@ -260,17 +248,13 @@ func (b *Batcher[T, R]) next() *batch[T, R] {
 		c = b.take()
 	default:
 		b.running--
-		if trace.On {
-			b.step("Take")
-		}
+		b.step("Take")
 		b.checkIdle()
 		return nil
 	}
 	c.started = true
 	c.compact()
-	if trace.On {
-		trace.Step(b, "Take", trace.State{"sent": map[string]any{c.caller(0): c.kept(), "...": 0}, "running": b.running})
-	}
+	b.traceTake(c)
 	return c
 }
 
@@ -297,22 +281,9 @@ func (c *batch[T, R]) compact() {
 
 func (b *Batcher[T, R]) run(c *batch[T, R]) {
 	defer close(c.done)
-	var done func()
-	if trace.On {
-		done = trace.Order()
-	}
+	done := trace.Order()
 	empty, stopped := c.callers == 0, b.drain.Ctx.Err() != nil
-	if trace.On {
-		how := "run"
-		switch {
-		case empty:
-			how = "empty"
-		case stopped:
-			how = "dropped"
-		}
-		trace.Step(b, "Check", nil, c.caller(0), how)
-		done()
-	}
+	b.traceCheck(done, c, empty, stopped)
 	if empty {
 		return
 	}
@@ -326,16 +297,9 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 		ctx = tick.WithHook(ctx, c.hook)
 	}
 	defer func() {
-		var done func()
-		if trace.On {
-			done = trace.Order()
-		}
+		done := trace.Order()
 		b.drain.NoteCut(c.err)
-		if trace.On {
-			trace.Step(b, "FunctionEnds", nil, c.caller(0), ending(c.err))
-			trace.Step(b, "Settle", nil, c.caller(0), c.err != nil)
-			done()
-		}
+		b.traceSettle(done, c)
 		c.items = nil // a caller may take long to read its result
 		core.ReportAll(ctx, c.hook, c.err)
 	}()
@@ -356,60 +320,6 @@ func (b *Batcher[T, R]) checkIdle() {
 	}
 }
 
-// step records a step of models/batch, with the fields that it changed. b.mu is
-// held.
-func (b *Batcher[T, R]) step(action string, params ...any) {
-	current, ready := "none", make([]string, len(b.ready))
-	if b.current != nil {
-		current = b.current.caller(0)
-	}
-	for i, c := range b.ready {
-		ready[i] = c.caller(0)
-	}
-	trace.Step(b, action, trace.State{
-		"closed": b.closed, "current": current, "due": b.due, "ready": ready, "running": b.running,
-	}, params...)
-}
-
-// caller is the name of the ith caller of c in models/batch. A batch has the name
-// of its first caller.
-func (c *batch[T, R]) caller(i int) string {
-	type place struct {
-		c *batch[T, R]
-		i int
-	}
-	return trace.Name("c", place{c, i})
-}
-
-// kept has the names of the callers of c in the order of its items.
-func (c *batch[T, R]) kept() []string {
-	names := make([]string, len(c.items))
-	for i := range c.position {
-		if !slices.Contains(c.canceled, i) {
-			names[c.position[i]] = c.caller(i)
-		}
-	}
-	for i := range names {
-		if c.position == nil {
-			names[i] = c.caller(i)
-		}
-	}
-	return names
-}
-
-// ending is the word of models/batch for the end of a function with err.
-func ending(err error) string {
-	switch {
-	case err == nil:
-		return "ok"
-	case errors.Is(err, core.ErrGoexit):
-		return "goexit"
-	case errors.Is(err, ErrClosed):
-		return "stopped"
-	}
-	return "failed"
-}
-
 // Shutdown stops the batcher. It refuses new items with [ErrClosed], and runs
 // the items that wait at once. It returns nil when all batches have ended.
 //
@@ -423,18 +333,17 @@ func ending(err error) string {
 // wait for itself.
 func (b *Batcher[T, R]) Shutdown(ctx context.Context) error {
 	b.mu.Lock()
-	if !b.closed {
+	first := !b.closed
+	if first {
 		b.closed = true
 		if b.current != nil {
 			b.ready = append(b.ready, b.take())
 			b.startNext()
 		}
-		if trace.On {
-			b.step("Close")
-		}
+	}
+	b.step("Close")
+	if first {
 		b.checkIdle()
-	} else if trace.On {
-		b.step("Close")
 	}
 	b.mu.Unlock()
 	return b.drain.Await(ctx, fmt.Sprintf("batcher %q", b.name), ErrClosed, func() {})

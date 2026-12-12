@@ -66,9 +66,7 @@ func (d *Drain) NoteCut(err error) {
 // cancels the work with the cause closed, calls interrupt, and still waits.
 func (d *Drain) Await(ctx context.Context, owner string, closed error, interrupt func()) error {
 	defer d.cancel(closed) // release the context
-	if trace.On {
-		trace.Step(d, "Await", nil, trace.Name("s", ctx))
-	}
+	d.step("Await", ctx)
 	select {
 	case <-d.Idle:
 	case <-ctx.Done():
@@ -86,64 +84,40 @@ func (d *Drain) Await(ctx context.Context, owner string, closed error, interrupt
 }
 
 func (d *Drain) stop(ctx context.Context, closed error) {
-	if trace.On {
-		done := trace.Order()
-		defer done()
-		trace.Step(d, "Cancel", nil, trace.Name("s", ctx))
-	}
+	done := trace.Order()
+	d.step("Cancel", ctx) // before the work can see it
 	d.cancel(closed)
+	done()
 }
 
 func (d *Drain) wasCut(ctx context.Context) bool {
-	if trace.On {
-		done := trace.Order()
-		defer done()
-		trace.Step(d, "Return", nil, trace.Name("s", ctx), d.cut.Load())
-	}
-	return d.cut.Load()
+	cut := d.cut.Load()
+	d.traceReturn(ctx, cut)
+	return cut
 }
 
 // Gate counts the users of something that is closed when the last one leaves.
 // It starts with one user, the owner.
 type Gate struct{ users atomic.Int64 }
 
-const gateUsers = "users" // the variable of models/gate
-
 // Open lets the owner in.
 func (g *Gate) Open() { g.users.Store(1) }
 
 // Enter reports false if the gate has closed.
 func (g *Gate) Enter() bool {
-	if trace.On {
-		done := trace.Order()
-		defer done()
+	done := trace.Order()
+	n := g.users.Load()
+	for n != 0 && !g.users.CompareAndSwap(n, n+1) {
+		n = g.users.Load()
 	}
-	for {
-		n := g.users.Load()
-		if n == 0 {
-			if trace.On {
-				trace.Step(g, "Refuse", trace.State{gateUsers: 0})
-			}
-			return false
-		}
-		if g.users.CompareAndSwap(n, n+1) {
-			if trace.On {
-				trace.Step(g, "Enter", trace.State{gateUsers: n + 1})
-			}
-			return true
-		}
-	}
+	g.traceEnter(done, n)
+	return n != 0
 }
 
 // Leave reports true to the last user, who must then close the resource.
 func (g *Gate) Leave() bool {
-	if trace.On {
-		done := trace.Order()
-		defer done()
-	}
+	done := trace.Order()
 	n := g.users.Add(-1)
-	if trace.On {
-		trace.Step(g, "Leave", trace.State{gateUsers: n})
-	}
+	g.traceLeave(done, n)
 	return n == 0
 }

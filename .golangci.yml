@@ -1,0 +1,132 @@
+# Every linter is on. The ones that are off have a reason next to them.
+# Run: golangci-lint run ./...   Fix what can be fixed: golangci-lint run --fix ./...
+version: "2"
+
+linters:
+  default: all
+  disable:
+    # Replaced by a newer linter.
+    - exhaustruct
+    - gomodguard
+    - wsl
+
+    # Against the rules of this project (AGENTS.md, docs/design.md).
+    - containedctx # a pool, a batch or a group owns the context of its work
+    - contextcheck # reports each place that gives work a context of its own on purpose
+    - nonamedreturns # a deferred function must set the result after a panic or a Goexit
+
+    # Against normal Go style.
+    - exhaustruct_v5 # zero values are useful in Go
+    - noinlineerr # "if err := f(); err != nil" is normal Go
+    - varnamelen # a short name is right for a short scope
+
+    # Only about empty lines. gofumpt decides the format.
+    - nlreturn
+    - wsl_v5
+
+    # Against the tests of this project.
+    - paralleltest # tests use a fake clock, so they are fast, and some change the global logger
+
+  settings:
+    cyclop:
+      max-complexity: 15
+    depguard:
+      rules:
+        tick:
+          list-mode: strict
+          files: ["$all", "!**/bench/**", "!**/tickotel/**"]
+          allow: ["$gostd", github.com/leonardomso/tick]
+        internal:
+          files: ["**/internal/**", "!$test"]
+          deny:
+            - pkg: github.com/leonardomso/tick$
+              desc: package tick imports internal, so this would be a cycle
+        tickotel:
+          list-mode: strict
+          files: ["**/tickotel/**"]
+          allow: ["$gostd", github.com/leonardomso/tick, go.opentelemetry.io/otel]
+    exhaustive:
+      default-signifies-exhaustive: true
+    funcorder:
+      struct-method: false # methods are in the order in which a reader needs them
+    gocritic:
+      enable-all: true
+      disabled-checks:
+        - ptrToRefParam # a pointer to an error gets the result also when the function never returns
+    gomoddirectives:
+      replace-local: true # the other modules use the code next to them
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # fields are in the order in which a reader needs them
+    ireturn:
+      allow: [anon, error, empty, stdlib, generic]
+    lll:
+      line-length: 150
+    nestif:
+      min-complexity: 6
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      enable-all-rules: true
+      rules:
+        - name: add-constant # a number in a test or an example is clear where it stands
+          disabled: true
+        - name: cognitive-complexity # gocognit does this
+          disabled: true
+        - name: confusing-naming # Run and run, one of them private, is normal Go
+          disabled: true
+        - name: cyclomatic # cyclop does this
+          disabled: true
+        - name: enforce-switch-style # exhaustive does this, for the types where it matters
+          disabled: true
+        - name: flag-parameter # only private functions have one
+          disabled: true
+        - name: function-length # funlen does this
+          disabled: true
+        - name: line-length-limit # lll does this
+          disabled: true
+        - name: unhandled-error # these never fail, or nobody can act on it
+          arguments: ["fmt\\.Print.*", "strings\\.Builder\\..*"]
+        - name: unchecked-type-assertion # "v, _ :=" says that the zero value is fine
+          arguments: [{ acceptIgnoredAssertionResult: true }]
+    staticcheck:
+      checks: [all]
+    thelper: # t.Helper is for helpers, and not for the body of check.Bubble
+      test:
+        begin: false
+      benchmark:
+        begin: false
+    wrapcheck:
+      extra-ignore-sigs: [.Err() error]
+      ignore-package-globs: [github.com/leonardomso/tick/internal/*] # they make the errors of tick
+
+  exclusions:
+    rules:
+      - path: bench/ # a benchmark keeps its result in a global, so that the compiler keeps the work
+        linters: [gochecknoglobals, testpackage]
+      - path: _test\.go
+        linters: [cyclop, err113, funlen, gocognit, gocyclo, goconst, maintidx, wrapcheck]
+      - path: _test\.go # a test may keep a context, read a file of the repo, and start itself again
+        linters: [fatcontext, gosec]
+      - path: _test\.go # a test may ask for the error itself, and not for one that wraps it
+        linters: [errorlint]
+        text: comparing with
+      - path: _test\.go # "if calls++; calls < 3" and two equal tasks are clear in a test
+        linters: [gocritic]
+        text: initClause|dupOption|returnAfterHttpError
+      - path: _test\.go # a loop that only waits
+        linters: [revive]
+        text: empty-block
+
+formatters:
+  enable: [gofumpt, goimports]
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

@@ -221,7 +221,8 @@ func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f f
 //
 // If ctx ends and cuts work, the last error matches ctx.Err() and
 // [context.Cause]. If items has no more items at that moment, the work is
-// complete and there is no error.
+// complete and there is no error. If items panics or calls [runtime.Goexit] after
+// the end of ctx, the reader gets only that error.
 //
 // The hook sees each item under name. Stream panics if limit is below 1, when
 // you call it and not later in the range.

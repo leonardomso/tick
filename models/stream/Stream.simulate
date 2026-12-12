@@ -4,7 +4,7 @@ CONSTANTS
   Limits = {1, 2, 3, 4, 5}
   Blocks = FALSE
   Break = {}
-INVARIANTS TypeOK TokenForEachResult InOrder RunningBounded UnreadBounded FirstFailure EarlierEnded NothingRunsAfter CompleteHasNoError PanicCancels OnlyPanicCancels PanicsSeen
+INVARIANTS TypeOK PlaceForEachItem SlotForEachWorker NothingHeldBack InOrder RunningBounded UnreadBounded FirstFailure EarlierEnded NothingRunsAfter CompleteHasNoError PanicCancels OnlyPanicCancels PanicsSeen
 PROPERTIES NothingAfterError CutIsShown NoStartAfterFailure KeepsView
 CONSTRAINT LongRun
 CHECK_DEADLOCK FALSE

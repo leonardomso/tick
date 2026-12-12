@@ -1,5 +1,5 @@
 // Package item runs one function for many items, on the workers of a group. It is
-// the engine of Map.
+// the engine of Map, and it has the queue of a stream.
 package item
 
 import (
@@ -48,7 +48,7 @@ func (w *work[T, R]) do(ctx context.Context, limit int) error {
 //
 // One deferred function protects all the calls of a worker, because one for each call
 // costs more than a short call. It finds the item that did not return in i.
-func (w *work[T, R]) run(ctx context.Context, failure *error) {
+func (w *work[T, R]) run(ctx context.Context, failure *error) { //nolint:cyclop // the blocks for trace count too
 	i, returned := 0, false
 	defer func() {
 		if !returned && *failure == nil { // Exec has set it, if the hook saw the call
@@ -70,7 +70,7 @@ func (w *work[T, R]) run(ctx context.Context, failure *error) {
 			trace.Step(&w.next, "Look", nil, i+1)
 		}
 		if ctx.Err() != nil {
-			*failure = core.NotStarted(core.Label(w.name, i), core.Canceled(ctx))
+			*failure = w.refuse(ctx, i)
 			break
 		}
 		var began time.Time
@@ -81,14 +81,12 @@ func (w *work[T, R]) run(ctx context.Context, failure *error) {
 		if trace.On {
 			trace.Step(&w.next, "Call", nil, i+1)
 		}
-		if w.hook == nil {
-			var err error
-			if w.results[i], err = w.f(ctx, w.items[i]); err != nil {
-				core.TryMethods(err) // a panic in them is one of f
-				*failure = err
-			}
-		} else {
+		var err error
+		if w.hook != nil {
 			w.observed(ctx, i, failure)
+		} else if w.results[i], err = w.f(ctx, w.items[i]); err != nil {
+			core.TryMethods(err) // a panic in them is one of f
+			*failure = err
 		}
 		if trace.On {
 			trace.Step(&w.next, "End", nil, i+1)
@@ -148,4 +146,9 @@ func traceTake(next *atomic.Int64, first bool) int {
 	n := next.Add(1)
 	trace.Step(next, "Take", trace.State{"next": n}, first)
 	return int(n) - 1
+}
+
+// refuse returns the error of an item that a worker took too late.
+func (w *work[T, R]) refuse(ctx context.Context, i int) error {
+	return core.NotStarted(core.Label(w.name, i), core.Canceled(ctx))
 }

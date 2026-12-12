@@ -183,7 +183,8 @@ func TestStreamConforms(t *testing.T) {
 				if e.Object == user {
 					return e.Action == "Ask" || e.Action == "Stop"
 				}
-				return !strings.HasPrefix(fmt.Sprintf("%T", e.Object), "*stream.") // of a group or a gate
+				kind := fmt.Sprintf("%T", e.Object)
+				return !strings.HasPrefix(kind, "*stream.") && !strings.HasPrefix(kind, "*item.") // of a group or a gate
 			})
 			conforms(t, "TraceStream", all)
 		})

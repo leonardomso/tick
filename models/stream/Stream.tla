@@ -1,21 +1,17 @@
 -------------------------------- MODULE Stream --------------------------------
-\* The scheduler of internal/stream, on a group of internal/group. View.tla says
-\* what users see. Each step here must be a step of View, or change nothing in it.
+\* The scheduler of internal/stream, on a queue of internal/item and a group of
+\* internal/group. View.tla says what users see. Each step here must be a step of
+\* View, or change nothing in it.
+\*
+\* A step of the queue is what the code does under the lock of the queue.
 \*
 \* Checked with everystate 0.4.10, with every promise below:
 \*
 \*   items  limits   states found
-\*   3      1, 2     126,921 (Stream.cfg, and StreamBlocks.cfg, in which items may block)
-\*   4      1, 2, 3  1,989,376 (LargeStream.cfg, and again with Blocks = TRUE)
-\*   5      1        22,723
-\*   5      2        280,084
-\*   5      3        3,029,583
-\*   5      4        27,399,675, without ReadyIsGiven and RangeEnds
+\*   3      1, 2     1,090,318 (Stream.cfg, and StreamBlocks.cfg, in which items may block)
 \*
-\* Larger sizes ran with -simulate num=20000 -depth 500 -config Stream.simulate:
-\* 8 items, limits 1 to 5, seeds 1 to 20, 2.6 million states for each seed. That
-\* covers only random runs, and not ReadyIsGiven and RangeEnds.
-EXTENDS Integers, FiniteSets, Sequences
+\* LargeStream.cfg has 4 items. Larger sizes run with -simulate and Stream.simulate.
+EXTENDS Integers, FiniteSets
 
 CONSTANTS
   MaxItems, \* items gives at most this many
@@ -27,17 +23,32 @@ CONSTANTS
 VARIABLES limit, parent, cause, items, given, call, noted, reader, read, shown, reported
 
 VARIABLES
-  tokens, \* len(stream.room)
-  queue,  \* stream.queue: the tasks that the reader has not popped
-  closed, \* stream.queue.closed
-  prod,   \* where produce is
-  end,    \* stream.end
-  task,   \* none, handed (to a worker), admitted (it will call f), done (finished)
-  rd,     \* where next is
-  cur     \* the task that next popped
+  place,   \* Queue.ring: none, queued, taken (by a worker), admitted (it will call f), stores, done
+  out,     \* Queue.read
+  taken,   \* Queue.taken
+  pushed,  \* Queue.pushed
+  closed,  \* Queue.closed
+  failed,  \* Queue.failed
+  refused, \* Queue.refused
+  prod,    \* where produce is
+  roomTok, \* Queue.room has a token
+  end,     \* stream.end
+  rd,      \* where the reader is
+  watch,   \* the reader sleeps, and the end of the context wakes it too
+  readyTok, \* Queue.ready has a token
+  workers, \* Queue.workers
+  waking,  \* Queue.waking
+  coming,  \* workers that were started and have not looked for an item
+  looking, \* workers that stored a result, and now look for an item
+  idle,    \* workers that wait on Queue.items
+  woken    \* workers that got the signal, but do not run yet
 
 view  == <<limit, parent, cause, items, given, call, noted, reader, read, shown, reported>>
-sched == <<tokens, queue, closed, prod, end, task, rd, cur>>
+ring  == <<place, out, taken, pushed, closed, failed, refused>>
+pro   == <<prod, roomTok, end>>
+rea   == <<rd, watch, readyTok>>
+work  == <<workers, waking, coming, looking, idle, woken>>
+sched == <<ring, pro, rea, work>>
 vars  == <<view, sched>>
 
 V == INSTANCE View
@@ -46,17 +57,16 @@ None  == V!None
 
 Init ==
   /\ V!Init
-  /\ tokens = 0 /\ queue = <<>> /\ closed = FALSE
-  /\ prod = "want" /\ end = None
-  /\ task = [i \in Index |-> "none"]
-  /\ rd = "pop" /\ cur = 0
+  /\ place = [i \in Index |-> "none"] /\ out = 0 /\ taken = 0 /\ pushed = 0
+  /\ closed = FALSE /\ failed = FALSE /\ refused = FALSE
+  /\ prod = "want" /\ roomTok = FALSE /\ end = None
+  /\ rd = "next" /\ watch = FALSE /\ readyTok = FALSE
+  /\ workers = 0 /\ waking = FALSE /\ coming = 0 /\ looking = 0 /\ idle = 0 /\ woken = 0
 
 ----------------------------------------------------------------------------
-\* The context of the caller, and the one of the group
+\* Contexts
 
-Cancel ==
-  /\ parent = "alive" /\ parent' = "asked"
-  /\ UNCHANGED <<limit, cause, items, given, call, noted, reader, read, shown, reported, sched>>
+Cancel == V!Cancel /\ UNCHANGED sched
 
 ParentEnds ==
   /\ parent = "asked" /\ parent' = "ended"
@@ -73,99 +83,127 @@ Record(i, kind) ==
   /\ cause' = IF cause = None /\ ((kind = "panic" /\ "panic" \notin Break) \/ "cancel" \in Break)
               THEN <<"panic", i>> ELSE cause
 
+\* The wakes: a token in a channel, if somebody sleeps.
+WakeReader(i) ==
+  IF rd = "sleep" /\ i = out /\ "deaf" \notin Break THEN readyTok' = TRUE ELSE UNCHANGED readyTok
+
+Num(b) == IF b THEN 1 ELSE 0
+
+\* Queue.wakeWorker, which starts or wakes a worker if more is TRUE. The worker that
+\* calls it comes from the state from; the producer has none. stops is TRUE if it then
+\* waits for an item.
+WakeWorker(more, from, stops) ==
+  LET onWay  == waking /\ from \notin {"coming", "woken"}
+      asleep == woken - Num(from = "woken")
+      signal == more /\ ~onWay /\ idle + asleep > 0
+      start  == more /\ ~onWay /\ ~signal /\ (workers < limit \/ "slots" \in Break)
+  IN
+  /\ waking' = (onWay \/ signal \/ start)
+  /\ workers' = workers + Num(start)
+  /\ coming' = coming - Num(from = "coming") + Num(start)
+  /\ woken' = asleep + Num(signal /\ idle > 0)
+  /\ idle' = idle - Num(signal /\ idle > 0) + Num(stops)
+  /\ looking' = looking - Num(from = "looking")
+
 ----------------------------------------------------------------------------
 \* stream.produce
 
-\* wantsItem: the select.
-TakeToken ==
+\* Queue.Room: there is a place, and no call has failed. The producer does not call it if
+\* Push has left a place, and so it does not see a failure then. An error also frees a
+\* place, but not for the producer: it is the last thing that the reader gets.
+HasRoom ==
   /\ prod = "want"
-  /\ tokens < limit \/ "room" \in Break
-  /\ tokens' = tokens + 1 /\ prod' = "wanted"
-  /\ UNCHANGED <<view, queue, closed, end, task, rd, cur>>
-
-SkipToken ==
-  /\ prod = "want" /\ cause # None
+  /\ pushed - read < limit \/ (pushed - out < limit /\ ~failed) \/ "room" \in Break
   /\ prod' = "wanted"
-  /\ UNCHANGED <<view, tokens, queue, closed, end, task, rd, cur>>
+  /\ UNCHANGED <<view, ring, roomTok, end, rea, work>>
 
-\* wantsItem: HasFailed is false.
-NoFailure ==
-  /\ prod = "wanted" /\ noted = {} /\ prod' = "wanted2"
-  /\ UNCHANGED <<view, tokens, queue, closed, end, task, rd, cur>>
+\* Queue.Room: the context has ended.
+SkipRoom ==
+  /\ prod = "want" /\ cause # None /\ ~failed
+  /\ prod' = "wanted"
+  /\ UNCHANGED <<view, ring, roomTok, end, rea, work>>
+
+WaitRoom ==
+  /\ prod = "want" /\ pushed - out >= limit /\ ~failed /\ cause = None
+  /\ prod' = "sleep"
+  /\ UNCHANGED <<view, ring, roomTok, end, rea, work>>
+
+WakeRoom ==
+  /\ prod = "sleep"
+  /\ \/ roomTok /\ roomTok' = FALSE
+     \/ cause # None /\ UNCHANGED roomTok
+  /\ prod' = "want"
+  /\ UNCHANGED <<view, ring, end, rea, work>>
 
 \* wantsItem: the context is alive, or its end may have cut more items.
 MayAsk ==
-  /\ prod = "wanted2"
+  /\ prod = "wanted"
   /\ cause = None \/ parent = "ended"
   /\ ~("complete" \in Break /\ parent = "ended")
   /\ prod' = "ask"
-  /\ UNCHANGED <<view, tokens, queue, closed, end, task, rd, cur>>
+  /\ UNCHANGED <<view, ring, roomTok, end, rea, work>>
 
 \* wantsItem returns true, and the loop runs items.
 Ask ==
   /\ prod = "ask"
   /\ items' = "asked" /\ prod' = "items"
   /\ UNCHANGED <<limit, parent, cause, given, call, noted, reader, read, shown, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, end, task, rd, cur>>
+  /\ UNCHANGED <<ring, roomTok, end, rea, work>>
 
 \* wantsItem returns false.
 Stop ==
-  /\ \/ prod = "wanted" /\ noted # {} /\ UNCHANGED end
-     \/ prod = "wanted2" /\ cause # None /\ parent # "ended" /\ UNCHANGED end
-     \/ "complete" \in Break /\ prod = "wanted2" /\ parent = "ended" /\ end' = <<"cancel", V!Issued>>
+  /\ \/ prod = "want" /\ failed /\ UNCHANGED end
+     \/ prod = "wanted" /\ cause # None /\ parent # "ended" /\ UNCHANGED end
+     \/ "complete" \in Break /\ prod = "wanted" /\ parent = "ended" /\ end' = <<"cancel", V!Issued>>
   /\ items' = "stopped" /\ prod' = "items"
   /\ UNCHANGED <<limit, parent, cause, given, call, noted, reader, read, shown, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, task, rd, cur>>
+  /\ UNCHANGED <<ring, roomTok, rea, work>>
 
 \* The user: items yields an item.
 Give ==
   /\ prod = "items" /\ items = "asked" /\ given < MaxItems
   /\ items' = "yielding" /\ given' = given + 1 /\ prod' = "got"
   /\ UNCHANGED <<limit, parent, cause, call, noted, reader, read, shown, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, end, task, rd, cur>>
+  /\ UNCHANGED <<ring, roomTok, end, rea, work>>
 
-\* The loop breaks, because the context of the group has ended, or something failed.
+\* The loop breaks, because the context of the group has ended, or Push refuses the
+\* item after a failure.
 Drop ==
   /\ \/ /\ prod = "got" /\ cause # None
         /\ end' = IF parent = "ended" /\ "silent" \notin Break THEN <<"cancel", given - 1>> ELSE None
-     \/ prod = "got2" /\ noted # {} /\ "late" \notin Break /\ UNCHANGED end
+     \/ prod = "push" /\ failed /\ "late" \notin Break /\ UNCHANGED end
   /\ call' = [call EXCEPT ![given - 1] = "dropped"]
   /\ items' = "stopped" /\ prod' = "items"
   /\ UNCHANGED <<limit, parent, cause, given, noted, reader, read, shown, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, task, rd, cur>>
+  /\ UNCHANGED <<ring, roomTok, rea, work>>
 
 ContextAlive ==
-  /\ prod = "got" /\ cause = None /\ prod' = "got2"
-  /\ UNCHANGED <<view, tokens, queue, closed, end, task, rd, cur>>
-
-\* HasFailed is false, so the item will have a task.
-Accept ==
-  /\ prod = "got2"
-  /\ noted = {} \/ "late" \in Break
-  /\ call' = [call EXCEPT ![given - 1] = "queued"]
-  /\ prod' = "start"
-  /\ UNCHANGED <<limit, parent, cause, items, given, noted, reader, read, shown, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, end, task, rd, cur>>
-
-\* group.Start: a worker takes the task.
-Hand ==
-  /\ prod = "start"
-  /\ Cardinality({i \in Index : task[i] \in {"handed", "admitted"}}) < limit \/ "slots" \in Break
-  /\ task' = [task EXCEPT ![given - 1] = "handed"] /\ prod' = "push"
-  /\ UNCHANGED <<view, tokens, queue, closed, end, rd, cur>>
-
-\* group.Start: the context ended first.
-RefuseStart ==
-  /\ prod = "start" /\ cause # None
-  /\ call' = [call EXCEPT ![given - 1] = "refused"]
-  /\ task' = [task EXCEPT ![given - 1] = "done"] /\ prod' = "push"
-  /\ UNCHANGED <<limit, parent, cause, items, given, noted, reader, read, shown, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, end, rd, cur>>
+  /\ prod = "got" /\ cause = None /\ prod' = "push"
+  /\ UNCHANGED <<view, ring, roomTok, end, rea, work>>
 
 Push ==
   /\ prod = "push"
-  /\ queue' = Append(queue, given - 1) /\ prod' = "want"
-  /\ UNCHANGED <<view, tokens, closed, end, task, rd, cur>>
+  /\ ~failed \/ "late" \in Break
+  /\ call' = [call EXCEPT ![given - 1] = "queued"]
+  /\ place' = [place EXCEPT ![given - 1] = "queued"] /\ pushed' = pushed + 1
+  /\ prod' = IF refused THEN "refuse" ELSE "want"
+  /\ WakeWorker(~refused, "producer", FALSE)
+  /\ UNCHANGED <<limit, parent, cause, items, given, noted, reader, read, shown, reported>>
+  /\ UNCHANGED <<out, taken, closed, failed, refused, roomTok, end, rea>>
+
+\* Queue.refuse ends the item that is next for the workers. In the code, this is a part
+\* of Push or Next. View has a step of its own for it.
+RefuseQueued ==
+  /\ taken < pushed
+  /\ call' = [call EXCEPT ![taken] = "refused"]
+  /\ place' = [place EXCEPT ![taken] = "done"] /\ taken' = taken + 1
+  /\ UNCHANGED <<limit, parent, cause, items, given, noted, reader, read, shown, reported>>
+  /\ UNCHANGED <<out, pushed, closed, failed, refused, roomTok, end, work>>
+
+PushRefuses ==
+  /\ prod = "refuse"
+  /\ \/ RefuseQueued /\ WakeReader(taken) /\ UNCHANGED <<prod, rd, watch>>
+     \/ taken = pushed /\ prod' = "want" /\ UNCHANGED <<view, ring, roomTok, end, rea, work>>
 
 \* The user: items returns, panics, or calls runtime.Goexit.
 ItemsEnd(how) ==
@@ -175,39 +213,64 @@ ItemsEnd(how) ==
               [] how = "panicked" -> <<"panic", V!Issued>>
               [] how = "exited" -> <<"fail", V!Issued>>
   /\ UNCHANGED <<limit, parent, cause, given, call, noted, reader, read, shown, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, task, rd, cur>>
+  /\ UNCHANGED <<ring, roomTok, rea, work>>
 
-\* Group.Fail for stream.end. A cancel is not a failure of its own.
+\* stream.finish: Group.Fail. A cancel is not a failure of its own.
 NoteEnd ==
   /\ prod = "returned" /\ prod' = "close"
   /\ IF end[1] \in {"panic", "fail"} THEN Record(end[2], end[1]) ELSE UNCHANGED <<noted, cause>>
   /\ UNCHANGED <<limit, parent, items, given, call, reader, read, shown, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, end, task, rd, cur>>
+  /\ UNCHANGED <<ring, roomTok, end, rea, work>>
 
-\* fifo.close, and then Group.Leave.
+\* Queue.Close, and then Group.Leave.
 Close ==
   /\ prod = "close"
   /\ closed' = TRUE /\ prod' = "done"
-  /\ UNCHANGED <<view, tokens, queue, end, task, rd, cur>>
+  /\ woken' = woken + idle /\ idle' = 0
+  /\ WakeReader(pushed)
+  /\ UNCHANGED <<view, place, out, taken, pushed, failed, refused, roomTok, end, rd, watch, workers, waking, coming, looking>>
 
 ----------------------------------------------------------------------------
-\* groupTask.run, on a worker
+\* Queue.work, on a worker of the group
+
+\* take: the worker gets an item, and wakes the next worker for the one behind it.
+Take(from, i) ==
+  /\ i = taken /\ taken < pushed /\ ~failed
+  /\ place' = [place EXCEPT ![i] = "taken"] /\ taken' = taken + 1
+  /\ WakeWorker(taken + 1 < pushed /\ "chain" \notin Break, from, FALSE)
+  /\ UNCHANGED <<view, out, pushed, closed, failed, refused, pro, rea>>
+
+\* take: there is none. The worker waits, or ends if none will come.
+NoItem(from) ==
+  /\ taken = pushed \/ failed
+  /\ WakeWorker(FALSE, from, ~closed /\ ~failed)
+  /\ UNCHANGED <<view, ring, pro, rea>>
+
+From(from) ==
+  \/ from = "coming" /\ coming > 0
+  \/ from = "looking" /\ looking > 0
+  \/ from = "woken" /\ woken > 0
+
+\* The group starts no worker after the end of the context.
+NotSpawned ==
+  /\ coming > 0 /\ cause # None /\ coming' = coming - 1
+  /\ UNCHANGED <<view, ring, pro, rea, workers, waking, looking, idle, woken>>
 
 \* The context has not ended. It still can before f runs.
 Admit(i) ==
-  /\ task[i] = "handed" /\ cause = None
-  /\ task' = [task EXCEPT ![i] = "admitted"]
-  /\ UNCHANGED <<view, tokens, queue, closed, prod, end, rd, cur>>
+  /\ place[i] = "taken" /\ cause = None
+  /\ place' = [place EXCEPT ![i] = "admitted"]
+  /\ UNCHANGED <<view, out, taken, pushed, closed, failed, refused, pro, rea, work>>
 
 RefuseRun(i) ==
-  /\ task[i] = "handed" /\ cause # None
-  /\ call' = [call EXCEPT ![i] = "refused"] /\ task' = [task EXCEPT ![i] = "done"]
+  /\ place[i] = "taken" /\ cause # None
+  /\ call' = [call EXCEPT ![i] = "refused"] /\ place' = [place EXCEPT ![i] = "stores"]
   /\ UNCHANGED <<limit, parent, cause, items, given, noted, reader, read, shown, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, prod, end, rd, cur>>
+  /\ UNCHANGED <<out, taken, pushed, closed, failed, refused, pro, rea, work>>
 
 \* The user: f begins, and ends. Only a canceled call can return "cut".
 Begin(i) ==
-  /\ task[i] = "admitted" /\ call[i] = "queued"
+  /\ place[i] = "admitted" /\ call[i] = "queued"
   /\ call' = [call EXCEPT ![i] = "running"]
   /\ UNCHANGED <<limit, parent, cause, items, given, noted, reader, read, shown, reported, sched>>
 
@@ -217,62 +280,87 @@ End(i, how) ==
   /\ call' = [call EXCEPT ![i] = how]
   /\ UNCHANGED <<limit, parent, cause, items, given, noted, reader, read, shown, reported, sched>>
 
-\* settle: Group.Fail, and then core.Finish.
-Note(i) ==
-  /\ task[i] = "admitted" \/ ("finish" \in Break /\ task[i] = "done")
-  /\ i \notin noted /\ call[i] \in {"fail", "panic"}
+\* store, with Group.Fail for a failure. After a runtime.Goexit, the worker is gone. That
+\* changes nothing here, because a worker takes no item after a failure.
+Store(i) ==
+  /\ place[i] = "stores" \/ (place[i] = "admitted" /\ call[i] \in V!CallOver)
+  /\ place' = [place EXCEPT ![i] = "done"]
+  /\ IF call[i] \in {"fail", "panic"}
+     THEN failed' = TRUE /\ IF "finish" \in Break THEN UNCHANGED <<noted, cause>> ELSE Record(i, call[i])
+     ELSE UNCHANGED <<failed, noted, cause>>
+  /\ WakeReader(i)
+  /\ looking' = looking + 1
+  /\ UNCHANGED <<limit, parent, items, given, call, reader, read, shown, reported>>
+  /\ UNCHANGED <<out, taken, pushed, closed, refused, pro, rd, watch, workers, waking, coming, idle, woken>>
+
+\* The mistake "finish": the reader can see the failure before tick knows about it.
+NoteLate(i) ==
+  /\ "finish" \in Break /\ place[i] = "done" /\ i \notin noted /\ call[i] \in {"fail", "panic"}
   /\ Record(i, call[i])
   /\ UNCHANGED <<limit, parent, items, given, call, reader, read, shown, reported, sched>>
 
-Finish(i) ==
-  /\ task[i] = "admitted"
-  /\ call[i] \in {"ok", "cut"} \/ (call[i] \in {"fail", "panic"} /\ (i \in noted \/ "finish" \in Break))
-  /\ task' = [task EXCEPT ![i] = "done"]
-  /\ UNCHANGED <<view, tokens, queue, closed, prod, end, rd, cur>>
-
 ----------------------------------------------------------------------------
-\* The range: stream.next, the body of the loop, and stream.leave
+\* The range: Queue.Next, the body of the loop, and stream.leave
 
-Without(q, i) == SelectSeq(q, LAMBDA j : j # i)
+MustRefuse == out = taken /\ cause # None /\ ~refused /\ "trust" \notin Break
 
-Pop ==
-  /\ rd = "pop" /\ reader = "waiting" /\ queue # <<>>
-  /\ "ahead" \in Break => Len(queue) > 1 \/ closed
-  /\ \/ cur' = Head(queue) /\ queue' = Tail(queue)
-     \/ /\ "order" \in Break
-        /\ \E i \in Index : i \in {queue[k] : k \in DOMAIN queue} /\ task[i] = "done"
-                            /\ cur' = i /\ queue' = Without(queue, i)
-  /\ rd' = "wait"
-  /\ UNCHANGED <<view, tokens, closed, prod, end, task>>
+\* Next: the context has ended, and no worker has the next item.
+StartRefuse ==
+  /\ rd = "next" /\ reader = "waiting" /\ MustRefuse
+  /\ refused' = TRUE /\ rd' = "refuse"
+  /\ UNCHANGED <<view, place, out, taken, pushed, closed, failed, pro, watch, readyTok, work>>
 
-PopEnd ==
-  /\ rd = "pop" /\ reader = "waiting" /\ queue = <<>> /\ closed
-  /\ rd' = "end"
-  /\ UNCHANGED <<view, tokens, queue, closed, prod, end, task, cur>>
+NextRefuses ==
+  /\ rd = "refuse"
+  /\ \/ RefuseQueued /\ UNCHANGED <<prod, rea>>
+     \/ taken = pushed /\ rd' = "next" /\ UNCHANGED <<view, ring, pro, watch, readyTok, work>>
 
-\* The task is done. The reader gives its token back.
-Release ==
-  /\ rd = "wait" /\ task[cur] = "done" /\ tokens > 0
-  /\ tokens' = tokens - 1
-  /\ IF call[cur] = "ok"
-     THEN read' = read + 1 /\ reader' = "got" /\ rd' = "pop"
+\* Next: the result is there. Its place is free again.
+Got(i) ==
+  /\ rd = "next" /\ reader = "waiting" /\ ~MustRefuse
+  /\ i < pushed /\ place[i] = "done"
+  /\ i = out \/ ("order" \in Break /\ i > out)
+  /\ "ahead" \in Break => out + 1 < pushed \/ closed
+  /\ out' = out + 1
+  /\ roomTok' = (roomTok \/ prod = "sleep")
+  /\ IF call[i] = "ok"
+     THEN read' = read + 1 /\ reader' = "got" /\ UNCHANGED rd
      ELSE rd' = "show" /\ UNCHANGED <<read, reader>>
   /\ UNCHANGED <<limit, parent, cause, items, given, call, noted, shown, reported>>
-  /\ UNCHANGED <<queue, closed, prod, end, task, cur>>
+  /\ UNCHANGED <<place, taken, pushed, closed, failed, refused, prod, end, watch, readyTok, work>>
 
-\* The error of a task, or stream.end. An error that only repeats the end of the
+GotEnd ==
+  /\ rd = "next" /\ reader = "waiting" /\ out = pushed /\ closed
+  /\ rd' = "end"
+  /\ UNCHANGED <<view, ring, pro, watch, readyTok, work>>
+
+Sleep ==
+  /\ rd = "next" /\ reader = "waiting" /\ ~MustRefuse
+  /\ IF out < pushed THEN place[out] # "done" \/ ("ahead" \in Break /\ out + 1 = pushed /\ ~closed) ELSE ~closed
+  /\ rd' = "sleep" /\ watch' = (~refused /\ out >= taken)
+  /\ UNCHANGED <<view, ring, pro, readyTok, work>>
+
+Wake ==
+  /\ rd = "sleep"
+  /\ \/ readyTok /\ readyTok' = FALSE
+     \/ watch /\ cause # None /\ UNCHANGED readyTok
+  /\ rd' = "next"
+  /\ UNCHANGED <<view, ring, pro, watch, work>>
+
+\* The error of a call, or stream.end. An error that only repeats the end of the
 \* context becomes the panic or the cancel behind it.
 Show ==
   /\ \/ /\ rd = "show"
-        /\ shown' = IF call[cur] \in {"fail", "panic"} THEN <<call[cur], cur>>
-                    ELSE IF cause[1] = "panic" THEN cause ELSE <<"cancel", cur>>
+        /\ LET i == out - 1 IN
+           shown' = IF call[i] \in {"fail", "panic"} THEN <<call[i], i>>
+                    ELSE IF cause[1] = "panic" THEN cause ELSE <<"cancel", i>>
      \/ /\ rd = "end" /\ end # None
         /\ shown' = IF end[1] = "cancel" /\ cause[1] = "panic" THEN cause ELSE end
-     \/ /\ "eager" \in Break /\ rd = "wait"
+     \/ /\ "eager" \in Break /\ rd = "sleep"
         /\ \E i \in noted \cap Index : shown' = <<call[i], i>>
-  /\ reader' = "got" /\ rd' = "pop"
+  /\ reader' = "got" /\ rd' = "next"
   /\ UNCHANGED <<limit, parent, cause, items, given, call, noted, read, reported>>
-  /\ UNCHANGED <<tokens, queue, closed, prod, end, task, cur>>
+  /\ UNCHANGED <<ring, pro, watch, readyTok, work>>
 
 Complete ==
   /\ rd = "end" /\ end = None /\ reader = "waiting"
@@ -299,12 +387,18 @@ CancelLeft ==
   /\ cause' = <<"left", 0>>
   /\ UNCHANGED <<limit, parent, items, given, call, noted, reader, read, shown, reported, sched>>
 
-\* leave: Group.Finish has waited for the producer and the tasks. Then the hook
+\* Nobody reads the items that no worker has taken. They are over when the range is.
+Forget ==
+  /\ reader = "leaving" /\ cause # None /\ prod = "done" /\ failed
+  /\ RefuseQueued /\ UNCHANGED <<prod, rea>>
+
+\* leave: Group.Finish has waited for the producer and the workers. Then the hook
 \* gets the panics that the reader did not.
 Return ==
   /\ reader = "leaving"
   /\ cause # None \/ "leave" \in Break
-  /\ \/ prod = "done" /\ \A i \in Index : task[i] \in {"none", "done"}
+  /\ \/ /\ prod = "done" /\ coming = 0 /\ looking = 0 /\ idle = 0 /\ woken = 0
+        /\ \A i \in Index : place[i] \in {"none", "done"}
      \/ "wait" \in Break
   /\ reader' = "returned"
   /\ reported' = IF "report" \in Break THEN {} ELSE V!Unseen
@@ -319,12 +413,14 @@ Items == Give \/ \E how \in V!ItemsOver : ItemsEnd(how)
 
 Tick ==
   \/ ParentEnds \/ Propagate
-  \/ TakeToken \/ SkipToken \/ NoFailure \/ MayAsk \/ Ask \/ Stop \/ Drop \/ ContextAlive \/ Accept
-  \/ Hand \/ RefuseStart \/ Push \/ NoteEnd \/ Close
-  \/ \E i \in Index : Admit(i) \/ RefuseRun(i) \/ Begin(i) \/ Note(i) \/ Finish(i)
-  \/ Pop \/ PopEnd \/ Release \/ Show \/ Complete \/ CancelLeft \/ Return
+  \/ HasRoom \/ SkipRoom \/ WaitRoom \/ WakeRoom \/ MayAsk \/ Ask \/ Stop \/ Drop \/ ContextAlive
+  \/ Push \/ PushRefuses \/ NoteEnd \/ Close \/ NotSpawned
+  \/ \E from \in {"coming", "looking", "woken"} : From(from) /\ (NoItem(from) \/ \E i \in Index : Take(from, i))
+  \/ \E i \in Index : Admit(i) \/ RefuseRun(i) \/ Begin(i) \/ Store(i) \/ NoteLate(i) \/ Got(i)
+  \/ StartRefuse \/ NextRefuses \/ GotEnd \/ Sleep \/ Wake \/ Show \/ Complete \/ CancelLeft \/ Forget \/ Return
 
-\* No step can be undone, so each run is finite. One fairness for all is enough.
+\* Each step moves an item, the producer, a worker or the reader forward, so each run is
+\* finite. One fairness for all is enough.
 Fair == Tick \/ User \/ (~Blocks /\ Items)
 Next == Cancel \/ Tick \/ User \/ Items
 Spec == Init /\ [][Next]_vars /\ WF_vars(Fair)
@@ -338,13 +434,24 @@ LongRun ==
   /\ items \in V!ItemsOver => given = MaxItems \/ cause # None \/ noted # {}
 
 ----------------------------------------------------------------------------
+Busy == {i \in Index : place[i] \in {"taken", "admitted", "stores"}}
+
 TypeOK ==
   /\ V!TypeOK
-  /\ tokens \in 0..(MaxItems + 1) /\ closed \in BOOLEAN /\ Len(queue) <= MaxItems
-  /\ \A i \in Index : task[i] \in {"none", "handed", "admitted", "done"}
+  /\ 0 <= out /\ out <= taken /\ taken <= pushed /\ pushed <= MaxItems
+  /\ workers \in 0..limit /\ coming \in 0..1 /\ looking \in 0..limit /\ idle \in 0..limit /\ woken \in 0..limit
+  /\ rd \in {"next", "refuse", "sleep", "show", "end"}
 
-\* A finished task always has a token, so the reader never blocks on room.
-TokenForEachResult == rd = "wait" => tokens > 0
+\* The group has a slot for each worker, so startWorker never waits. The ring has a
+\* place for each item.
+PlaceForEachItem == pushed - out <= limit
+SlotForEachWorker == coming + looking + idle + woken + Cardinality(Busy) <= workers /\ workers <= limit
+
+\* An item waits for a worker only if all of them are busy, or one is on its way. So a
+\* slow call never holds back the item behind it.
+NothingHeldBack ==
+  (taken < pushed /\ ~failed /\ cause = None) =>
+    waking \/ looking > 0 \/ Cardinality(Busy) = limit
 
 InOrder             == V!InOrder
 RunningBounded      == V!RunningBounded

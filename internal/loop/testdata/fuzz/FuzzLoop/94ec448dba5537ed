@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("1b \x1d\xfa\xff0\xc9\xc9$\xc9x\"'b1\xc9\xc9Y\xc92Bc0)\xc97797A9b\xc9!C$'*1!0A908\xc920\xc9yA")

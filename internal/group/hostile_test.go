@@ -516,7 +516,7 @@ func TestTaskAfterRun(t *testing.T) {
 // The callers look for a slot at the same moment. This test has no bubble, which
 // would not make that more likely.
 func TestLimitWithManyCallers(t *testing.T) {
-	for i := range 3000 {
+	for i := range 20_000 {
 		limit := int64(1 + i%2)
 		var running atomic.Int64
 		_, err := tick.Run(t.Context(), tick.Limit(limit), func(g *tick.Group) (int, error) {

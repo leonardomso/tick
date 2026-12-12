@@ -83,14 +83,11 @@ The owner can change these.
 
 Each part has its package in `internal`. Names such as `Exec` and `Drain` are in `internal/core`.
 
-**Group.** `Go` gives a task to a free worker. If there is none, it starts a worker. If the limit is reached, it waits on an unbuffered channel. A gate counts the body and all tasks that have not ended. The last one to leave closes the channel. After the body has returned, workers end and do not wait for more tasks.
+**Group.** `scheduler` decides which task runs, and where. `outcome` decides what the failures mean. Neither knows the other.
 
-Keep this order in `internal/group`:
+`Go` gives a task a slot and puts it in a list. If no slot is free, it waits. A worker that ends a task does three things under one lock: it gives back the slot, admits the first caller that waits, and takes the next task.
 
-- A worker that ends first gives up its slot, and then looks for callers that wait.
-- A caller first says that it waits, and then looks for a free slot.
-
-So at least one of the two always sees the other.
+A worker that takes a task while others remain first calls the next worker. So every ready task gets a worker, even if no other task ends. The last one to leave closes the group. After the body has returned, workers end and do not wait for more tasks.
 
 **Task.** `Exec` is the only place that calls a function of the user for a task. It changes a panic into an error, calls the hook, and stores the result in a deferred function. It must be deferred because `Goexit` never returns. For the same reason, the callers of `Exec` also finish their work in a deferred function.
 

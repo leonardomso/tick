@@ -96,3 +96,12 @@ Add each attempt here, also if it failed. Then nobody does it again.
 | `Batcher`: room for one item inside the batch | 3 to 2 allocations, no clear gain in time. Not kept: it keeps the item in memory longer |
 | `Batcher`: `runtime.Gosched` before each batch | 15 to 60% faster. Not kept: with all CPUs busy, one batch took 75 ms instead of 0.5 us |
 | `Batcher`: no deferred unlocks | No gain. Not kept |
+| `Group`: workers take ready tasks from a list under one lock, without a channel | One task 59% faster, `Stream` 42% |
+| `Group`: a `Go` at a full group yields once before it waits | One task 20% faster, 8 tasks 10%, 15 to 12 allocations |
+| `Group`: a worker yields before it waits | One task 17% slower, 8 tasks 12% slower. Not kept |
+| `Group`: only one worker on its way to the list | 8 tiny tasks are fastest, tasks of 30 us are 24 to 70% slower. Not kept |
+| `Group`: 2 or 3 workers on their way, with 4 CPUs | Tasks of 30 us are 10 to 24% slower. Not kept |
+| `Group`: the body starts the missing workers when it stops giving tasks | Tasks of 30 us are up to 42% slower. Not kept |
+| `Group`: a worker that comes too late ends, and does not wait | No clear gain. Kept, because it is simpler |
+| `Group`: the body yields before it waits for the end | `Run` with one task 14% faster with 1 CPU |
+| `Group`: a worker lets the body give more work before the last ready task | 64 tasks of 30 us: from 23% slower to no clear difference |

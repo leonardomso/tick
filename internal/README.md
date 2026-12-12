@@ -4,7 +4,7 @@ These packages hold the code of `tick`, and what the public packages share. Go s
 
 | Package | What it does | Use it when |
 |---|---|---|
-| `group` | The code of `tick.Run`, `tick.RunAll`, `tick.Map` and `tick.Group` | You change them, or you build something on a group |
+| `group` | The code of `tick.Run`, `tick.RunAll`, `tick.Map`, `tick.Collect`, `tick.Try` and `tick.Group` | You change them, or you build something on a group |
 | `stream` | The code of `tick.Stream` | You change it |
 | `race` | The code of `tick.Race` | You change it |
 | `loop` | The code of `tick.Loop` and `tick.Every` | You change them |

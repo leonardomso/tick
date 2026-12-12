@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -646,6 +647,24 @@ func TestSharePanicInANestedCall(t *testing.T) {
 		check.PanicError(t, err, "inner", "p")
 		if in.Count() != 1 || out.Count() != 1 {
 			t.Errorf("reported %d and %d times, want 1 and 1", in.Count(), out.Count())
+		}
+	})
+}
+
+func TestShareHookInTheCall(t *testing.T) {
+	check.Bubble(t, "tasks inside the call have the hook of the first caller", func(t *testing.T) {
+		var names []string
+		hook := &tick.Hook{TaskStart: func(ctx context.Context, task tick.TaskInfo) context.Context {
+			names = append(names, task.Name)
+			return ctx
+		}}
+		s := share.New("outer", func(ctx context.Context, _ int) (int, error) {
+			return tick.Race(ctx, 1, "inner", check.Value(1))
+		})
+		_, err := s.Do(tick.WithHook(t.Context(), hook), 1)
+		check.Nil(t, err)
+		if !slices.Equal(names, []string{"outer", "inner"}) {
+			t.Errorf("the hook saw %v, want outer and inner", names)
 		}
 	})
 }

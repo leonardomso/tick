@@ -149,7 +149,7 @@ func (b *Breaker) judge(ctx context.Context, err error) breakerOutcome {
 func (b *Breaker) admit() (epoch uint64, ok bool) {
 	done := trace.Order()
 	if calm := b.calm.Load(); calm != 0 {
-		b.traceCalm(done, calm-1, "Admit")
+		b.traceCalm(done, calm-1, "Admit", 0, 0)
 		return calm - 1, true
 	}
 	done()
@@ -175,8 +175,13 @@ func (b *Breaker) admit() (epoch uint64, ok bool) {
 
 // settle records the outcome of a call that ran in epoch.
 func (b *Breaker) settle(epoch uint64, outcome breakerOutcome) {
-	if outcome != breakerFailed && b.changesNothing(epoch, outcome) {
-		return
+	if outcome != breakerFailed {
+		done := trace.Order()
+		if calm := b.calm.Load(); calm != 0 { // there is no count to set back, and no trial
+			b.traceCalm(done, calm-1, "Settle", epoch, outcome)
+			return
+		}
+		done()
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -190,18 +195,6 @@ func (b *Breaker) settle(epoch uint64, outcome breakerOutcome) {
 		b.calm.Store(0)
 	}
 	b.traceSettle(done, epoch, outcome)
-}
-
-// changesNothing reports whether a call that did not fail ran in the present epoch,
-// and there is no count to set back. It does not need b.mu.
-func (b *Breaker) changesNothing(epoch uint64, outcome breakerOutcome) bool {
-	done := trace.Order()
-	if b.calm.Load() != epoch+1 {
-		done()
-		return false
-	}
-	b.traceCalm(done, epoch, "Settle", outcome)
-	return true
 }
 
 // count records the outcome of a call of this epoch. The caller holds b.mu.

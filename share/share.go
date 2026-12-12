@@ -195,6 +195,10 @@ func (s *Share[K, T]) leave(ctx context.Context, key K, c *call[T]) error {
 		if !core.Echoes(c.ctx, c.err) {
 			return nil
 		}
+		if core.Panicked(c.ctx, c.err) || errors.Is(c.err, core.ErrGoexit) {
+			// More went wrong than the cancel, for example in a hook.
+			err = fmt.Errorf("%w: %w", err, core.MarkRan(true, c.err))
+		}
 		return fmt.Errorf("tick: shared call %q was canceled: %w", s.name, err)
 	}
 	return fmt.Errorf("tick: shared call %q is still running: %w", s.name, err)

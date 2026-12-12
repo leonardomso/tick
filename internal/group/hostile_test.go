@@ -549,3 +549,31 @@ func TestLimitWithManyCallers(t *testing.T) {
 		check.Nil(t, err)
 	}
 }
+
+// No task ends before all have started, and there are more of them than CPUs. So each
+// one needs a worker of its own.
+func TestEachTaskGetsAWorker(t *testing.T) {
+	const tasks = 300
+	for _, warm := range []int{0, 50} { // after tiny tasks, the group calls fewer workers at once
+		check.Bubble(t, fmt.Sprint("after ", warm, " tiny tasks"), func(t *testing.T) {
+			_, err := tick.Run(t.Context(), tasks, func(g *tick.Group) (int, error) {
+				for range warm {
+					g.Go("tiny", check.Value(1))
+				}
+				var started atomic.Int64
+				all := make(chan struct{})
+				for range tasks {
+					g.Go("waits", func(context.Context) (int, error) {
+						if started.Add(1) == tasks {
+							close(all)
+						}
+						<-all
+						return 0, nil
+					})
+				}
+				return 0, nil
+			})
+			check.Nil(t, err)
+		})
+	}
+}

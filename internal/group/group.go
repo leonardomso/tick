@@ -149,7 +149,7 @@ func (g *Group) add(name string, t runner) {
 		t.refuse(g)
 		g.scheduler.leave(t)
 	case tooLate:
-		panic(fmt.Sprintf("tick: task %q started after Run had waited for the tasks", name))
+		panic(fmt.Sprintf("tick: task %q started after its group had waited for the tasks", name))
 	}
 }
 

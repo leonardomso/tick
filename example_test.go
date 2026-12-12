@@ -68,6 +68,27 @@ func ExampleMap() {
 	// Output: [3 5] <nil>
 }
 
+func ExampleCollect() {
+	pages := map[string][]string{"/": {"/docs", "/blog"}, "/docs": nil, "/blog": nil}
+
+	sizes, err := tick.Collect(context.Background(), 4, func(_ context.Context, c *tick.Collector[int]) error {
+		for _, url := range append([]string{"/"}, pages["/"]...) {
+			c.Go("size", func(context.Context) (int, error) { return len(url), nil })
+		}
+		return nil
+	})
+	fmt.Println(sizes, err)
+	// Output: [1 5 5] <nil>
+}
+
+func ExampleTry() {
+	parse := func(context.Context) (int, error) { panic("bad input") }
+
+	_, err := tick.Try(context.Background(), "parse", parse)
+	fmt.Println(err)
+	// Output: tick: task "parse" panicked: bad input
+}
+
 func ExampleStream() {
 	words := func(yield func(string) bool) {
 		for _, w := range []string{"one", "three", "seven"} {

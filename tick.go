@@ -179,6 +179,63 @@ func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f f
 	return group.Map(ctx, int(limit), name, items, f)
 }
 
+// Collect runs a number of tasks that is not known at the start, and returns their
+// results in the order of the calls of [Collector.Go]. It calls f, which starts the
+// tasks, and then waits for all of them.
+//
+// Use [Map] if you already have all the items, and [Run] if the results have
+// different types.
+//
+// The first failure, of a task or of f, cancels the other tasks and ends the
+// context of f. Collect then returns nil and the error, as [Run] does. So f can
+// stop its work when its context ends.
+//
+// If ctx ends and cuts work, the error matches ctx.Err() and [context.Cause].
+// Without tasks, the result is empty and not nil.
+//
+// If f panics, Collect waits for the tasks and returns a [PanicError] with the name
+// "Collect". If f calls [runtime.Goexit], Collect cannot return, as [Run].
+//
+// Collect keeps all results until the end. For results that you can use one by one,
+// see [Stream].
+//
+// Collect panics if limit is below 1.
+func Collect[T any](ctx context.Context, limit Limit, f func(ctx context.Context, c *Collector[T]) error) ([]T, error) {
+	return group.Collect(ctx, int(limit), func(ctx context.Context, c *group.Collector[T]) error {
+		return f(ctx, (*Collector[T])(c))
+	})
+}
+
+// Collector starts the tasks of a [Collect]. The zero value is not usable. Its
+// method is safe for concurrent use.
+type Collector[T any] group.Collector[T]
+
+// Go starts f as a task and returns at once. It blocks while limit tasks run.
+// After a failure, or if the context ended, f never runs and Go returns at once.
+//
+// The result of f gets the place of this call among all calls of Go. If several
+// goroutines call Go, that is the order in which the calls began.
+//
+// The name appears in panics and in the [Hook].
+//
+// A task may call Go too, but read about limits in the package documentation
+// first. Go panics after Collect has waited for the tasks.
+func (c *Collector[T]) Go(name string, f func(context.Context) (T, error)) {
+	(*group.Collector[T])(c).Go(name, f)
+}
+
+// Try calls f on the goroutine of the caller, and returns its result. A panic in f
+// becomes a [PanicError] with this name. The [Hook] sees the call as a task.
+//
+// Use it where a panic must not go further, but the work needs no goroutine of its
+// own.
+//
+// Try always calls f, also if ctx has ended. If f calls [runtime.Goexit], the
+// goroutine ends and Try does not return.
+func Try[T any](ctx context.Context, name string, f func(context.Context) (T, error)) (T, error) {
+	return group.Try(ctx, name, f)
+}
+
 // Stream is like [Map] for a sequence of unknown length. When you range over
 // the result, it calls f for each item of items, at most limit at a time. It
 // yields the results in the order of items.

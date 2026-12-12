@@ -157,11 +157,11 @@ func (s *Share[K, T]) join(ctx context.Context, caller *node, key K, d *int) (*c
 		s.traceJoin("JoinOld", caller, key, c, d)
 		return c, true
 	}
-	c := &call[T]{callers: 1, hook: core.HookFrom(ctx), done: make(chan struct{})}
-	c.root.Context = context.Background()
-	if c.hook != nil {
-		c.root.Context = tick.WithHook(c.root.Context, c.hook)
+	base, hook := context.Background(), core.HookFrom(ctx)
+	if hook != nil {
+		base = tick.WithHook(base, hook)
 	}
+	c := &call[T]{root: root{Context: base}, hook: hook, callers: 1, done: make(chan struct{})}
 	c.ctx, c.cancel = context.WithCancelCause(&c.root)
 	if caller != nil {
 		caller.wait(&c.root.node) // a new call waits for nothing, so this is no cycle

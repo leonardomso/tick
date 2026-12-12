@@ -42,8 +42,8 @@ VARIABLES
   \* the workers
   wpc,        \* where the worker is
   held,       \* the task of the worker, or NoTask
-  registered, \* the workers whose cancel function Shutdown can reach
-  hit,        \* the tasks whose own cancel function was called
+  registered, \* the workers with a context that Shutdown can reach
+  hit,        \* the tasks whose own context the pool canceled
   live,
   \* the drain
   canceled,   \* Drain.Ctx has ended
@@ -227,14 +227,14 @@ CheckDrain(w, ok) ==
           /\ cut' = (cut \/ Mistake # "forget")
   /\ UNCHANGED <<callerVars, poolVars, registered, hit, live, canceled, forced, idleCloses, shutdownVars>>
 
-\* w.set(cancel).
+\* w.register.
 Register(w) ==
   /\ wpc[w] = "ready"
   /\ registered' = registered \cup {w}
   /\ WGoto(w, "registered")
   /\ UNCHANGED <<callerVars, poolVars, held, hit, live, drainVars, shutdownVars, taskVars>>
 
-\* The second look at Drain.Ctx: Shutdown may have missed the new cancel.
+\* The second look at Drain.Ctx: Shutdown may have missed the new context.
 CheckAgain(w, ok) ==
   /\ wpc[w] = "registered" /\ ok = ~canceled
   /\ hit' = IF ok \/ Mistake = "no second look" THEN hit ELSE hit \cup {held[w]}
@@ -254,7 +254,7 @@ FunctionEnds(w, how) ==
   /\ WGoto(w, IF held[w] \in Cancelable THEN "returned" ELSE "settling")
   /\ UNCHANGED <<callerVars, poolVars, held, registered, hit, live, drainVars, shutdownVars, started, finished>>
 
-\* w.set(nil), deferred.
+\* w.unregister, deferred.
 Unregister(w) ==
   /\ wpc[w] = "returned"
   /\ registered' = registered \ {w}
@@ -394,7 +394,7 @@ ErrorIsTrue ==
   \A s \in Shutdowns : result[s] = "error" =>
     forced /\ \E t \in Tasks : outcome[t] \in {"dropped", "stopped", "failed", "goexit"}
 
-\* After Shutdown has called all the cancel functions, each running function is canceled.
+\* After Shutdown has canceled all the contexts, each running function is canceled.
 CancelReaches ==
   (\E s \in Shutdowns : spc[s] = "stopped") => \A w \in Running : PoolCanceled(held[w])
 

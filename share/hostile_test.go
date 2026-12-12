@@ -467,3 +467,55 @@ func TestShareNobodySeesTheCancelOfAnother(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// brokenError is an error of a user with a bug in one of its methods.
+type brokenError struct{ method string }
+
+func (e *brokenError) fail(method string) {
+	if e.method == method {
+		panic("broken " + method)
+	}
+}
+
+func (e *brokenError) Error() string { e.fail("Error"); return "broken" }
+func (e *brokenError) Unwrap() error { e.fail("Unwrap"); return nil }
+func (e *brokenError) Is(error) bool { e.fail("Is"); return false }
+func (e *brokenError) As(any) bool   { e.fail("As"); return false }
+
+func TestShareErrorWhoseMethodPanics(t *testing.T) {
+	for _, method := range []string{"Unwrap", "Is", "As"} {
+		check.Bubble(t, method+" is a panic of the call", func(t *testing.T) {
+			var r check.Reports
+			s := share.New("s", func(context.Context, string) (int, error) {
+				time.Sleep(time.Second)
+				return 0, &brokenError{method}
+			})
+			ctx := tick.WithHook(t.Context(), r.Hook())
+			a, b := shareDo(ctx, s, "k"), shareDo(ctx, s, "k")
+			check.PanicError(t, (<-a).err, "s", "broken "+method)
+			check.PanicError(t, (<-b).err, "s", "broken "+method)
+			if r.Count() != 1 {
+				t.Fatalf("reported %d times, want 1", r.Count())
+			}
+		})
+		check.Bubble(t, method+" in the cause of the last caller still cancels the call", func(t *testing.T) {
+			s := share.New("s", func(ctx context.Context, _ string) (int, error) { return check.UntilCanceled(ctx) })
+			ctx, cancel := context.WithCancelCause(t.Context())
+			out := make(chan error, 1)
+			go func() {
+				defer func() {
+					if v := recover(); v != nil {
+						out <- fmt.Errorf("panic: %v", v)
+					}
+				}()
+				_, err := s.Do(ctx, "k")
+				out <- err
+			}()
+			synctest.Wait()
+			cancel(&brokenError{method})
+			if err := <-out; err == nil {
+				t.Error("a caller that left has no error")
+			}
+		}) // the bubble fails here if the call still runs
+	}
+}

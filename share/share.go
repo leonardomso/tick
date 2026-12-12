@@ -186,9 +186,28 @@ func (s *Share[K, T]) run(key K, c *call[T]) {
 		s.forget(key, c) // first, so that Panicked can call Do for key
 		core.ReportAll(ctx, core.HookFrom(ctx), c.err)
 	}()
+	defer s.read(ctx, &c.err)
 	core.Exec(ctx, core.HookFrom(ctx), s.name, core.Single, func(ctx context.Context) (T, error) {
 		return s.f(ctx, key)
 	}, &c.val, &c.err)
+}
+
+// read calls the methods of err that tick needs later. A user wrote them. If one
+// of them panics, that is a panic of the call, and err becomes that.
+func (s *Share[K, T]) read(ctx context.Context, err *error) {
+	if *err == nil {
+		return
+	}
+	returned := false
+	defer func() {
+		if !returned {
+			*err = core.Unreturned(s.name, recover())
+		}
+	}()
+	_, _ = core.AsPanic(*err)
+	_ = core.Panicked(ctx, *err)
+	_ = errors.Is(*err, context.Canceled)
+	returned = true
 }
 
 // forget makes the next caller start a new call.
@@ -207,7 +226,7 @@ func (s *Share[K, T]) forget(key K, c *call[T]) {
 // returns nil if c then ended with a result of its own, which is not thrown
 // away.
 func (s *Share[K, T]) leave(ctx context.Context, key K, c *call[T], d *int) error {
-	err := core.Canceled(ctx)
+	err := s.canceled(ctx)
 	s.mu.Lock()
 	c.callers--
 	last := c.callers == 0
@@ -241,6 +260,17 @@ func (s *Share[K, T]) leave(ctx context.Context, key K, c *call[T], d *int) erro
 		return fmt.Errorf("tick: shared call %q was canceled: %w", s.name, err)
 	}
 	return fmt.Errorf("tick: shared call %q is still running: %w", s.name, err)
+}
+
+// canceled is core.Canceled. If a method of the cause of ctx panics, the caller
+// gets that panic, and still leaves its call.
+func (s *Share[K, T]) canceled(ctx context.Context) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = core.Unreturned(s.name, v)
+		}
+	}()
+	return core.Canceled(ctx)
 }
 
 // node is a call in the graph of calls that wait for other calls. All the

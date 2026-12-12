@@ -19,8 +19,11 @@ func Run[T any](ctx context.Context, limit int, name string, tasks ...func(conte
 	}
 	c := &contest.Contest[T]{}
 	c.Open(ctx, name)
-	defer c.Cancel()
 	var wg sync.WaitGroup
+	// Skip calls methods of the cause of ctx. If one panics, the tasks still end
+	// before Run does.
+	defer wg.Wait()
+	defer c.Cancel()
 	slots := make(chan struct{}, min(limit, len(tasks)))
 	for i, task := range tasks {
 		select {

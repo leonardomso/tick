@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/guard"
 	"github.com/leonardomso/tick/internal/check"
 	"github.com/leonardomso/tick/internal/contest"
 	"github.com/leonardomso/tick/internal/core"
@@ -67,5 +70,67 @@ func TestCancelAfterTheLastCopy(t *testing.T) {
 		_, err := c.Result()
 		check.Is(t, err, context.Canceled)
 		check.Is(t, err, cause)
+	})
+}
+
+// brokenError is an error of a user with a bug in one of its methods.
+type brokenError struct{ method string }
+
+func (e *brokenError) fail(method string) {
+	if e.method == method {
+		panic("broken " + method)
+	}
+}
+
+func (e *brokenError) Error() string { e.fail("Error"); return "broken" }
+func (e *brokenError) Unwrap() error { e.fail("Unwrap"); return nil }
+func (e *brokenError) Is(error) bool { e.fail("Is"); return false }
+
+// Such a panic once kept the lock of the contest, so Hedge did not return.
+func TestErrorWhoseMethodPanics(t *testing.T) {
+	for _, method := range []string{"Unwrap", "Is"} {
+		check.Bubble(t, method+" in a Race", func(t *testing.T) {
+			_, err := tick.Race(t.Context(), 2, "r", check.UntilCanceled, check.Failure(&brokenError{method}))
+			check.PanicError(t, err, "r[1]", "broken "+method)
+		})
+		check.Bubble(t, method+" in the first copy of a Hedge", func(t *testing.T) {
+			_, err := guard.Hedge(time.Second, 2, check.Failure(&brokenError{method}))(t.Context())
+			check.PanicError(t, err, "Hedge[0]", "broken "+method)
+		})
+		check.Bubble(t, method+" in a loser is reported", func(t *testing.T) {
+			var r check.Reports
+			got, err := tick.Race(tick.WithHook(t.Context(), r.Hook()), 2, "r", check.After(time.Second),
+				func(ctx context.Context) (int, error) { <-ctx.Done(); return 0, &brokenError{method} })
+			check.Nil(t, err)
+			if got != 1 || r.Count() != 1 {
+				t.Fatalf("got %d, and %d reports", got, r.Count())
+			}
+		})
+		check.Bubble(t, method+" in the cause of the caller leaves no task behind", func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			running := 0
+			defer func() {
+				_ = recover() // the cause is an error of the caller, so it may panic there
+				if running != 0 {
+					t.Errorf("%d tasks still run", running)
+				}
+			}()
+			_, err := tick.Race(ctx, 1, "r", func(context.Context) (int, error) {
+				running++
+				defer func() { running-- }()
+				cancel(&brokenError{method})
+				time.Sleep(time.Second)
+				return 0, check.ErrBoom
+			}, check.Value(1))
+			if err == nil {
+				t.Error("a canceled race has no error")
+			}
+		})
+	}
+	check.Bubble(t, "Error is no reason to fail", func(t *testing.T) {
+		broken := &brokenError{"Error"}
+		_, err := tick.Race(t.Context(), 2, "r", check.Failure(broken), check.Failure(check.ErrBoom))
+		check.Is(t, err, broken)
+		check.Is(t, err, check.ErrBoom)
 	})
 }

@@ -3,7 +3,6 @@ package contest
 import (
 	"strconv"
 
-	"github.com/leonardomso/tick/internal/core"
 	"github.com/leonardomso/tick/internal/trace"
 )
 
@@ -11,12 +10,12 @@ import (
 
 // traceEnd records that the function of copy i has ended with err, and whether
 // the parent had ended before.
-func (c *Contest[T]) traceEnd(i int, err error, cut bool) {
+func (c *Contest[T]) traceEnd(i int, err error, loud, cut bool) {
 	out := "error"
 	switch {
 	case err == nil:
 		out = "ok"
-	case core.Panicked(c.parent, err):
+	case loud:
 		out = "panic"
 	}
 	trace.Step(c, "End", trace.State{

@@ -1,4 +1,4 @@
-------------------------------- MODULE StreamRun -------------------------------
+------------------------------- MODULE TraceStream -------------------------------
 \* Stream.tla along one real run. The scheduler records steps too.
 \* The test writes the module Log. It holds the steps that the run recorded, so
 \* that everystate tries no recorded step in another place.

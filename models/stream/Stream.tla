@@ -2,7 +2,19 @@
 \* The scheduler of internal/stream, on a group of internal/group. View.tla says
 \* what users see. Each step here must be a step of View, or change nothing in it.
 \*
-\* SIZES
+\* Checked with everystate 0.4.10, with every promise below:
+\*
+\*   items  limits   states found
+\*   3      1, 2     126,921 (Stream.cfg, and StreamBlocks.cfg, in which items may block)
+\*   4      1, 2, 3  1,989,376 (LargeStream.cfg, and again with Blocks = TRUE)
+\*   5      1        22,723
+\*   5      2        280,084
+\*   5      3        3,029,583
+\*   5      4        27,399,675, without ReadyIsGiven and RangeEnds
+\*
+\* Larger sizes ran with -simulate num=20000 -depth 500 -config Stream.simulate:
+\* 8 items, limits 1 to 5, seeds 1 to 20, 2.6 million states for each seed. That
+\* covers only random runs, and not ReadyIsGiven and RangeEnds.
 EXTENDS Integers, FiniteSets, Sequences
 
 CONSTANTS
@@ -316,6 +328,14 @@ Tick ==
 Fair == Tick \/ User \/ (~Blocks /\ Items)
 Next == Cancel \/ Tick \/ User \/ Items
 Spec == Init /\ [][Next]_vars /\ WF_vars(Fair)
+
+\* For -simulate only. Most random runs end after a few steps. This keeps those
+\* in which nothing goes wrong before the reader is near the last items.
+LongRun ==
+  LET far == MaxItems - 4 IN
+  /\ read >= far \/ (parent = "alive" /\ reader # "leaving")
+  /\ \A i \in Index : i < far => call[i] \notin {"fail", "panic", "cut"}
+  /\ items \in V!ItemsOver => given = MaxItems \/ cause # None \/ noted # {}
 
 ----------------------------------------------------------------------------
 TypeOK ==

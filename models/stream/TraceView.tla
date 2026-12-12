@@ -1,4 +1,4 @@
--------------------------------- MODULE ViewRun --------------------------------
+-------------------------------- MODULE TraceView --------------------------------
 \* View.tla along one real run. Only the functions of the user record steps.
 \* The test writes the module Log. It holds the steps that the run recorded, so
 \* that everystate tries no recorded step in another place.

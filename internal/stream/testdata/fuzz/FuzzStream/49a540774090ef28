@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\fW|\xa2\v'\x1a`\xc9\x02\x9a\x85j1")

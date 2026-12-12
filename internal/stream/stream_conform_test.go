@@ -176,7 +176,7 @@ func TestStreamConforms(t *testing.T) {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
 			steps := trace.Record(func() { randomRun(seed) })
 			seen := slices.DeleteFunc(slices.Clone(steps), func(e trace.Event) bool { return e.Object != user })
-			conforms(t, "ViewRun", seen)
+			conforms(t, "TraceView", seen)
 
 			// In this model, Ask and Stop are the steps of the producer.
 			all := slices.DeleteFunc(steps, func(e trace.Event) bool {
@@ -185,7 +185,7 @@ func TestStreamConforms(t *testing.T) {
 				}
 				return !strings.HasPrefix(fmt.Sprintf("%T", e.Object), "*stream.") // of a group or a gate
 			})
-			conforms(t, "StreamRun", all)
+			conforms(t, "TraceStream", all)
 		})
 	}
 }

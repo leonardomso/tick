@@ -1,35 +1,38 @@
 # Research: conc, pond and Effect
 
-Checked on 2026-12-12 by reading the source and running tests with Go 1.27.5 on a 4 vCPU Linux machine. Versions: conc at `5f936abd7ae8`, pond v2.7.3. The tests and benchmarks are in [research/conc_pond_test.go.txt](research/conc_pond_test.go.txt); rename the file to `.go` in a module that requires both packages to run it.
+This file has the facts behind the design of tick. Use it before you write something about conc, pond or Effect.
+
+- **Date**: 2026-12-12.
+- **Method**: we read the source and ran tests, with Go 1.27.5 on a Linux machine with 4 virtual CPUs.
+- **Versions**: conc at `5f936abd7ae8`, pond v2.7.3.
+- **Code**: [research/conc_pond_test.go.txt](research/conc_pond_test.go.txt). To run it, change the end of the name to `.go` and put it in a module that requires both packages.
 
 ## conc and pond compared
 
 | | [conc](https://github.com/sourcegraph/conc) | [pond](https://github.com/alitto/pond) |
 |---|---|---|
-| Built for | Start, wait, done | Long-lived pool with a queue |
-| Queue | None: `Go` blocks when the pool is full | Yes, unlimited by default |
-| When full | Always waits | Waits, or rejects if asked to |
-| Panic | Held until `Wait`, then raised again; only the first is kept | Becomes an error on the returned `Task` |
+| Built for | Work that starts and ends in one call | A pool that lives as long as the program |
+| Queue | None. `Go` waits when the pool is full | Yes, unlimited by default |
+| When full | Always waits | Waits. An option makes it refuse |
+| Panic | `Wait` raises it again. Only the first one is kept | Becomes an error on the returned `Task` |
 | Errors | All joined, or only the first | Only the first, per group |
 | Cancel on first error | Optional | Automatic in groups |
 | Results in order | Yes, plus ordered streams and parallel map | Yes, in groups |
-| Live counts, resize, sub-pools | No | Yes |
+| Live counts, change of size, pools inside pools | No | Yes |
 | Maintenance | Last code change January 2024, latest tag v0.3.0 | Active, last change October 2026 |
 
-Use conc for work that starts some goroutines and waits for them. Use pond for a pool that lives as long as the process.
+## Behavior that a test confirmed
 
-## Behaviors confirmed by a test
-
-- **pond can hide a panic.** If the `Task` from `Submit` is ignored, nothing is logged. Only `FailedTasks` goes up.
-- **conc reports a panic late.** Nothing is known until `Wait`.
-- **conc ignores a cancel when full.** On a `ContextPool` at its limit, `Go` stays blocked after the context is canceled, and the task still runs.
+- **pond can hide a panic.** If the `Task` from `Submit` is ignored, pond logs nothing. Only `FailedTasks` goes up.
+- **conc reports a panic late.** You learn about it only in `Wait`.
+- **conc ignores a cancel when full.** On a `ContextPool` at its limit, `Go` continues to wait after a cancel, and the task still runs.
 - **pond's `Stop` cancels nothing.** It runs the whole queue, then cancels the context of the pool.
 
-Found by reading, not tested: pond's blocking submit on a full queue waits on the context of the pool, so a caller cannot cancel its own wait.
+We read the next fact in the source but did not test it. When the queue of pond is full, the caller waits on the context of the pool. So a caller cannot cancel its own wait.
 
 ## Benchmarks
 
-Cost of one tiny task. Three runs each, and the numbers are noisy.
+The cost of one task with almost no work. These are the results of three runs, and they change much between runs.
 
 | Method | Time | Allocations |
 |---|---|---|
@@ -40,7 +43,7 @@ Cost of one tiny task. Three runs each, and the numbers are noisy.
 | conc `WaitGroup` | 600-1014 ns | 1 |
 | pond `Submit`, 16 workers, queue of 1024 | 861-945 ns | 6 |
 
-Starting 8 tasks and waiting for them:
+The cost to start 8 tasks and wait for them:
 
 | Method | Time | Allocations |
 |---|---|---|
@@ -48,33 +51,33 @@ Starting 8 tasks and waiting for them:
 | conc pool, limit 4 | 4.0-4.3 us | 11 |
 | pond group | 6.8-7.1 us | 45 |
 
-Five dependent steps, to price the chained style of Effect:
+The cost of five steps that depend on each other. This shows the price of the chained style of Effect:
 
 | Method | Time | Allocations |
 |---|---|---|
 | Plain calls | 10-11 ns | 0 |
 | Lazy chained values (`FlatMap`) | 246-265 ns | 9 |
 
-A network or database call usually costs far more than any of these. The main gain of tick is fewer bugs; batching is where it can also make programs faster.
+A call to a network or a database usually costs much more than all of these. The main gain of tick is fewer bugs. Batches can also make a program faster.
 
 ## Ideas from Effect
 
 | Idea in [Effect](https://effect.website/docs/) | In tick |
 |---|---|
-| Child tasks cannot outlive their parent | Take it: `Run` waits for every task |
-| Expected errors, defects and interruption are kept apart ([Cause](https://effect.website/docs/data-types/cause/)) | Take it, through `errors.Is` and `errors.As` |
-| A concurrency option on each fan-out | Take it, and make it required |
-| Finalizers that always run ([Scope](https://effect.website/docs/resource-management/scope/)) | Take it, in reverse order |
-| Composable retry [schedules](https://effect.website/docs/scheduling/introduction/) | Take the idea, keep it small |
-| Automatic batching of calls | Take it, as `Batcher` |
-| Interrupting a fiber from outside | Not possible in Go |
-| Typed error channel | Skip: it works against the plain `error` type |
-| Dependencies in the type | Skip: constructors do this in Go |
-| Lazy chained values | Skip: slower, and unlike normal Go |
+| A child task ends before its parent | Yes: `Run` waits for each task |
+| Expected errors, bugs and cancels are different ([Cause](https://effect.website/docs/data-types/cause/)) | Yes, with `errors.Is` and `errors.AsType` |
+| A limit option on each function that starts tasks | Yes, and it is required |
+| Finalizers that always run ([Scope](https://effect.website/docs/resource-management/scope/)) | Yes: `Group.Cleanup`, in reverse order |
+| Composable retry [schedules](https://effect.website/docs/scheduling/introduction/) | Yes, but small: `Backoff` |
+| Automatic batching of calls | Yes: `batch.Batcher` |
+| Stop a task from the outside | Not possible in Go |
+| Typed error channel | No: it does not fit the plain `error` type |
+| Dependencies in the type | No: Go uses constructors for this |
+| Lazy chained values | No: slower, and not like normal Go |
 
 ## Other work to know
 
-- [IBM/fp-go `effect`](https://pkg.go.dev/github.com/IBM/fp-go/v2/effect): the Effect style in Go, with names modeled on it.
-- [`errgroup`](https://pkg.go.dev/golang.org/x/sync/errgroup): the common small choice, with untyped results.
-- [`sync.WaitGroup.Go`](https://pkg.go.dev/sync#WaitGroup.Go): standard since Go 1.25. Its function must not panic.
+- [IBM/fp-go `effect`](https://pkg.go.dev/github.com/IBM/fp-go/v2/effect): the Effect style in Go, with similar names.
+- [`errgroup`](https://pkg.go.dev/golang.org/x/sync/errgroup): small and common. Its results have no type.
+- [`sync.WaitGroup.Go`](https://pkg.go.dev/sync#WaitGroup.Go): in the standard library since Go 1.25. Its function must not panic.
 - [Go 1.27](https://go.dev/doc/go1.27): generic methods, though not on interfaces, and a `goroutineleak` profile in `runtime/pprof` that tests can use.

@@ -1,14 +1,25 @@
 # Benchmarks
 
-Measured on 2026-12-12 with Go 1.27.5 on an Apple M1 Pro with 10 CPUs. Medians of six runs, on a machine in normal use. Most numbers vary by 5 to 20%. Versions: conc at `5f936abd7ae8`, pond v2.7.3.
+This file has the cost of each part of tick, and the list of past attempts to make it faster. [bench](../bench/README.md) explains how to measure.
 
-```sh
-cd bench && go test -run xxx -bench . -count 6 | tee new.txt && benchstat new.txt
-```
+- **Date**: 2026-12-12, with Go 1.27.5.
+- **Machine**: Apple M1 Pro with 10 CPUs, in normal use.
+- **Numbers**: the median of six runs. Most numbers change by 5 to 20% between runs.
+- **Versions**: conc at `5f936abd7ae8`, pond v2.7.3.
+
+## Summary
+
+- A task costs less than 1 microsecond. A call over a network costs much more, so choose a part for its behavior and not for its speed.
+- `Batcher` is the part that makes a program faster: about 170 times in this test. The gain depends on the round trip and the number of callers.
+- Use `Map` if the items fit in a slice. `Stream` costs about 50 times more, because it starts a task for each item.
+- One `Group.Go` costs more than the other methods in its table. It also returns a typed result, names the task and stops at a cancel.
+- In a group, most of the time goes to goroutines that stop and start. The code of tick is a small part.
+
+Another machine gives other numbers. On a Linux server with 4 CPUs (AMD EPYC), `Group.Go` was as fast as `errgroup`. `Pool.Go` took almost twice the time of pond. `Batcher` was 110 times faster than single calls.
 
 ## Groups
 
-| Method | 8 tiny tasks, start and wait | Allocations | One tiny task in an open group | Allocations |
+| Method | Start 8 small tasks and wait | Allocations | One small task in an open group | Allocations |
 |---|---|---|---|---|
 | plain `go` with a `sync.WaitGroup` | 3.3 us | 9 | 457 ns | 1 |
 | conc pool, no errors or context | | | 613 ns | 0 |
@@ -19,7 +30,7 @@ cd bench && go test -run xxx -bench . -count 6 | tee new.txt && benchstat new.tx
 
 ## Many items
 
-1000 items with almost no work, limit 16:
+1000 items with almost no work, and a limit of 16:
 
 | Method | Time | Allocations |
 |---|---|---|
@@ -29,9 +40,9 @@ cd bench && go test -run xxx -bench . -count 6 | tee new.txt && benchstat new.tx
 | conc `stream`, in order | 1053 us | 3042 |
 | **tick `Stream`**, in order | 1107 us | 2477 |
 
-With 100 items of 30,000 loop steps, `Map` takes 653 us and conc 698 us ± 27%, which is no clear difference.
+With 100 items of 30,000 loop steps each, `Map` takes 653 us and conc takes 698 us ± 27%. This is not a clear difference.
 
-## Long-lived
+## Pool and batcher
 
 | Method | Time | Allocations |
 |---|---|---|
@@ -44,7 +55,7 @@ With 100 items of 30,000 loop steps, `Map` takes 653 us and conc 698 us ± 27%, 
 
 ## Wrappers
 
-Added to a call of 9 ns:
+The time that a wrapper adds to a call of 9 ns:
 
 | Wrapper | Time | Allocations |
 |---|---|---|
@@ -52,21 +63,12 @@ Added to a call of 9 ns:
 | `Breaker` | 30 ns | 0 |
 | `RateLimiter`, when a turn is free | 37 ns | 0 |
 | `Timeout` | 387 ns | 4 |
-| `Hedge`, when the first copy is in time | 507 ns | 5 |
+| `Hedge`, when the first copy is fast enough | 507 ns | 5 |
 | `Share`, one caller | 978 ns | 6 |
 
-## What this means
+## Past attempts
 
-These are results of one machine. On a server with 4 CPUs (AMD EPYC, Linux), `Group.Go` was as fast as `errgroup`, `Pool.Go` took almost twice the time of pond, and the gain of `Batcher` was 110 times.
-
-- Parking and waking goroutines takes most of the time in the CPU profiles of groups. The code of tick is a small part.
-- One `Group.Go` costs more than each alternative in the table. It also returns a typed result, names the task and stops at a cancel.
-- `Stream` starts a task and switches between goroutines for each item, and `Map` does not. Use `Map` when the items fit in a slice.
-- `Batcher` is the part that makes a program faster: about 170 times here. The gain depends on the round trip and the number of callers.
-
-## Tried
-
-Record an attempt here, also one that failed, so that nobody repeats it.
+Add each attempt here, also if it failed. Then nobody does it again.
 
 | Change | Result |
 |---|---|
@@ -74,4 +76,4 @@ Record an attempt here, also one that failed, so that nobody repeats it.
 | `Map`: each worker starts the next one only while items remain | 1000 items 69% faster, 53 to 13 allocations |
 | `Map`: each worker starts 2, 3 or 4 others | Half as fast on small items, no measurable gain on large ones |
 | `Stream`: a buffered channel of jobs | No gain |
-| `Stream`: a ring of results and workers of its own, instead of a `Group` | 1000 tiny items in 801 to 929 us instead of 1107 to 1192, and 36 allocations instead of 2477. The owner chose the `Group`: it is half the code, and one scheduler instead of two |
+| `Stream`: a ring of results and workers of its own, instead of a `Group` | 1000 small items take 801 to 929 us, before 1107 to 1192. Allocations go from 2477 to 36. The owner chose the `Group`, because it needs half the code and only one scheduler |

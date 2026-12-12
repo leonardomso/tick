@@ -1,61 +1,82 @@
-# Guide: combining the parts
+# Guide: how to combine the parts
 
-`go doc` describes each function alone. This guide covers what appears when you use several together. The code lives in [example_test.go](../example_test.go), where the tests run it.
+Each package has a README that explains it alone. This guide explains what you must know when you use several parts together. The examples `Example_client` and `Example_service` are in [example_test.go](../example_test.go), and the tests run them.
 
-## Stack wrappers
+## Put wrappers in the correct order
 
-Order from the outside in: **Retry, Breaker, Hedge, RateLimiter, Timeout**, then the call. `Example_client` is this stack. Leave out what you do not need, and keep the order.
+From the outside to the inside: **Retry, Breaker, Hedge, RateLimiter, Timeout**, then your call. Use only the wrappers that you need, but keep their order. [guard](../guard/README.md) shows the code.
 
-| Pair, outer first | Why this way |
-|---|---|
-| Retry, Breaker | Each attempt asks the breaker, so retries stop reaching a service that is down |
-| Breaker, Hedge | The copies of one request count as one result |
-| Hedge, RateLimiter | Each copy takes a turn. The other way round, copies pass the limit |
-| RateLimiter, Timeout | The wait for a turn does not use up the time of the request |
-
-Two settings go with it:
-
-- Give `Retry` a `RetryIf` that returns false for `ErrBreakerOpen`. Otherwise the attempts are spent on refusals.
-- Create one `Breaker` and one `RateLimiter` for each service, at startup. Their state is the point: a new one for each request never opens and never waits.
-
-## Read an error
-
-Test for these in order, since an error can match several:
-
-| Test | Meaning | Usual reaction |
+| Outer | Inner | Reason |
 |---|---|---|
-| `errors.AsType[*tick.PanicError](err)` | A bug | Log `Stack`, do not retry |
-| `errors.Is(err, tick.ErrNotStarted)` | The work never ran. For `Run`, `RunAll` and `Stream`, which cover several tasks: one of them never ran | Safe to try again, even if it has side effects. For those three, only if all of it is safe to repeat |
-| `errors.Is(err, context.Canceled)` or `DeadlineExceeded` | The work was cut short | It may have had an effect |
-| Anything else | The task failed | Its own error, as the task returned it |
+| Retry | Breaker | Each attempt asks the breaker. So retries stop when the service is down |
+| Breaker | Hedge | All copies of one request count as one result |
+| Hedge | RateLimiter | Each copy takes a turn. In the other order, copies go over the quota |
+| RateLimiter | Timeout | The wait for a turn does not use the time of the request |
 
-`ErrNotStarted` comes with a reason that also matches: `ErrPoolFull`, `ErrPoolClosed`, `ErrBatcherClosed`, `ErrBreakerOpen`, `ErrShareCycle`, or the error of the context.
+Two more rules:
 
-Panics reach you on one of two paths. Where a caller is certain to read the result, the panic is in the returned error. Where nobody may read it (`Pool`, `Batcher`, `Share`, a restarted `Loop`, the loser of a `Race`), it also goes to `Hook.Panicked`, or to `slog` without a hook. Each layer that passes a panic on reports it, so a panic in a batch that a pool job waits for is reported twice. An ordinary error of a `Pool` task is only in its `Task`, in `Hook.TaskEnd` and in `Pool.Stats`, so handle it inside the task if you ignore the `Task`.
+- Make `RetryIf` return false for `guard.ErrBreakerOpen`. If not, `Retry` uses its attempts on calls that the breaker refuses.
+- Create one `Breaker` and one `RateLimiter` for each service, when the program starts. They work only if all requests use the same one.
 
-## Choose the context
+## Handle an error
 
-| Part | The task runs with |
+One error can match more than one of these tests. Do them in this order:
+
+| Test | Meaning | What to do |
+|---|---|---|
+| `errors.AsType[*tick.PanicError](err)` | A bug | Log the `Stack`. Do not retry |
+| `errors.Is(err, tick.ErrNotStarted)` | The work never ran | Try again if you want. It is safe, also for work with side effects |
+| `errors.Is(err, context.Canceled)` or `context.DeadlineExceeded` | The work was cut | Be careful: the work can have had an effect |
+| None of these | The task failed | Handle the error of your task. tick did not change it |
+
+**`Run`, `RunAll` and `Stream` are different.** They run several tasks, so `ErrNotStarted` means that at least one task never ran. Other tasks may have run. Try again only if all the tasks are safe to repeat.
+
+`ErrNotStarted` comes with its reason, and the error matches both. The reason is `pool.ErrFull`, `pool.ErrClosed`, `batch.ErrClosed`, `guard.ErrBreakerOpen`, `share.ErrCycle`, or the error of the context.
+
+## Find each panic
+
+A panic takes one of two ways:
+
+- **In the returned error**, if a caller is certain to read it.
+- **To the hook too**, if it is possible that nobody reads the error. `Hook.Panicked` gets it. Without a hook it goes to the log, through `slog`.
+
+The second way is for these panics:
+
+- each panic in a `Pool`, a `Batcher` or a `Share`
+- a panic after which a `Loop` or an `Every` continues
+- a panic that comes too late for the result of a `Race`, a `Hedge` or a `Stream`
+
+One panic can be reported twice. For example, a pool task waits for a batch, and the batch panics. Then the batch and the pool each report it.
+
+## Know the context of your function
+
+| Your function runs in | Its context |
 |---|---|
-| `Run`, `Map`, `Stream`, `Race`, the wrappers | Your context: its end and its values |
-| `Pool` | The same. Pass `context.WithoutCancel(ctx)` for a job that must outlive the request |
-| `Batcher`, `Share` | A context of their own, with the `Hook` of the first caller but no other values, since one call serves several callers. Put what it needs, such as a tenant, into the item or the key |
-| `Group.Cleanup` | Your values, and no end. Set a timeout inside |
+| `Run`, `Map`, `Stream`, `Race`, `Loop`, `Every`, a wrapper | Comes from yours. It ends when yours ends, and has your values |
+| `Pool` | The same. For work that must continue after the request, pass `context.WithoutCancel(ctx)` |
+| `Batcher`, `Share` | A new one, without your values. One call serves several callers. It has only the `Hook` of the first caller |
+| `Group.Cleanup` | Has your values, but never ends. Set a timeout inside |
 
-A tenant that is missing from the key of a `Share` gives one tenant the answer of another.
+In a `Batcher` or a `Share`, put the data that your function needs into the item or the key.
 
 ## Write a service
 
-`Example_service` is a complete one, with an HTTP server, a pool, a batcher and a repeated job. Its rules:
+`Example_service` is a complete service: an HTTP server, a pool, a batcher and a repeated task. It follows these steps:
 
-1. One `Run` around the life of the service, with a context that ends on a signal.
-2. A limit with one slot for each task that runs until the end. With too few, `Go` blocks until the shutdown.
-3. Create each `Pool` and `Batcher` before its users, and register its `Shutdown` with `Group.Cleanup` at once. Cleanups run in reverse order, after all tasks have ended, so users stop before what they use.
-4. Give each `Shutdown` its own timeout. The stages run one after the other, so the total is their sum: keep it below the time that your platform allows.
-5. Derive the `BaseContext` of the server from the context of `Run`, without its end. Requests then carry the `Hook`, and can still finish during the shutdown.
+1. **Start one `Run` for the life of the service.** Give it a context that ends on a signal.
+2. **Set the limit.** Count the tasks that run until the end, and give each one a slot. With too few slots, `Go` waits until the shutdown.
+3. **Create each `Pool` and `Batcher` before the code that uses it.** Register its `Shutdown` with `Group.Cleanup` immediately. Cleanups run in reverse order, so each part stops before the parts that it uses.
+4. **Give each `Shutdown` its own timeout.** They run one after the other. The sum must be less than the time that your platform gives you to stop.
+5. **Set `BaseContext` of the HTTP server** to `context.WithoutCancel(ctx)`. Requests then have the hook, and they can finish during the shutdown.
 
-Done when `Run` returns nil after a signal, and within that time.
+The service is correct when you send the signal and `Run` returns nil within that time.
 
-## Errors for each item
+## Get a result or an error for each item
 
-`Map` stops at the first failure. To get each result or error, start a task for each item with `RunAll` and keep the tasks, then read them with `Wait`. A function given to `Batcher` fails all its callers with one error; to fail one item, put the error in the result type.
+`Map` stops at the first failure. To get the result or the error of each item:
+
+1. Call `RunAll`, and start one task for each item with `Go`.
+2. Keep the tasks in a slice.
+3. Read each task with `Wait`.
+
+In a `Batcher`, one error fails all the callers of the batch. To fail one item, put an error field in the result type.

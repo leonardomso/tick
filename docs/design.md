@@ -49,7 +49,7 @@ The owner can change these.
 | An error in `Loop` or `Every` | The group fails. Only a panic restarts the function | A failed task fails its group. Use `Retry` for expected errors |
 | The context of `Pool.Go` | Covers the wait, the queue and the run | This is the normal meaning of a context |
 | `Go` after `Pool.Shutdown` | An error, not a panic | Requests can arrive during a shutdown. This is normal |
-| The context of `Shutdown` ends | `Shutdown` cancels, and still waits. It returns nil if no work was cut | Owned goroutines |
+| The context of `Shutdown` ends | `Shutdown` cancels, and still waits. It returns nil if no work was cut. Work that ends without an error was not cut. Work that fails after the cancel was cut, because nobody can know the reason. Dropped work was cut | Owned goroutines |
 | `batch.New` | Takes a `Limit` | Chosen limits |
 | The context of a batch or a shared call | Has no values of the callers | One call serves many callers. One tenant must not act for another |
 | `Share` | Has no `Limit` and no `Shutdown` | Each call has a caller that waits, so there are never more calls than callers |
@@ -102,7 +102,7 @@ So at least one of the two always sees the other.
 
 **Share.** Each call is a node in one graph for the whole program. A call finds its own node in its context. `Do` adds an edge while it waits. A caller outside all calls has no node, so it does not use the graph.
 
-**Shutdown.** `Pool` and `Batcher` use `Drain`. It waits, cancels, and knows if the cancel reached any work. `Keep` replaces a worker after a task called `Goexit`.
+**Shutdown.** `Pool` and `Batcher` use `Drain`. It waits, cancels, and knows if work was dropped or failed after the cancel. `Keep` replaces a worker after a task called `Goexit`.
 
 **RateLimiter.** Only the first caller in the queue has a timer. The time of the next turn is a base time plus the fraction `n/count` of the period. It uses integers, so no error adds up over time. If the base time does not fit in 63 bits, only the fraction grows. A cut base time would allow every start.
 

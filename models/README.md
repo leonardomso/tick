@@ -23,6 +23,7 @@ You need everystate only for this. Users of tick do not need it.
 | File | Meaning |
 |---|---|
 | `X.tla` | The model. A comment on each action names the Go function that it stands for |
+| `XTrace.tla` | `X.tla` for recorded runs. It counts the steps in the log, so that a run cannot hide one |
 | `X.cfg` | A small size. It must pass |
 | `LargeX.cfg` | A large size. It must pass, and runs only with `-large` |
 | `BrokenX.cfg` | The model with one mistake on purpose. everystate must find it, which proves that the check works |
@@ -32,6 +33,8 @@ You need everystate only for this. Users of tick do not need it.
 | Folder | Code |
 |---|---|
 | [gate](gate/Gate.tla) | `Gate` in [internal/core](../internal/core/worker.go) |
+| [pool](pool/Pool.tla) | `Pool` in [pool](../pool/pool.go), with `Drain`, `Gate` and `Keep` |
+| [batch](batch/Batch.tla) | `Batcher` in [batch](../batch/batch.go), with `Drain` and `Keep` |
 | [hedge](hedge/Hedge.tla) | `Hedge` in [guard](../guard/hedge.go), with `Contest` in [internal/contest](../internal/contest/contest.go) |
 | [breaker](breaker/Breaker.tla) | `Breaker` in [guard](../guard/breaker.go) |
 | [ratelimit](ratelimit/RateLimiter.tla) | `RateLimiter` in [guard](../guard/ratelimit.go) |

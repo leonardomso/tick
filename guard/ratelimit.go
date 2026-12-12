@@ -84,8 +84,7 @@ func (r *RateLimiter) Wait(ctx context.Context) error {
 	r.mu.Lock()
 	now := int64(time.Since(r.origin))
 	// The path with no waiting must not allocate.
-	if r.head == nil && r.ready(now) {
-		r.take(now)
+	if r.head == nil && r.take(now) {
 		r.trace("Pass", now, nil)
 		r.mu.Unlock()
 		return nil
@@ -127,8 +126,7 @@ func (r *RateLimiter) lead(ctx context.Context, w *waiter) error {
 			return limiterCanceled(ctx)
 		}
 		now := int64(time.Since(r.origin))
-		if r.ready(now) {
-			r.take(now)
+		if r.take(now) {
 			r.remove(w)
 			r.trace("Start", now, w)
 			r.mu.Unlock()
@@ -167,11 +165,6 @@ func limiterCanceled(ctx context.Context) error {
 	return fmt.Errorf("%w: rate limiter: %w", tick.ErrNotStarted, core.Canceled(ctx))
 }
 
-// ready reports whether a start may happen at now. The caller holds r.mu.
-func (r *RateLimiter) ready(now int64) bool {
-	return r.turn(now, 0) <= now
-}
-
 // turn returns the time at which a caller may start if ahead others start
 // before it. The caller holds r.mu.
 func (r *RateLimiter) turn(now int64, ahead uint64) int64 {
@@ -180,10 +173,16 @@ func (r *RateLimiter) turn(now int64, ahead uint64) int64 {
 	return r.at(base, n, -int64(r.credit)) //nolint:gosec // burst is an int, so credit fits
 }
 
-// take records a start at now. The caller holds r.mu.
-func (r *RateLimiter) take(now int64) {
+// take records a start at now, if one may happen. The caller holds r.mu.
+func (r *RateLimiter) take(now int64) bool {
 	base, n := r.slot(now)
+	// The same time as turn(now, 0). base and n come from advance, so to advance them
+	// by 0 changes nothing.
+	if r.at(base, n, -int64(r.credit)) > now { //nolint:gosec // burst is an int, so credit fits
+		return false
+	}
 	r.base, r.n = r.advance(base, n, 1)
+	return true
 }
 
 // slot returns the next slot as base and n. After a quiet time that is now, and
@@ -200,6 +199,9 @@ func (r *RateLimiter) slot(now int64) (base int64, n uint64) {
 // allow more starts than the burst.
 func (r *RateLimiter) advance(base int64, n, k uint64) (newBase int64, newN uint64) {
 	n += k // both count callers, so the sum fits
+	if n < r.count {
+		return base, n // without a division, which costs the most here
+	}
 	periods, rest := n/r.count, n%r.count
 	hi, lo := bits.Mul64(periods, r.per)
 	if hi != 0 || lo > math.MaxInt64-uint64(base) { //nolint:gosec // base is a time since origin, so not negative

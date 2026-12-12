@@ -73,7 +73,7 @@ Advance(s, k) ==
     [] s[1] + length > Max /\ Mistake = "overflow" -> <<Max, m % Count>>
     [] s[1] + length > Max /\ Mistake /= "overflow" -> <<s[1], m>>
 
-\* turn, ready and take
+\* turn, and take, which does both Ready and Take
 Turn(ahead) == LET s == Advance(Slot, ahead) IN At(s[1], s[2], -(Burst - 1))
 Ready == Turn(0) <= now
 Take ==

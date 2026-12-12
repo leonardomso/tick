@@ -24,24 +24,28 @@ type Contest[T any] struct {
 	cancel context.CancelFunc
 	hook   *core.Hook
 	name   string
-	drawn  bool // Result has all that it needs
 
-	// Set by Run, and then read-only.
-	delay    time.Duration
-	attempts int
-	f        func(context.Context) (T, error)
+	repeat *Repeat[T] // set by Run, and then read-only
 
 	mu     sync.Mutex
-	live   int           // copies that run, and the one that waits for timer
+	live   int32         // copies that run, and the one that waits for timer
+	want   int32         // await ends when live is below this. 0 if nobody waits
 	timer  *time.Timer   // starts the next copy. nil if no copy waits for it
-	want   int           // await ends when live is below this. 0 if nobody waits
 	wake   chan struct{} // with room for one value, so that leave never blocks
+	drawn  bool          // Result has all that it needs. Only the caller uses it
 	closed bool          // decided: later results are dropped
-	cut    bool          // a copy failed after the end of the parent
+	fatal  bool          // a panic decided, and is the only error in errs
 	won    bool
+	cut    bool // a copy failed after the end of the parent
 	val    T
-	fatal  error   // the panic that decided
 	errs   []error // failures, by copy
+}
+
+// Repeat says what [Contest.Run] does. Many contests can share one.
+type Repeat[T any] struct {
+	F        func(context.Context) (T, error)
+	Delay    time.Duration
+	Attempts int // the largest number of copies
 }
 
 // Open starts a contest without copies. The copies get a context that derives from
@@ -60,15 +64,15 @@ func (c *Contest[T]) Go(i, limit int, f func(context.Context) (T, error)) {
 	}
 }
 
-// Run runs f as copy 0, on the goroutine of the caller. Each time that delay passes,
-// it starts one more copy, until there were attempts copies.
+// Run runs r.F as copy 0, on the goroutine of the caller. Each time that r.Delay
+// passes, it starts one more copy, until there were r.Attempts copies.
 //
-// It does not return if f calls runtime.Goexit in copy 0. Close then ends the
+// It does not return if r.F calls runtime.Goexit in copy 0. Close then ends the
 // contest.
-func (c *Contest[T]) Run(delay time.Duration, attempts int, f func(context.Context) (T, error)) {
-	c.delay, c.attempts, c.f = delay, attempts, f
+func (c *Contest[T]) Run(r *Repeat[T]) {
+	c.repeat = r
 	if c.start(0, 1) {
-		c.run(0, f)
+		c.run(0, r.F)
 	}
 }
 
@@ -76,7 +80,9 @@ func (c *Contest[T]) Run(delay time.Duration, attempts int, f func(context.Conte
 func (c *Contest[T]) Result() (T, error) {
 	c.mu.Lock()
 	c.await(1, false)
-	c.halt() // release the context
+	if !c.closed {
+		c.cancel() // only to release the context
+	}
 	c.trace("Halt", traceCaller)
 	c.mu.Unlock()
 	c.drawn = true
@@ -95,7 +101,9 @@ func (c *Contest[T]) Close() {
 	c.trace("Halt", traceCaller)
 	c.await(1, false)
 	c.mu.Unlock()
-	core.ReportAll(c.parent, c.hook, c.fatal)
+	if c.fatal {
+		core.ReportAll(c.parent, c.hook, c.errs[0])
+	}
 }
 
 // start waits until fewer than limit copies are live, and then counts copy i. It
@@ -117,16 +125,16 @@ func (c *Contest[T]) start(i, limit int) bool {
 // begin lets copy i run, and sets the timer for the one after it. It adds more to
 // live, which is 0 if the copy was counted while it waited for the timer. It
 // reports false if the contest has ended. c.mu is held.
-func (c *Contest[T]) begin(i, more int) bool {
+func (c *Contest[T]) begin(i int, more int32) bool {
 	done := trace.Order()
 	if c.ctx.Err() != nil {
 		done()
 		return false
 	}
 	c.live += more
-	if i+1 < c.attempts {
+	if c.repeat != nil && i+1 < c.repeat.Attempts {
 		c.live++
-		c.timer = time.AfterFunc(c.delay, func() { c.next(i + 1) })
+		c.timer = time.AfterFunc(c.repeat.Delay, func() { c.next(i + 1) })
 	}
 	c.trace("Begin", i)
 	done()
@@ -144,14 +152,14 @@ func (c *Contest[T]) next(i int) {
 	}
 	c.mu.Unlock()
 	if ok {
-		c.run(i, c.f)
+		c.run(i, c.repeat.F)
 	}
 }
 
 // await waits until fewer than n copies are live. With orOver it also ends when the
 // context of the copies does. c.mu is held, but not during the wait.
 func (c *Contest[T]) await(n int, orOver bool) {
-	if c.live < n {
+	if int(c.live) < n {
 		return
 	}
 	var over <-chan struct{}
@@ -161,7 +169,7 @@ func (c *Contest[T]) await(n int, orOver bool) {
 	if c.wake == nil {
 		c.wake = make(chan struct{}, 1)
 	}
-	c.want = n
+	c.want = int32(n) //nolint:gosec // n is at most live
 	c.mu.Unlock()
 	select {
 	case <-c.wake:
@@ -224,7 +232,7 @@ func (c *Contest[T]) finish(i int, val T, err error) {
 	switch {
 	case c.closed:
 	case loud:
-		c.fatal = err
+		c.fatal, c.errs = true, []error{err}
 		c.close()
 	case err == nil:
 		c.won, c.val = true, val
@@ -264,8 +272,8 @@ func (c *Contest[T]) outcome() (T, error) {
 	if c.won {
 		return c.val, nil
 	}
-	if c.fatal != nil {
-		return zero, core.MarkRan(true, c.fatal)
+	if c.fatal {
+		return zero, core.MarkRan(true, c.errs[0])
 	}
 	errs := slices.DeleteFunc(c.errs, func(err error) bool { return err == nil })
 	ran := slices.ContainsFunc(errs, func(err error) bool { return !errors.Is(err, core.ErrNotStarted) })

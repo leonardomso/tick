@@ -47,10 +47,11 @@ func Hedge[T any](delay time.Duration, attempts int, f func(context.Context) (T,
 	if delay < 0 {
 		panic(fmt.Sprintf("tick: Hedge delay must not be negative, got %v", delay))
 	}
+	repeat := &contest.Repeat[T]{F: f, Delay: delay, Attempts: attempts}
 	return func(ctx context.Context) (T, error) {
 		c := contest.Open[T](ctx, "Hedge")
 		defer c.Close() // for a first copy that ends this goroutine with runtime.Goexit
-		c.Run(delay, attempts, f)
+		c.Run(repeat)
 		return c.Result()
 	}
 }

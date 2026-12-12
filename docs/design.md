@@ -102,7 +102,9 @@ So at least one of the two always sees the other.
 - The producer takes a token from `room` before each item. The reader gives it back with the result. So the number of unread results has a limit.
 - A call can fail with an error that matches `context.Canceled`, although nothing was canceled. The stream records this when the call ends. So a later cancel or panic does not replace that error.
 
-**Race and Hedge.** `contest.Contest` finds the winner. `Race` adds the limit, and `Hedge` adds the timer. The first copy of `Hedge` runs on the goroutine of the caller.
+**Race and Hedge.** `contest.Contest` starts the copies, finds the winner and waits for all copies. `Race` gives it a limit, and `Hedge` a delay. The first copy of `Hedge` runs on the goroutine of the caller. If it calls `Goexit`, the deferred `Close` ends the contest.
+
+**Breaker.** While it is closed and counts no failure, calls read only one atomic value. Every change happens under the lock.
 
 **Share.** Each call is a node in one graph for the whole program. A call finds its own node in its context. `Do` adds an edge while it waits. A caller outside all calls has no node, so it does not use the graph.
 

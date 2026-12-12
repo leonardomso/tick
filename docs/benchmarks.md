@@ -78,3 +78,11 @@ Add each attempt here, also if it failed. Then nobody does it again.
 | `Map`: each worker starts 2, 3 or 4 others | Half as fast on small items, no measurable gain on large ones |
 | `Stream`: a buffered channel of jobs | No gain |
 | `Stream`: a ring of results and workers of its own, instead of a `Group` | 1000 small items take 801 to 929 us, before 1107 to 1192. Allocations go from 2477 to 36. The owner chose the `Group`, because it needs half the code and only one scheduler |
+| `Contest` counts and waits for its copies | `Race` 24 to 30% faster, about half the allocations |
+| `Breaker`: an atomic instead of the lock while it counts no failure | 31% faster alone, 57% with many callers |
+| `Share`: the node of a call is its first context | 6 to 5 allocations, no clear gain in time |
+| `Contest`: fewer fields | 48 bytes less, no clear gain in time |
+| `RateLimiter`: no division if the period is not full | 14% faster with many callers |
+| `RateLimiter`: one division for a free turn | 6% faster alone, no gain with many callers |
+| `RateLimiter`: read the clock before the lock | 8% faster with many callers. Not kept: a start could have an older time than the model allows |
+| `Share`: no `select` if the context cannot end | No gain. Not kept |

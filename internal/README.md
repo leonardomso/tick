@@ -40,9 +40,9 @@ Why it exists: each public package must keep the same [contract](../docs/design.
 
 ## contest
 
-Call `Open`, then for each copy `Begin` and `Run`. Call `Result` after all copies have ended. The caller decides when a copy starts, and waits for the copies.
+Call `Open`, and defer `Close`. Start the copies with `Go`, or with `Run` for one copy after each delay. `Result` waits for them. Use it from one goroutine.
 
-`Run` calls the methods of a user's error before it takes the lock. Keep it so: such a method can panic.
+`finish` calls the methods of a user's error before it takes the lock. Keep it so: such a method can panic.
 
 ## check
 

@@ -10,8 +10,11 @@ import (
 // This file records the steps of models/race and models/hedge. A normal build has
 // nothing of it.
 
-// trace records a step. c.mu is held, except for the step "Report".
-func (c *Contest[T]) trace(action string, params ...any) {
+// traceCaller stands for the caller in a step that belongs to no copy.
+const traceCaller = -1
+
+// trace records a step of copy i. c.mu is held, except for the step "Report".
+func (c *Contest[T]) trace(action string, i int) {
 	if !trace.On {
 		return
 	}
@@ -19,7 +22,11 @@ func (c *Contest[T]) trace(action string, params ...any) {
 	if action != "Report" {
 		state = trace.State{"live": c.live, "closed": c.closed}
 	}
-	trace.Step(c, action, state, params...)
+	if i == traceCaller {
+		trace.Step(c, action, state)
+	} else {
+		trace.Step(c, action, state, i)
+	}
 }
 
 // traceEnd records that the function of copy i has ended with err. cut says that the

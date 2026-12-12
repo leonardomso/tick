@@ -9,7 +9,6 @@ import (
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/core"
-	"github.com/leonardomso/tick/internal/trace"
 )
 
 // ErrBreakerOpen is in the error of a call that a [Breaker] refused because it
@@ -41,9 +40,6 @@ const (
 	breakerTrial                      // one trial call is running; the others are refused
 )
 
-// String is the name of the state in models/breaker.
-func (s breakerState) String() string { return [...]string{"closed", "open", "trial"}[s] }
-
 type breakerOutcome uint8
 
 const (
@@ -51,9 +47,6 @@ const (
 	breakerSucceeded                       // the service answered
 	breakerIgnored                         // no news: the context ended, or the work never ran
 )
-
-// String is the name of the outcome in models/breaker.
-func (o breakerOutcome) String() string { return [...]string{"failed", "succeeded", "ignored"}[o] }
 
 // Breaker stops calls to a service that keeps failing:
 //
@@ -164,27 +157,18 @@ func (b *Breaker) admit() (epoch uint64, ok bool) {
 	return 0, false
 }
 
-// trace records a step of models/breaker. The caller holds b.mu.
-func (b *Breaker) trace(action string) {
-	if trace.On {
-		trace.Step(b, action, b.traceState())
-	}
-}
-
-func (b *Breaker) traceState() trace.State {
-	return trace.State{"state": b.state.String(), "failures": b.failures, "epoch": b.epoch}
-}
-
 // settle records the outcome of a call that ran in epoch.
 func (b *Breaker) settle(epoch uint64, outcome breakerOutcome) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if trace.On {
-		defer func() { trace.Step(b, "Settle", b.traceState(), epoch, outcome.String()) }()
+	if epoch == b.epoch {
+		b.count(outcome)
 	}
-	if epoch != b.epoch {
-		return
-	}
+	b.traceSettle(epoch, outcome)
+}
+
+// count records the outcome of a call of this epoch. The caller holds b.mu.
+func (b *Breaker) count(outcome breakerOutcome) {
 	switch b.state {
 	case breakerClosed:
 		switch outcome {

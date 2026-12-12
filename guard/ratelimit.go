@@ -10,7 +10,6 @@ import (
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/core"
-	"github.com/leonardomso/tick/internal/trace"
 )
 
 // RateLimiter allows count starts in each per, spread evenly. After a quiet
@@ -277,20 +276,4 @@ func (r *RateLimiter) leave(w *waiter) {
 	r.remove(w)
 	r.trace("Leave", -1, w)
 	r.mu.Unlock()
-}
-
-// trace records a step of models/ratelimit. w is nil if the caller does not
-// wait, and now is -1 if the step does not look at the clock. The caller holds
-// r.mu.
-func (r *RateLimiter) trace(action string, now int64, w *waiter) {
-	if trace.On {
-		if w == nil {
-			w = &waiter{}
-		}
-		state := trace.State{"base": r.base, "n": r.n}
-		if now >= 0 {
-			state["now"] = now
-		}
-		trace.Step(r, action, state, trace.Name("c", w))
-	}
 }

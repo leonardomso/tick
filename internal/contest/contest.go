@@ -77,7 +77,7 @@ func (c *Contest[T]) Result() (T, error) {
 	c.mu.Lock()
 	c.await(1, false)
 	c.halt() // release the context
-	c.trace("Halt")
+	c.trace("Halt", traceCaller)
 	c.mu.Unlock()
 	c.drawn = true
 	return c.outcome()
@@ -92,7 +92,7 @@ func (c *Contest[T]) Close() {
 	}
 	c.mu.Lock()
 	c.halt()
-	c.trace("Halt")
+	c.trace("Halt", traceCaller)
 	c.await(1, false)
 	c.mu.Unlock()
 	core.ReportAll(c.parent, c.hook, c.fatal)

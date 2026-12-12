@@ -5,7 +5,15 @@
 \* The goroutine of the loop is alone, but the clock and the end of the context can
 \* come between any two of its steps.
 \*
-\* SIZES
+\* Checked with everystate 0.4.10. The number is that of distinct states.
+\*
+\*   Loop          4 calls,  8 units of time, 2 panics, backoff 2       55,119
+\*   Every         the same, with an interval of 3                      16,233
+\*   LargeLoop     8 calls, 30 units of time, 3 panics, backoff 5   16,251,220
+\*   LargeEvery    the same, with an interval of 3                   8,275,738
+\*
+\* Also 24 other settings of 6 calls and 14 units of time, with 17,970 to 592,096
+\* states: an interval of 0 to 3, 0, 1 or 3 panics, and ResetAfter 0 or 4.
 EXTENDS Integers
 
 CONSTANTS

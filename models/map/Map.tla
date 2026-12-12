@@ -4,7 +4,17 @@
 \* The model of the group is in models/group. Here, the group is only what Map
 \* needs of it: a limit, a context, and a Run that waits for the workers.
 \*
-\* SIZES
+\* Checked with everystate 0.4.10. The number is that of distinct states. The rows
+\* "also" have no config: change N and Limit to repeat them.
+\*
+\*   Map            4 items, limit 3        8,963
+\*   MapFewItems    2 items, limit 4          240
+\*   LargeMap       7 items, limit 4    1,523,298
+\*   also          12 items, limit 2       33,117
+\*   also          10 items, limit 3      976,843
+\*   also           8 items, limit 4    4,274,830
+\*   also           7 items, limit 5    6,795,100
+\*   -simulate     40 items, limit 8      160,000 runs, 8 seeds
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

@@ -2,7 +2,21 @@
 \* Group in internal/group/group.go: workers that start on demand, callers of Go
 \* that wait for a slot, and the end of Run.
 \*
-\* SIZES
+\* Checked with everystate 0.4.10. The number is that of distinct states. The rows
+\* "also" have no config: change N, Limit and Collect to repeat them.
+\*
+\*   Group           4 tasks, limit 2, Run             172,826
+\*   GroupAll        3 tasks, limit 2, RunAll           37,749
+\*   GroupOne        5 tasks, limit 1, Run               8,314
+\*   LargeGroup      5 tasks, limit 2, Run             688,321
+\*   LargeGroupAll   4 tasks, limit 3, RunAll          779,163
+\*   also            8 tasks, limit 1, Run, RunAll      24,679 and    54,098
+\*   also            7 tasks, limit 2, Run, RunAll   4,952,007 and 9,492,617
+\*   also            5 tasks, limit 3, Run, RunAll   6,618,469 and 8,283,033
+\*
+\* Not checked to the end: random runs (-simulate) of 12 tasks with limit 4, and of
+\* 20 tasks with limit 3. They had 8 seeds each and found nothing. A time limit
+\* stopped each seed after 7,000 to 12,000 runs.
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
 CONSTANTS

@@ -1,0 +1,102 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"sync/atomic"
+)
+
+// CheckLimit panics if n cannot be a limit.
+func CheckLimit(n int) {
+	if n < 1 {
+		panic(fmt.Sprintf("tick: limit must be at least 1, got %d", n))
+	}
+}
+
+// Worker is a goroutine that runs tasks until there are none left.
+type Worker[T any] interface {
+	Work(first T) // runs first, if it is not the zero value, and then the others
+	Ended()
+}
+
+// Keep runs w.Work, and then w.Ended. If a task ends the goroutine with
+// runtime.Goexit, a new one takes over, so that no task is left without a
+// worker.
+func Keep[T any](w Worker[T], first T) {
+	returned := false
+	defer func() {
+		if returned {
+			w.Ended()
+		} else {
+			var none T
+			go Keep(w, none)
+		}
+	}()
+	w.Work(first)
+	returned = true
+}
+
+// Drain is the end of a Pool or a Batcher.
+type Drain struct {
+	Ctx    context.Context // of the work; canceled if Shutdown cannot wait
+	Idle   chan struct{}   // the owner closes it when no work is left and none can come
+	cancel context.CancelCauseFunc
+	cut    atomic.Bool // the cancel reached some work
+}
+
+// NewDrain returns the drain of an owner that can have work.
+func NewDrain() *Drain {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	return &Drain{Ctx: ctx, Idle: make(chan struct{}), cancel: cancel}
+}
+
+// NoteCut must be called for work that was dropped or has ended. It records
+// whether the cancel came before that.
+func (d *Drain) NoteCut() {
+	if d.Ctx.Err() != nil {
+		d.cut.Store(true)
+	}
+}
+
+// Await waits until the owner, such as a pool, is idle. If ctx ends first, it
+// cancels the work with the cause closed, calls interrupt, and still waits.
+func (d *Drain) Await(ctx context.Context, owner string, closed error, interrupt func()) error {
+	defer d.cancel(closed) // release the context
+	select {
+	case <-d.Idle:
+	case <-ctx.Done():
+		d.cancel(closed)
+		interrupt()
+		<-d.Idle
+	}
+	switch {
+	case !d.cut.Load():
+		return nil
+	case ctx.Err() == nil: // another Shutdown did it
+		return fmt.Errorf("tick: %s was stopped before it was done", owner)
+	}
+	return fmt.Errorf("tick: %s was stopped before it was done: %w", owner, Canceled(ctx))
+}
+
+// Gate counts the users of something that is closed when the last one leaves.
+// It starts with one user, the owner.
+type Gate struct{ users atomic.Int64 }
+
+// Open lets the owner in.
+func (g *Gate) Open() { g.users.Store(1) }
+
+// Enter reports false if the gate has closed.
+func (g *Gate) Enter() bool {
+	for {
+		n := g.users.Load()
+		if n == 0 {
+			return false
+		}
+		if g.users.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+// Leave reports true to the last user, who must then close the resource.
+func (g *Gate) Leave() bool { return g.users.Add(-1) == 0 }

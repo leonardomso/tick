@@ -1,4 +1,4 @@
-package tick
+package core
 
 import (
 	"context"
@@ -25,18 +25,22 @@ type Hook struct {
 	// TaskStart itself did not return.
 	TaskEnd func(ctx context.Context, task TaskInfo, err error)
 
-	// Panicked is called for a panic that might otherwise stay hidden: one that
-	// [Loop] or [Every] recovers from, any panic in a [Pool], a [Batcher] or a
-	// [Share], and one that comes too late for the result of a [Race], a [Hedge]
-	// or a [Stream]. If it is nil, tick logs the panic with [slog.Default].
-	// Panics in a [Group] are returned by [Run] instead.
+	// Panicked is called for a panic that might otherwise stay hidden:
+	//
+	//   - a panic after which a Loop or an Every continues
+	//   - each panic in a Pool, a Batcher or a Share
+	//   - a panic that comes too late for the result of a Race, a Hedge or a
+	//     Stream
+	//
+	// If it is nil, tick writes the panic to the log with [slog.Default]. A
+	// panic in a Group does not come here, because Run returns it.
 	Panicked func(ctx context.Context, err *PanicError)
 }
 
 // TaskInfo describes a task to a [Hook]. A later version may add fields.
 type TaskInfo struct {
-	// Name is the name given to the task, the [Pool] or the [Batcher]. All the
-	// items of a [Map], and all the turns of a [Loop], share one name.
+	// Name is the name given to the task, or to its Pool, Batcher or Share. All
+	// the items of a Map, and all the turns of a Loop, share one name.
 	Name string
 }
 
@@ -48,7 +52,8 @@ func WithHook(ctx context.Context, hook *Hook) context.Context {
 	return context.WithValue(ctx, hookKey{}, hook)
 }
 
-func hookFrom(ctx context.Context) *Hook {
+// HookFrom returns the hook of ctx, or nil.
+func HookFrom(ctx context.Context) *Hook {
 	hook, _ := ctx.Value(hookKey{}).(*Hook)
 	return hook
 }
@@ -72,14 +77,15 @@ func (h *Hook) end(ctx context.Context, name string, index int, err *error) {
 	returned := false
 	defer func() {
 		if !returned {
-			*err = errors.Join(*err, unreturned(label(name, index), recover()))
+			*err = errors.Join(*err, Unreturned(Label(name, index), recover()))
 		}
 	}()
 	h.TaskEnd(ctx, TaskInfo{Name: name}, *err)
 	returned = true
 }
 
-// report makes a panic visible when nobody is certain to read its error.
+// report makes a panic visible when nobody is certain to read its error. h can
+// be nil.
 func (h *Hook) report(ctx context.Context, p *PanicError) {
 	if h == nil || h.Panicked == nil {
 		logPanic(ctx, p)
@@ -94,18 +100,19 @@ func (h *Hook) report(ctx context.Context, p *PanicError) {
 	h.Panicked(ctx, p)
 }
 
-// reportAll reports each panic in err, except one that only canceled ctx.
-func (h *Hook) reportAll(ctx context.Context, err error) {
-	if _, ok := asPanic(err); ok { // without a panic this must not allocate
-		h.reportEach(ctx, newPanics(ctx, err))
+// ReportAll reports each panic in err, except one that only canceled ctx. hook
+// can be nil.
+func ReportAll(ctx context.Context, hook *Hook, err error) {
+	if _, ok := AsPanic(err); ok { // without a panic this must not allocate
+		ReportEach(ctx, hook, NewPanics(ctx, err))
 	}
 }
 
-// reportEach reports each panic, the first one first, also if Panicked calls
+// ReportEach reports each panic, the first one first, also if Panicked calls
 // runtime.Goexit: the deferred calls that remain still run then.
-func (h *Hook) reportEach(ctx context.Context, panics iter.Seq[*PanicError]) {
+func ReportEach(ctx context.Context, hook *Hook, panics iter.Seq[*PanicError]) {
 	for _, p := range slices.Backward(slices.Collect(panics)) {
-		defer h.report(ctx, p)
+		defer hook.report(ctx, p)
 	}
 }
 

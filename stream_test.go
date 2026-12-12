@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/internal/check"
 )
 
 // streamInts is the sequence 0, 1, ..., n-1.
@@ -74,24 +75,24 @@ func streamWant[R comparable](t *testing.T, got, want []R) {
 }
 
 func TestStreamYieldsInOrder(t *testing.T) {
-	bubble(t, "order of items, not of time", func(t *testing.T) {
+	check.Bubble(t, "order of items, not of time", func(t *testing.T) {
 		seq := tick.Stream(context.Background(), 4, "double", streamInts(10), func(_ context.Context, n int) (int, error) {
 			time.Sleep(time.Duration(10-n) * time.Millisecond) // later items finish first
 			return n * 2, nil
 		})
 		got, err := streamDrain(t, seq)
-		wantNil(t, err)
+		check.Nil(t, err)
 		streamWant(t, got, []int{0, 2, 4, 6, 8, 10, 12, 14, 16, 18})
 	})
-	bubble(t, "no items", func(t *testing.T) {
+	check.Bubble(t, "no items", func(t *testing.T) {
 		got, err := streamDrain(t, tick.Stream(context.Background(), 2, "double", streamInts(0), streamDouble))
-		wantNil(t, err)
+		check.Nil(t, err)
 		streamWant(t, got, nil)
 	})
 }
 
 func TestStreamLimit(t *testing.T) {
-	bubble(t, "at most limit calls run at once, and limit do", func(t *testing.T) {
+	check.Bubble(t, "at most limit calls run at once, and limit do", func(t *testing.T) {
 		var running, highest atomic.Int64
 		seq := tick.Stream(context.Background(), 3, "work", streamInts(12), func(_ context.Context, n int) (int, error) {
 			now := running.Add(1)
@@ -102,7 +103,7 @@ func TestStreamLimit(t *testing.T) {
 			return n, nil
 		})
 		_, err := streamDrain(t, seq)
-		wantNil(t, err)
+		check.Nil(t, err)
 		if got := highest.Load(); got != 3 {
 			t.Fatalf("at most %d calls ran at once, want 3", got)
 		}
@@ -110,7 +111,7 @@ func TestStreamLimit(t *testing.T) {
 }
 
 func TestStreamBoundsUnreadResults(t *testing.T) {
-	bubble(t, "a slow reader slows the input down", func(t *testing.T) {
+	check.Bubble(t, "a slow reader slows the input down", func(t *testing.T) {
 		const limit = 4
 		var pulled, running, highest atomic.Int64
 		seq := tick.Stream(context.Background(), limit, "work", streamEndless(&pulled), func(_ context.Context, n int) (int, error) {
@@ -122,7 +123,7 @@ func TestStreamBoundsUnreadResults(t *testing.T) {
 		})
 		read := 0
 		for v, err := range seq {
-			wantNil(t, err)
+			check.Nil(t, err)
 			if v != read {
 				t.Fatalf("got %d, want %d", v, read)
 			}
@@ -142,7 +143,7 @@ func TestStreamBoundsUnreadResults(t *testing.T) {
 }
 
 func TestStreamYieldsReadyResultWhileItemsBlocks(t *testing.T) {
-	bubble(t, "ready result", func(t *testing.T) {
+	check.Bubble(t, "ready result", func(t *testing.T) {
 		release := make(chan struct{})
 		items := func(yield func(int) bool) {
 			if !yield(7) {
@@ -152,7 +153,7 @@ func TestStreamYieldsReadyResultWhileItemsBlocks(t *testing.T) {
 		}
 		var got []int
 		for v, err := range tick.Stream(context.Background(), 2, "double", items, streamDouble) {
-			wantNil(t, err)
+			check.Nil(t, err)
 			got = append(got, v)
 			if len(got) == 1 {
 				close(release) // only now may items end
@@ -163,7 +164,7 @@ func TestStreamYieldsReadyResultWhileItemsBlocks(t *testing.T) {
 }
 
 func TestStreamStartsWhenRangeBegins(t *testing.T) {
-	bubble(t, "lazy and repeatable", func(t *testing.T) {
+	check.Bubble(t, "lazy and repeatable", func(t *testing.T) {
 		var pulls, calls atomic.Int64
 		items := func(yield func(int) bool) {
 			pulls.Add(1)
@@ -183,7 +184,7 @@ func TestStreamStartsWhenRangeBegins(t *testing.T) {
 		}
 		for range 2 {
 			got, err := streamDrain(t, seq)
-			wantNil(t, err)
+			check.Nil(t, err)
 			streamWant(t, got, []int{0, 1, 2})
 		}
 		if pulls.Load() != 2 || calls.Load() != 6 {
@@ -193,28 +194,28 @@ func TestStreamStartsWhenRangeBegins(t *testing.T) {
 }
 
 func TestStreamFailureEndsTheStream(t *testing.T) {
-	bubble(t, "results before it, then the error", func(t *testing.T) {
+	check.Bubble(t, "results before it, then the error", func(t *testing.T) {
 		seq := tick.Stream(context.Background(), 4, "double", streamInts(8), func(_ context.Context, n int) (int, error) {
 			if n == 3 {
-				return 99, errBoom
+				return 99, check.ErrBoom
 			}
 			return n * 2, nil
 		})
 		got, err := streamDrain(t, seq)
-		wantIs(t, err, errBoom)
+		check.Is(t, err, check.ErrBoom)
 		streamWant(t, got, []int{0, 2, 4})
 	})
-	bubble(t, "items after it are not started", func(t *testing.T) {
+	check.Bubble(t, "items after it are not started", func(t *testing.T) {
 		var pulled, calls atomic.Int64
 		seq := tick.Stream(context.Background(), 2, "work", streamEndless(&pulled), func(_ context.Context, n int) (int, error) {
 			calls.Add(1)
 			if n == 5 {
-				return 0, errBoom
+				return 0, check.ErrBoom
 			}
 			return n, nil
 		})
 		_, err := streamDrain(t, seq)
-		wantIs(t, err, errBoom)
+		check.Is(t, err, check.ErrBoom)
 		if calls.Load() > 5+2+1 {
 			t.Fatalf("%d calls, but the failure is item 5 and the limit is 2", calls.Load())
 		}
@@ -222,7 +223,7 @@ func TestStreamFailureEndsTheStream(t *testing.T) {
 }
 
 func TestStreamStopsTakingItemsAfterAFailure(t *testing.T) {
-	bubble(t, "even when room appears", func(t *testing.T) {
+	check.Bubble(t, "even when room appears", func(t *testing.T) {
 		const limit = 4
 		var pulled atomic.Int64
 		seq := tick.Stream(context.Background(), limit, "work", streamEndless(&pulled), func(_ context.Context, n int) (int, error) {
@@ -231,13 +232,13 @@ func TestStreamStopsTakingItemsAfterAFailure(t *testing.T) {
 				time.Sleep(100 * time.Millisecond)
 			case 1:
 				time.Sleep(10 * time.Millisecond) // the ring is full by now
-				return 0, errBoom
+				return 0, check.ErrBoom
 			}
 			return n, nil
 		})
 		for _, err := range seq {
-			wantNil(t, err) // item 0
-			synctest.Wait() // its place is free, and item 1 has failed
+			check.Nil(t, err) // item 0
+			synctest.Wait()   // its place is free, and item 1 has failed
 			if pulled.Load() != limit {
 				t.Fatalf("items gave %d items, want %d", pulled.Load(), limit)
 			}
@@ -247,7 +248,7 @@ func TestStreamStopsTakingItemsAfterAFailure(t *testing.T) {
 }
 
 func TestStreamLaterFailureWaitsForEarlierItems(t *testing.T) {
-	bubble(t, "the earlier item succeeds", func(t *testing.T) {
+	check.Bubble(t, "the earlier item succeeds", func(t *testing.T) {
 		var canceled atomic.Bool
 		seq := tick.Stream(context.Background(), 3, "work", streamInts(3), func(ctx context.Context, n int) (int, error) {
 			switch n {
@@ -256,35 +257,35 @@ func TestStreamLaterFailureWaitsForEarlierItems(t *testing.T) {
 				canceled.Store(ctx.Err() != nil)
 				return 10, nil
 			case 1:
-				return 0, errBoom
+				return 0, check.ErrBoom
 			}
 			return n, nil
 		})
 		got, err := streamDrain(t, seq)
-		wantIs(t, err, errBoom)
+		check.Is(t, err, check.ErrBoom)
 		streamWant(t, got, []int{10})
 		if canceled.Load() {
 			t.Fatal("a later failure canceled an earlier call")
 		}
 	})
-	bubble(t, "the earlier item fails too", func(t *testing.T) {
+	check.Bubble(t, "the earlier item fails too", func(t *testing.T) {
 		errFirst := errors.New("first in order")
 		seq := tick.Stream(context.Background(), 3, "work", streamInts(3), func(_ context.Context, n int) (int, error) {
 			if n == 0 {
 				time.Sleep(100 * time.Millisecond)
 				return 0, errFirst
 			}
-			return 0, errBoom // sooner in time
+			return 0, check.ErrBoom // sooner in time
 		})
 		got, err := streamDrain(t, seq)
-		wantIs(t, err, errFirst)
-		wantNotIs(t, err, errBoom)
+		check.Is(t, err, errFirst)
+		check.NotIs(t, err, check.ErrBoom)
 		streamWant(t, got, nil)
 	})
 }
 
 func TestStreamPanicInCall(t *testing.T) {
-	bubble(t, "cancels at once and follows the results before it", func(t *testing.T) {
+	check.Bubble(t, "cancels at once and follows the results before it", func(t *testing.T) {
 		start := time.Now()
 		var sawCancel time.Duration
 		seq := tick.Stream(context.Background(), 3, "p", streamInts(3), func(ctx context.Context, n int) (int, error) {
@@ -300,7 +301,7 @@ func TestStreamPanicInCall(t *testing.T) {
 			return 0, ctx.Err()
 		})
 		got, err := streamDrain(t, seq)
-		stack := wantPanicError(t, err, "p[1]", "bad")
+		stack := check.PanicError(t, err, "p[1]", "bad")
 		if stack == "" {
 			t.Fatal("no stack")
 		}
@@ -309,7 +310,7 @@ func TestStreamPanicInCall(t *testing.T) {
 			t.Fatalf("the sibling saw the cancel after %v, want 10ms", sawCancel)
 		}
 	})
-	bubble(t, "stands in for an earlier call that it cut short", func(t *testing.T) {
+	check.Bubble(t, "stands in for an earlier call that it cut short", func(t *testing.T) {
 		seq := tick.Stream(context.Background(), 3, "p", streamInts(3), func(ctx context.Context, n int) (int, error) {
 			if n == 2 {
 				panic("bad")
@@ -318,23 +319,23 @@ func TestStreamPanicInCall(t *testing.T) {
 			return 0, ctx.Err()
 		})
 		got, err := streamDrain(t, seq)
-		wantPanicError(t, err, "p[2]", "bad")
-		wantNotIs(t, err, context.Canceled)
+		check.PanicError(t, err, "p[2]", "bad")
+		check.NotIs(t, err, context.Canceled)
 		streamWant(t, got, nil)
 	})
-	bubble(t, "is not reported twice", func(t *testing.T) {
-		var r reports
-		ctx := tick.WithHook(context.Background(), r.hook())
+	check.Bubble(t, "is not reported twice", func(t *testing.T) {
+		var r check.Reports
+		ctx := tick.WithHook(context.Background(), r.Hook())
 		_, err := streamDrain(t, tick.Stream(ctx, 1, "p", streamInts(1), func(context.Context, int) (int, error) { panic("bad") }))
-		wantPanicError(t, err, "p[0]", "bad")
-		if r.count() != 0 {
-			t.Fatalf("%d reports for a panic that the reader got, want 0", r.count())
+		check.PanicError(t, err, "p[0]", "bad")
+		if r.Count() != 0 {
+			t.Fatalf("%d reports for a panic that the reader got, want 0", r.Count())
 		}
 	})
 }
 
 func TestStreamPanicInItems(t *testing.T) {
-	bubble(t, "follows the results before it", func(t *testing.T) {
+	check.Bubble(t, "follows the results before it", func(t *testing.T) {
 		items := func(yield func(int) bool) {
 			yield(1)
 			yield(2)
@@ -342,10 +343,10 @@ func TestStreamPanicInItems(t *testing.T) {
 			panic("bad items")
 		}
 		got, err := streamDrain(t, tick.Stream(context.Background(), 4, "p", items, streamDouble))
-		wantPanicError(t, err, "p[2]", "bad items")
+		check.PanicError(t, err, "p[2]", "bad items")
 		streamWant(t, got, []int{2, 4})
 	})
-	bubble(t, "cancels the calls at once", func(t *testing.T) {
+	check.Bubble(t, "cancels the calls at once", func(t *testing.T) {
 		items := func(yield func(int) bool) {
 			yield(1)
 			time.Sleep(10 * time.Millisecond)
@@ -359,7 +360,7 @@ func TestStreamPanicInItems(t *testing.T) {
 			return 0, ctx.Err()
 		})
 		got, err := streamDrain(t, seq)
-		wantPanicError(t, err, "p[1]", "bad items")
+		check.PanicError(t, err, "p[1]", "bad items")
 		streamWant(t, got, nil)
 		if sawCancel != 10*time.Millisecond {
 			t.Fatalf("the call saw the cancel after %v, want 10ms", sawCancel)
@@ -368,7 +369,7 @@ func TestStreamPanicInItems(t *testing.T) {
 }
 
 func TestStreamGoexit(t *testing.T) {
-	bubble(t, "in a call", func(t *testing.T) {
+	check.Bubble(t, "in a call", func(t *testing.T) {
 		seq := tick.Stream(context.Background(), 2, "g", streamInts(6), func(_ context.Context, n int) (int, error) {
 			if n == 1 {
 				runtime.Goexit()
@@ -376,10 +377,10 @@ func TestStreamGoexit(t *testing.T) {
 			return n, nil
 		})
 		got, err := streamDrain(t, seq)
-		wantIs(t, err, tick.ErrGoexit)
+		check.Is(t, err, tick.ErrGoexit)
 		streamWant(t, got, []int{0})
 	})
-	bubble(t, "in a call, with limit 1", func(t *testing.T) {
+	check.Bubble(t, "in a call, with limit 1", func(t *testing.T) {
 		seq := tick.Stream(context.Background(), 1, "g", streamInts(6), func(_ context.Context, n int) (int, error) {
 			if n == 0 {
 				runtime.Goexit()
@@ -387,15 +388,15 @@ func TestStreamGoexit(t *testing.T) {
 			return n, nil
 		})
 		_, err := streamDrain(t, seq)
-		wantIs(t, err, tick.ErrGoexit)
+		check.Is(t, err, tick.ErrGoexit)
 	})
-	bubble(t, "in items", func(t *testing.T) {
+	check.Bubble(t, "in items", func(t *testing.T) {
 		items := func(yield func(int) bool) {
 			yield(1)
 			runtime.Goexit()
 		}
 		got, err := streamDrain(t, tick.Stream(context.Background(), 2, "g", items, streamDouble))
-		wantIs(t, err, tick.ErrGoexit)
+		check.Is(t, err, tick.ErrGoexit)
 		streamWant(t, got, []int{2})
 	})
 }
@@ -414,20 +415,20 @@ func TestStreamLeavingTheLoop(t *testing.T) {
 			return 0, ctx.Err()
 		}
 	}
-	bubble(t, "break cancels the calls and waits for them", func(t *testing.T) {
+	check.Bubble(t, "break cancels the calls and waits for them", func(t *testing.T) {
 		var running, pulled atomic.Int64
 		start := time.Now()
 		for _, err := range tick.Stream(context.Background(), 4, "work", streamEndless(&pulled), slow(&running)) {
-			wantNil(t, err)
+			check.Nil(t, err)
 			synctest.Wait()
 			break
 		}
 		if running.Load() != 0 {
 			t.Fatalf("%d calls still run after the loop", running.Load())
 		}
-		wantElapsed(t, start, time.Second)
+		check.Elapsed(t, start, time.Second)
 	})
-	bubble(t, "a panic in the body", func(t *testing.T) {
+	check.Bubble(t, "a panic in the body", func(t *testing.T) {
 		var running, pulled atomic.Int64
 		func() {
 			defer func() {
@@ -436,7 +437,7 @@ func TestStreamLeavingTheLoop(t *testing.T) {
 				}
 			}()
 			for _, err := range tick.Stream(context.Background(), 4, "work", streamEndless(&pulled), slow(&running)) {
-				wantNil(t, err)
+				check.Nil(t, err)
 				synctest.Wait()
 				panic("body")
 			}
@@ -445,13 +446,13 @@ func TestStreamLeavingTheLoop(t *testing.T) {
 			t.Fatalf("%d calls still run after the loop", running.Load())
 		}
 	})
-	bubble(t, "Goexit in the body", func(t *testing.T) {
+	check.Bubble(t, "Goexit in the body", func(t *testing.T) {
 		var running, pulled atomic.Int64
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			for _, err := range tick.Stream(context.Background(), 4, "work", streamEndless(&pulled), slow(&running)) {
-				wantNil(t, err)
+				check.Nil(t, err)
 				synctest.Wait()
 				runtime.Goexit()
 			}
@@ -461,7 +462,7 @@ func TestStreamLeavingTheLoop(t *testing.T) {
 			t.Fatalf("%d calls still run after the loop", running.Load())
 		}
 	})
-	bubble(t, "waits for items when it is blocked", func(t *testing.T) {
+	check.Bubble(t, "waits for items when it is blocked", func(t *testing.T) {
 		release := make(chan struct{})
 		items := func(yield func(int) bool) {
 			if !yield(1) {
@@ -473,7 +474,7 @@ func TestStreamLeavingTheLoop(t *testing.T) {
 		go func() {
 			defer close(left)
 			for _, err := range tick.Stream(context.Background(), 2, "work", items, streamDouble) {
-				wantNil(t, err)
+				check.Nil(t, err)
 				break
 			}
 		}()
@@ -494,9 +495,9 @@ func TestStreamLeavingTheLoop(t *testing.T) {
 }
 
 func TestStreamReportsPanicsThatNobodySees(t *testing.T) {
-	bubble(t, "after break", func(t *testing.T) {
-		var r reports
-		ctx := tick.WithHook(context.Background(), r.hook())
+	check.Bubble(t, "after break", func(t *testing.T) {
+		var r check.Reports
+		ctx := tick.WithHook(context.Background(), r.Hook())
 		seq := tick.Stream(ctx, 3, "p", streamInts(3), func(_ context.Context, n int) (int, error) {
 			if n == 1 {
 				time.Sleep(time.Millisecond) // item 0 has started
@@ -505,34 +506,34 @@ func TestStreamReportsPanicsThatNobodySees(t *testing.T) {
 			return n, nil
 		})
 		for _, err := range seq {
-			wantNil(t, err)
+			check.Nil(t, err)
 			time.Sleep(time.Second) // the panic has happened
 			break
 		}
-		if r.count() != 1 {
-			t.Fatalf("%d reports, want 1: %v", r.count(), r.list)
+		if r.Count() != 1 {
+			t.Fatalf("%d reports, want 1: %v", r.Count(), r.Panics())
 		}
-		wantPanicError(t, r.list[0], "p[1]", "late")
+		check.PanicError(t, r.Panics()[0], "p[1]", "late")
 	})
-	bubble(t, "behind an earlier failure", func(t *testing.T) {
-		var r reports
-		ctx := tick.WithHook(context.Background(), r.hook())
+	check.Bubble(t, "behind an earlier failure", func(t *testing.T) {
+		var r check.Reports
+		ctx := tick.WithHook(context.Background(), r.Hook())
 		seq := tick.Stream(ctx, 3, "p", streamInts(3), func(_ context.Context, n int) (int, error) {
 			if n == 0 {
 				time.Sleep(10 * time.Millisecond) // ignores the cancel of the panic
-				return 0, errBoom
+				return 0, check.ErrBoom
 			}
 			time.Sleep(time.Millisecond) // item 0 has started
 			panic("late")
 		})
 		_, err := streamDrain(t, seq)
-		wantIs(t, err, errBoom)
-		if r.count() != 2 {
-			t.Fatalf("%d reports, want 2", r.count())
+		check.Is(t, err, check.ErrBoom)
+		if r.Count() != 2 {
+			t.Fatalf("%d reports, want 2", r.Count())
 		}
 	})
-	bubble(t, "without a hook, to the log", func(t *testing.T) {
-		l := captureLogs(t)
+	check.Bubble(t, "without a hook, to the log", func(t *testing.T) {
+		l := check.CaptureLogs(t)
 		seq := tick.Stream(context.Background(), 2, "p", streamInts(2), func(_ context.Context, n int) (int, error) {
 			if n == 1 {
 				time.Sleep(time.Millisecond) // item 0 has started
@@ -541,18 +542,18 @@ func TestStreamReportsPanicsThatNobodySees(t *testing.T) {
 			return n, nil
 		})
 		for _, err := range seq {
-			wantNil(t, err)
+			check.Nil(t, err)
 			time.Sleep(time.Second)
 			break
 		}
-		if l.count() != 1 {
-			t.Fatalf("%d log messages, want 1", l.count())
+		if l.Count() != 1 {
+			t.Fatalf("%d log messages, want 1", l.Count())
 		}
 	})
 }
 
 func TestStreamContextEnds(t *testing.T) {
-	bubble(t, "cuts work short", func(t *testing.T) {
+	check.Bubble(t, "cuts work short", func(t *testing.T) {
 		cause := errors.New("shutting down")
 		ctx, cancel := context.WithCancelCause(context.Background())
 		time.AfterFunc(10*time.Millisecond, func() { cancel(cause) })
@@ -561,11 +562,11 @@ func TestStreamContextEnds(t *testing.T) {
 			<-ctx.Done()
 			return n, ctx.Err()
 		}))
-		wantIs(t, err, context.Canceled)
-		wantIs(t, err, cause)
+		check.Is(t, err, context.Canceled)
+		check.Is(t, err, cause)
 		streamWant(t, got, nil)
 	})
-	bubble(t, "does not start the next item", func(t *testing.T) {
+	check.Bubble(t, "does not start the next item", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		var calls atomic.Int64
@@ -573,25 +574,25 @@ func TestStreamContextEnds(t *testing.T) {
 			calls.Add(1)
 			return n, nil
 		}))
-		wantIs(t, err, context.Canceled)
-		wantIs(t, err, tick.ErrNotStarted)
+		check.Is(t, err, context.Canceled)
+		check.Is(t, err, tick.ErrNotStarted)
 		if calls.Load() != 0 {
 			t.Fatalf("%d calls ran after the cancel", calls.Load())
 		}
 	})
-	bubble(t, "without items there is nothing to cut", func(t *testing.T) {
+	check.Bubble(t, "without items there is nothing to cut", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		got, err := streamDrain(t, tick.Stream(ctx, 2, "work", streamInts(0), streamDouble))
-		wantNil(t, err)
+		check.Nil(t, err)
 		streamWant(t, got, nil)
 	})
-	bubble(t, "complete work is not an error", func(t *testing.T) {
+	check.Bubble(t, "complete work is not an error", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var got []int
 		for v, err := range tick.Stream(ctx, 4, "work", streamInts(3), streamDouble) {
-			wantNil(t, err)
+			check.Nil(t, err)
 			if got = append(got, v); len(got) == 1 {
 				synctest.Wait() // everything is done
 				cancel()
@@ -599,7 +600,7 @@ func TestStreamContextEnds(t *testing.T) {
 		}
 		streamWant(t, got, []int{0, 2, 4})
 	})
-	bubble(t, "an endless stream ends with the error after its results", func(t *testing.T) {
+	check.Bubble(t, "an endless stream ends with the error after its results", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var pulled atomic.Int64
@@ -617,8 +618,8 @@ func TestStreamContextEnds(t *testing.T) {
 				synctest.Wait() // the producer has met the cancel while it waited for room
 			}
 		}
-		wantIs(t, failure, context.Canceled)
-		wantIs(t, failure, tick.ErrNotStarted)
+		check.Is(t, failure, context.Canceled)
+		check.Is(t, failure, tick.ErrNotStarted)
 		if len(got) < 1 || len(got) > 2 {
 			t.Fatalf("got %d results, want 1 or 2", len(got))
 		}
@@ -626,7 +627,7 @@ func TestStreamContextEnds(t *testing.T) {
 }
 
 func TestStreamHook(t *testing.T) {
-	bubble(t, "sees each item under the name", func(t *testing.T) {
+	check.Bubble(t, "sees each item under the name", func(t *testing.T) {
 		var mu sync.Mutex
 		var started, ended []string
 		hook := &tick.Hook{
@@ -644,7 +645,7 @@ func TestStreamHook(t *testing.T) {
 		}
 		ctx := tick.WithHook(context.Background(), hook)
 		_, err := streamDrain(t, tick.Stream(ctx, 2, "double", streamInts(5), streamDouble))
-		wantNil(t, err)
+		check.Nil(t, err)
 		want := []string{"double", "double", "double", "double", "double"}
 		streamWant(t, started, want)
 		streamWant(t, ended, want)
@@ -653,7 +654,7 @@ func TestStreamHook(t *testing.T) {
 
 func TestStreamLimitBelowOnePanicsAtTheCall(t *testing.T) {
 	for _, limit := range []tick.Limit{0, -1} {
-		wantPanic(t, func() { tick.Stream(context.Background(), limit, "x", streamInts(1), streamDouble) })
+		check.Panics(t, func() { tick.Stream(context.Background(), limit, "x", streamInts(1), streamDouble) })
 	}
 }
 
@@ -661,12 +662,12 @@ func TestStreamLimitBelowOnePanicsAtTheCall(t *testing.T) {
 // readers that stop at random.
 func TestStreamRace(t *testing.T) {
 	for seed := range 40 {
-		bubble(t, fmt.Sprint("seed ", seed), func(t *testing.T) {
+		check.Bubble(t, fmt.Sprint("seed ", seed), func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(uint64(seed), 1))
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			var r reports
-			ctx = tick.WithHook(ctx, r.hook())
+			var r check.Reports
+			ctx = tick.WithHook(ctx, r.Hook())
 			kinds := make([]int, 64)
 			sleeps := make([]time.Duration, len(kinds))
 			for i := range kinds {
@@ -684,7 +685,7 @@ func TestStreamRace(t *testing.T) {
 				time.Sleep(sleeps[n])
 				switch kinds[n] {
 				case 0:
-					return 0, errBoom
+					return 0, check.ErrBoom
 				case 1:
 					panic(n)
 				case 2:
@@ -696,7 +697,7 @@ func TestStreamRace(t *testing.T) {
 			for v, err := range tick.Stream(ctx, limit, "race", streamInts(len(kinds)), f) {
 				if err != nil {
 					if _, ok := errors.AsType[*tick.PanicError](err); !ok &&
-						!errors.Is(err, errBoom) && !errors.Is(err, tick.ErrGoexit) && !errors.Is(err, context.Canceled) {
+						!errors.Is(err, check.ErrBoom) && !errors.Is(err, tick.ErrGoexit) && !errors.Is(err, context.Canceled) {
 						t.Errorf("unexpected error %v", err)
 					}
 					break
@@ -717,29 +718,6 @@ func TestStreamRace(t *testing.T) {
 			}
 		})
 	}
-}
-
-func ExampleStream() {
-	words := func(yield func(string) bool) {
-		for _, w := range []string{"one", "three", "seven"} {
-			if !yield(w) {
-				return
-			}
-		}
-	}
-	length := func(_ context.Context, w string) (int, error) { return len(w), nil }
-
-	for n, err := range tick.Stream(context.Background(), 2, "length", words, length) {
-		if err != nil {
-			fmt.Println("failed:", err)
-			break
-		}
-		fmt.Println(n)
-	}
-	// Output:
-	// 3
-	// 5
-	// 5
 }
 
 // streamSpin is a call that works for about a microsecond.
@@ -770,4 +748,89 @@ func BenchmarkStream(b *testing.B) {
 			})
 		}
 	}
+}
+
+func TestStreamStartsNothingAfterFailure(t *testing.T) {
+	check.Bubble(t, "even if items was waiting", func(t *testing.T) {
+		var calls atomic.Int64
+		items := func(yield func(int) bool) {
+			if yield(0) {
+				time.Sleep(time.Second) // item 0 fails meanwhile
+				yield(1)
+			}
+		}
+		slow := func(_ context.Context, _ int) (int, error) { calls.Add(1); return 0, check.ErrBoom }
+		for _, err := range tick.Stream(t.Context(), 3, "s", iter.Seq[int](items), slow) {
+			check.Is(t, err, check.ErrBoom)
+			time.Sleep(time.Minute) // keep the stream open
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("%d calls, want 1", calls.Load())
+		}
+	})
+}
+
+func TestStreamAfterTheReaderLeft(t *testing.T) {
+	check.Bubble(t, "takes no further item", func(t *testing.T) {
+		taken := 0
+		items := func(yield func(int) bool) {
+			for yield(taken) {
+				taken++
+			}
+		}
+		for _, err := range tick.Stream(t.Context(), 1, "s", items, func(_ context.Context, n int) (int, error) { return n, nil }) {
+			check.Nil(t, err)
+			synctest.Wait() // item 1 has taken the only place
+			break
+		}
+		if taken != 1 {
+			t.Fatalf("items gave %d more after item 1", taken-1)
+		}
+	})
+	check.Bubble(t, "does not report a panic that canceled the context", func(t *testing.T) {
+		var panics atomic.Int64
+		base := tick.WithHook(t.Context(), &tick.Hook{Panicked: func(context.Context, *tick.PanicError) { panics.Add(1) }})
+		ctx, cancel := context.WithCancelCause(base)
+		defer cancel(nil)
+		_, bug := tick.Run(t.Context(), 1, func(*tick.Group) (int, error) { panic("elsewhere") })
+		f := func(ctx context.Context, n int) (int, error) {
+			if n == 0 {
+				return 0, nil
+			}
+			<-ctx.Done()
+			return 0, context.Cause(ctx)
+		}
+		for _, err := range tick.Stream(ctx, 2, "s", slices.Values([]int{0, 1, 2}), f) {
+			check.Nil(t, err)
+			synctest.Wait()
+			cancel(bug)
+			break
+		}
+		if panics.Load() != 0 {
+			t.Fatalf("%d reports, want none", panics.Load())
+		}
+	})
+}
+
+func ExampleStream() {
+	words := func(yield func(string) bool) {
+		for _, w := range []string{"one", "three", "seven"} {
+			if !yield(w) {
+				return
+			}
+		}
+	}
+	length := func(_ context.Context, w string) (int, error) { return len(w), nil }
+
+	for n, err := range tick.Stream(context.Background(), 2, "length", words, length) {
+		if err != nil {
+			fmt.Println("failed:", err)
+			break
+		}
+		fmt.Println(n)
+	}
+	// Output:
+	// 3
+	// 5
+	// 5
 }

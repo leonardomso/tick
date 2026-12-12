@@ -1,4 +1,4 @@
-package tick
+package guard
 
 import (
 	"context"
@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/internal/core"
 )
 
 // ErrBreakerOpen is in the error of a call that a [Breaker] refused because it
-// is open. The call did not run, so the error also matches [ErrNotStarted].
+// is open. The call did not run, so the error also matches [tick.ErrNotStarted].
 var ErrBreakerOpen = errors.New("tick: breaker open")
 
 // errRefused is shared by all refused calls, so that refusing allocates nothing.
-var errRefused = fmt.Errorf("%w: %w", ErrNotStarted, ErrBreakerOpen)
+var errRefused = fmt.Errorf("%w: %w", tick.ErrNotStarted, ErrBreakerOpen)
 
 // BreakerPolicy says when a [Breaker] opens and for how long.
 type BreakerPolicy struct {
@@ -24,8 +27,8 @@ type BreakerPolicy struct {
 	// call pass. It must be above 0.
 	Cooldown time.Duration
 	// FailIf reports whether an error counts as a failure. If it is nil, every
-	// error does. An error that does not count is a success: the service
-	// answered. A panic and a [PanicError] always count.
+	// error does. If it returns false, the call counts as a success, because
+	// the service answered. A panic and a [tick.PanicError] always count.
 	FailIf func(error) bool
 }
 
@@ -45,15 +48,19 @@ const (
 	breakerIgnored                         // no news: the context ended, or the work never ran
 )
 
-// Breaker stops calls to a service that keeps failing. After policy.Failures
-// failures in a row it opens, and refuses calls without running them. After
-// policy.Cooldown it lets one trial call pass: if that succeeds the breaker
-// closes, and if it fails the breaker opens for another cooldown.
+// Breaker stops calls to a service that keeps failing:
 //
-// Wrap tasks with [Breaker.Wrap]. Tasks that share a Breaker share its state,
-// even if their result types differ. A Breaker is safe for concurrent use, and
-// starts no goroutine and no timer. Create it with [NewBreaker]; it must not be
-// copied.
+//  1. It starts closed, and calls pass.
+//  2. After policy.Failures failures in a row it opens. It then refuses calls
+//     and does not run them.
+//  3. After policy.Cooldown it lets one trial call pass. A success closes the
+//     breaker. A failure opens it for another cooldown.
+//
+// Wrap tasks with [Breaker.Wrap]. All tasks of one Breaker share its state,
+// also if their result types differ.
+//
+// A Breaker is safe for concurrent use, and starts no goroutine and no timer.
+// Create it with [NewBreaker], and do not copy it.
 type Breaker struct {
 	policy BreakerPolicy
 
@@ -78,17 +85,22 @@ func NewBreaker(policy BreakerPolicy) *Breaker {
 	return &Breaker{policy: policy}
 }
 
-// Wrap returns a task that calls f if the breaker lets it, and otherwise
-// returns an error that matches [ErrBreakerOpen] and [ErrNotStarted].
+// Wrap returns a task that calls f if the breaker lets it. If not, the task
+// returns an error that matches [ErrBreakerOpen] and [tick.ErrNotStarted].
 //
-// A success sets the count of failures back to 0. A call that ended because its
-// own context ended counts as neither, and so does an error that matches
-// [ErrNotStarted], for example from a [RateLimiter] inside f. If such a call
-// was the trial, the next call becomes the trial. A deadline that f sets
-// itself, for example with [Timeout], is a failure. A panic or a
-// [runtime.Goexit] in f is a failure whatever FailIf says, and goes on
-// unchanged. So is a returned error that contains a [PanicError]. A result from
-// a call that started before the breaker last changed state is dropped.
+// # What counts
+//
+//   - A success sets the count of failures back to 0.
+//   - An error is a failure if FailIf says so. This includes the end of a
+//     deadline that f sets itself, for example with [Timeout].
+//   - A panic, a [runtime.Goexit], and an error that contains a
+//     [tick.PanicError] are always failures. Wrap does not change them.
+//   - The end of the context of the caller does not count. An error that
+//     matches [tick.ErrNotStarted] does not count either, for example from a
+//     [RateLimiter] inside f. If such a call was the trial, the next call
+//     becomes the trial.
+//   - The result of a call does not count if the breaker opened or closed
+//     after the call started.
 func (b *Breaker) Wrap[T any](f func(context.Context) (T, error)) func(context.Context) (T, error) {
 	return func(ctx context.Context) (val T, err error) {
 		epoch, ok := b.admit()
@@ -111,9 +123,9 @@ func (b *Breaker) judge(ctx context.Context, err error) breakerOutcome {
 	switch {
 	case err == nil:
 		return breakerSucceeded
-	case panicked(ctx, err):
+	case core.Panicked(ctx, err):
 		return breakerFailed
-	case echoes(ctx, err), errors.Is(err, ErrNotStarted):
+	case core.Echoes(ctx, err), errors.Is(err, tick.ErrNotStarted):
 		return breakerIgnored
 	case b.policy.FailIf == nil || b.policy.FailIf(err):
 		return breakerFailed

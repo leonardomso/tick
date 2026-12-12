@@ -1,4 +1,4 @@
-package tick
+package guard
 
 import (
 	"context"
@@ -7,13 +7,16 @@ import (
 	"math/bits"
 	"sync"
 	"time"
+
+	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/internal/core"
 )
 
-// RateLimiter allows count starts in each per, spread evenly, and up to burst
-// starts at once after a quiet time. Create it with [NewRateLimiter].
+// RateLimiter allows count starts in each per, spread evenly. After a quiet
+// time it allows up to burst starts at once. Create it with [NewRateLimiter].
 //
-// All callers of Wait and all tasks wrapped by one limiter share it. It starts
-// no goroutine, so it needs no owner.
+// All callers of Wait and all tasks that one limiter wraps share its turns. It
+// starts no goroutine, so it needs no shutdown.
 type RateLimiter struct {
 	count  uint64 // starts in each period
 	per    uint64 // length of a period, in nanoseconds
@@ -39,9 +42,9 @@ type waiter struct {
 	prev, next *waiter
 }
 
-// NewRateLimiter returns a limiter that allows count starts in each per, and up
-// to burst starts at once after a quiet time. A burst of 1 spreads the starts
-// evenly. It panics if count, per or burst is below 1.
+// NewRateLimiter returns a limiter that allows count starts in each per. After
+// a quiet time it allows up to burst starts at once. A burst of 1 spreads the
+// starts evenly. It panics if count, per or burst is below 1.
 func NewRateLimiter(count int, per time.Duration, burst int) *RateLimiter {
 	if count < 1 {
 		panic(fmt.Sprintf("tick: rate limiter count must be at least 1, got %d", count))
@@ -60,16 +63,16 @@ func NewRateLimiter(count int, per time.Duration, burst int) *RateLimiter {
 	}
 }
 
-// Wait blocks until the caller may start. Callers are served in the order in
-// which they arrived.
+// Wait blocks until the caller may start. Callers get their turns in the order
+// in which they arrived.
 //
-// If ctx has a deadline that comes before the turn of the caller, Wait fails at
-// once, and the error matches [context.DeadlineExceeded]. A caller that fails
-// this way takes no turn. A caller that is canceled while it waits gives its
-// turn back, and the callers behind it move up.
+// If the deadline of ctx comes before the turn of the caller, Wait fails at
+// once and takes no turn. The error then matches [context.DeadlineExceeded]. If
+// the caller is canceled while it waits, it gives its turn back, and the
+// callers behind it move up.
 //
-// The errors of Wait match [ErrNotStarted]. If ctx has ended, they also match its
-// error and its cause.
+// The errors of Wait match [tick.ErrNotStarted]. If ctx has ended, they also
+// match its error and its cause.
 func (r *RateLimiter) Wait(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return limiterCanceled(ctx)
@@ -87,7 +90,7 @@ func (r *RateLimiter) Wait(ctx context.Context) error {
 		if turn >= int64(dl.Sub(r.origin)) {
 			r.mu.Unlock()
 			return fmt.Errorf("%w: rate limiter: the turn is in %v, after the deadline: %w",
-				ErrNotStarted, time.Duration(turn-now), context.DeadlineExceeded)
+				tick.ErrNotStarted, time.Duration(turn-now), context.DeadlineExceeded)
 		}
 	}
 	w := &waiter{wake: make(chan struct{}, 1)}
@@ -130,9 +133,11 @@ func (r *RateLimiter) Wait(ctx context.Context) error {
 }
 
 // Wrap returns a task that waits for a turn of r and then calls f. If the wait
-// fails, f is not called and the task returns the error of Wait. Wrap the
-// innermost call: with [Retry] and [Hedge] outside, each attempt and each copy
-// takes a turn, while a limiter around them lets their extra calls pass.
+// fails, the task returns the error of Wait and does not call f.
+//
+// Put [Retry] and [Hedge] around the limiter, not inside it. Then each attempt
+// and each copy takes a turn. In the other order, the extra calls go over the
+// limit.
 func (r *RateLimiter) Wrap[T any](f func(context.Context) (T, error)) func(context.Context) (T, error) {
 	return func(ctx context.Context) (T, error) {
 		if err := r.Wait(ctx); err != nil {
@@ -144,7 +149,7 @@ func (r *RateLimiter) Wrap[T any](f func(context.Context) (T, error)) func(conte
 }
 
 func limiterCanceled(ctx context.Context) error {
-	return fmt.Errorf("%w: rate limiter: %w", ErrNotStarted, canceled(ctx))
+	return fmt.Errorf("%w: rate limiter: %w", tick.ErrNotStarted, core.Canceled(ctx))
 }
 
 // ready reports whether a start may happen at now. The caller holds r.mu.
@@ -183,7 +188,7 @@ func (r *RateLimiter) advance(base int64, n, k uint64) (int64, uint64) {
 	if hi != 0 || lo > math.MaxInt64 {
 		return math.MaxInt64, 0
 	}
-	return satAdd(base, int64(lo)), n
+	return core.AddSaturated(base, int64(lo)), n
 }
 
 // at returns the time of slot n + shift, counted from base, rounded down. It
@@ -193,11 +198,11 @@ func (r *RateLimiter) at(base int64, n uint64, shift int64) int64 {
 		// Both are below 2^63, so the difference fits.
 		s := int64(n) - int64(uint64(-shift))
 		if s >= 0 {
-			return satAdd(base, r.span(uint64(s), false))
+			return core.AddSaturated(base, r.span(uint64(s), false))
 		}
-		return satAdd(base, -r.span(uint64(-s), true))
+		return core.AddSaturated(base, -r.span(uint64(-s), true))
 	}
-	return satAdd(base, r.span(n, false))
+	return core.AddSaturated(base, r.span(n, false))
 }
 
 // span returns slots*per/count, rounded down or up, and at most MaxInt64.
@@ -214,16 +219,6 @@ func (r *RateLimiter) span(slots uint64, up bool) int64 {
 		return math.MaxInt64
 	}
 	return int64(q)
-}
-
-func satAdd(a, b int64) int64 {
-	switch {
-	case b > 0 && a > math.MaxInt64-b:
-		return math.MaxInt64
-	case b < 0 && a < math.MinInt64-b:
-		return math.MinInt64
-	}
-	return a + b
 }
 
 // push adds w to the end of the queue. The caller holds r.mu.

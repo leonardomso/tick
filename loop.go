@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/leonardomso/tick/internal/core"
 )
 
 // ErrStop is returned by the function of a [Loop] to end the loop without an
@@ -24,36 +26,35 @@ type RestartPolicy struct {
 	ResetAfter time.Duration
 }
 
-// Loop starts a task in g that calls f again and again, until the context of g
-// ends or f returns [ErrStop]. Both are a normal end.
+// Loop starts a task in g that calls f again and again. It stops when the
+// context of g ends, or when f returns [ErrStop]. Both are a normal end.
 //
-// If f panics, the panic is reported through [Hook.Panicked] or the log, and
-// the loop continues after a backoff. After too many panics it fails the group.
-// Any other error from f fails the group at once, as for every task; wrap f
-// with [Retry] if some errors are expected.
+// If f panics, Loop reports the panic to the [Hook] or the log, waits for the
+// backoff, and continues. After too many panics it fails the group. Any other
+// error of f fails the group at once, as for every task. If you expect some
+// errors, wrap f with guard.Retry.
 //
-// A loop holds one slot of the group until it ends, so the limit of the group
-// must leave room for it. f should block until it has work, since the loop does
-// not wait between calls. The [Hook] sees each call of f as a task.
+// A loop holds one slot of the group until it ends, so the limit must have room
+// for it. Loop does not wait between calls, so f must block until it has work.
+// The [Hook] sees each call of f as a task.
 //
 // Loop panics if policy.MaxPanics is below 0.
 func Loop(g *Group, name string, policy RestartPolicy, f func(context.Context) error) {
 	loop(g, name, policy, f, func() (func(context.Context, time.Duration), func()) {
-		return func(ctx context.Context, backoff time.Duration) { sleep(ctx, backoff) }, func() {}
+		return func(ctx context.Context, backoff time.Duration) { core.Sleep(ctx, backoff) }, func() {}
 	})
 }
 
 // Every is like [Loop], but calls f at a fixed interval. The first call is at
-// once. The later ones are due at start + n*interval, so the schedule does not
-// drift, however long f takes.
+// once. The later calls are due at start + n*interval. So the schedule stays
+// exact, however long f takes.
 //
-// Calls never overlap. If a call runs past the next due time, the missed times
-// are skipped, and the next call is at the next due time that is still ahead.
-// After a panic, the next call is at the first due time once the backoff has
-// passed.
+// Calls never overlap. If a call runs past the next due time, Every skips the
+// times that it missed. The next call is at the next due time. After a panic,
+// the next call is at the first due time after the backoff.
 //
-// ErrStop, a cancel, other errors, the count of panics and the reports are the
-// same as for [Loop]. Like a loop, it holds one slot of the group until it ends.
+// Everything else is the same as for [Loop]: ErrStop, a cancel, other errors,
+// the count of panics, the reports, and the slot of the group.
 //
 // Every panics if interval is 0 or below, or if policy.MaxPanics is below 0.
 func Every(g *Group, name string, interval time.Duration, policy RestartPolicy, f func(context.Context) error) {
@@ -80,7 +81,7 @@ type schedule struct {
 // least wait, after a panic.
 func (s *schedule) wait(ctx context.Context, backoff time.Duration) {
 	interval := int64(s.interval)
-	earliest := satAdd(int64(time.Since(s.start)), int64(backoff))
+	earliest := core.AddSaturated(int64(time.Since(s.start)), int64(backoff))
 	// The first due time at or after earliest, and always after the last call.
 	s.n++
 	if earliest > 0 {
@@ -111,9 +112,12 @@ func (s *schedule) stop() {
 	}
 }
 
-// loop is the body of [Loop] and [Every]. begin runs in the goroutine of the
-// loop and returns wait, called after each call of f that did not end the loop
-// (with the backoff after a panic, else 0), and end, called when the loop ends.
+// loop is the body of [Loop] and [Every]. It calls begin in the goroutine of
+// the loop. begin returns two functions:
+//
+//   - wait is called after each call of f that did not end the loop. It gets
+//     the backoff after a panic, and else 0.
+//   - end is called when the loop ends.
 func loop(g *Group, name string, policy RestartPolicy, f func(context.Context) error, begin func() (wait func(context.Context, time.Duration), end func())) {
 	if policy.MaxPanics < 0 {
 		panic(fmt.Sprintf("tick: RestartPolicy.MaxPanics must be at least 0, got %d", policy.MaxPanics))
@@ -133,7 +137,7 @@ func loop(g *Group, name string, policy RestartPolicy, f func(context.Context) e
 		panics := 0
 		var last time.Time
 		for ctx.Err() == nil {
-			exec(ctx, g.hook, name, single, turn, &none, err)
+			core.Exec(ctx, g.hook, name, core.Single, turn, &none, err)
 			if *err == nil {
 				if stop {
 					return
@@ -141,8 +145,8 @@ func loop(g *Group, name string, policy RestartPolicy, f func(context.Context) e
 				wait(ctx, 0)
 				continue
 			}
-			if !panicked(ctx, *err) {
-				if echoes(ctx, *err) {
+			if !core.Panicked(ctx, *err) {
+				if core.Echoes(ctx, *err) {
 					*err = nil // the normal end of a loop
 				}
 				return
@@ -157,12 +161,12 @@ func loop(g *Group, name string, policy RestartPolicy, f func(context.Context) e
 				*err = fmt.Errorf("tick: loop gave up after %d panics: %w", panics, *err)
 				return
 			}
-			g.hook.reportAll(ctx, *err)
+			core.ReportAll(ctx, g.hook, *err)
 			*err = nil
 			if stop { // the panic came from TaskEnd, after f had asked for the end
 				return
 			}
-			wait(ctx, policy.Backoff.delay(panics))
+			wait(ctx, core.Delay(policy.Backoff, panics))
 		}
 	})
 }

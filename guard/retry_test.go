@@ -1,0 +1,167 @@
+package guard_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/guard"
+	"github.com/leonardomso/tick/internal/check"
+	"github.com/leonardomso/tick/pool"
+)
+
+func TestRetry(t *testing.T) {
+	flaky := func(calls *int, failures int) func(context.Context) (int, error) {
+		return func(context.Context) (int, error) {
+			if *calls++; *calls <= failures {
+				return 0, check.ErrBoom
+			}
+			return *calls, nil
+		}
+	}
+
+	check.Bubble(t, "until it succeeds", func(t *testing.T) {
+		calls := 0
+		v, err := guard.Retry(guard.RetryPolicy{Attempts: 3}, flaky(&calls, 2))(t.Context())
+		if v != 3 || err != nil {
+			t.Fatalf("got %d, %v", v, err)
+		}
+	})
+	check.Bubble(t, "gives up after the attempts", func(t *testing.T) {
+		calls := 0
+		_, err := guard.Retry(guard.RetryPolicy{Attempts: 3}, flaky(&calls, 9))(t.Context())
+		check.Is(t, err, check.ErrBoom)
+		if calls != 3 {
+			t.Fatalf("called %d times", calls)
+		}
+	})
+	check.Bubble(t, "only if RetryIf allows it", func(t *testing.T) {
+		calls := 0
+		policy := guard.RetryPolicy{Attempts: 3, RetryIf: func(err error) bool { return !errors.Is(err, check.ErrBoom) }}
+		if _, err := guard.Retry(policy, flaky(&calls, 9))(t.Context()); err != check.ErrBoom || calls != 1 {
+			t.Fatalf("got %v after %d calls", err, calls)
+		}
+	})
+	check.Bubble(t, "doubles the wait, with jitter, up to the maximum", func(t *testing.T) {
+		for range 50 {
+			var times []time.Time
+			policy := guard.RetryPolicy{Attempts: 5, Backoff: tick.Backoff{Min: time.Second, Max: 3 * time.Second}}
+			_, _ = guard.Retry(policy, func(context.Context) (int, error) {
+				times = append(times, time.Now())
+				return 0, check.ErrBoom
+			})(t.Context())
+			for i, want := range []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second} {
+				if got := times[i+1].Sub(times[i]); got < want/2 || got > want {
+					t.Fatalf("wait %d was %v, want %v to %v", i, got, want/2, want)
+				}
+			}
+		}
+	})
+	check.Bubble(t, "stops when the context ends", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		calls := 0
+		start := time.Now()
+		_, err := guard.Retry(guard.RetryPolicy{Attempts: 9, Backoff: tick.Backoff{Min: time.Hour}}, flaky(&calls, 9))(ctx)
+		check.Is(t, err, context.DeadlineExceeded)
+		check.Is(t, err, check.ErrBoom)
+		check.Elapsed(t, start, time.Second)
+	})
+	check.Bubble(t, "never repeats a panic", func(t *testing.T) {
+		calls := 0
+		_, err := guard.Retry(guard.RetryPolicy{Attempts: 3}, func(ctx context.Context) (int, error) {
+			calls++
+			return tick.Run(ctx, 1, func(*tick.Group) (int, error) { panic("p") })
+		})(t.Context())
+		check.PanicError(t, err, "Run", "p")
+		if calls != 1 {
+			t.Fatalf("called %d times", calls)
+		}
+	})
+	check.Bubble(t, "stacks with Timeout", func(t *testing.T) {
+		start := time.Now()
+		_, err := guard.Retry(guard.RetryPolicy{Attempts: 2}, guard.Timeout(time.Second, check.UntilCanceled))(t.Context())
+		check.Is(t, err, context.DeadlineExceeded)
+		check.Elapsed(t, start, 2*time.Second)
+	})
+	check.Panics(t, func() { guard.Retry(guard.RetryPolicy{}, check.Value(1)) })
+}
+
+func TestBackoffBounds(t *testing.T) {
+	waits := func(t *testing.T, b tick.Backoff) map[time.Duration]bool {
+		seen := map[time.Duration]bool{}
+		for range 50 {
+			start := time.Now()
+			_, err := guard.Retry(guard.RetryPolicy{Attempts: 2, Backoff: b}, check.Failure(check.ErrBoom))(t.Context())
+			check.Is(t, err, check.ErrBoom)
+			seen[time.Since(start)] = true
+		}
+		return seen
+	}
+	check.Bubble(t, "waits are random", func(t *testing.T) {
+		if n := len(waits(t, tick.Backoff{Min: time.Second})); n < 10 {
+			t.Fatalf("%d different waits in 50", n)
+		}
+	})
+	check.Bubble(t, "a Max below Min holds", func(t *testing.T) {
+		for d := range waits(t, tick.Backoff{Min: time.Hour, Max: time.Second}) {
+			if d > time.Second {
+				t.Fatalf("waited %v", d)
+			}
+		}
+	})
+}
+
+func TestRetryErrorKeepsWhatItHides(t *testing.T) {
+	// boom fails the first call, and gives every later one to next.
+	boom := func(next func(context.Context) (int, error)) func(context.Context) (int, error) {
+		calls := 0
+		return func(ctx context.Context) (int, error) {
+			if calls++; calls == 1 {
+				return 0, check.ErrBoom
+			}
+			return next(ctx)
+		}
+	}
+	check.Bubble(t, "a panic beside a task that never ran is reported", func(t *testing.T) {
+		var panics atomic.Int64
+		ctx := tick.WithHook(t.Context(), &tick.Hook{Panicked: func(context.Context, *tick.PanicError) { panics.Add(1) }})
+		p := pool.New("p", 1, 1)
+		defer check.Shutdown(t, p)
+		_, err := p.Go(ctx, guard.Retry(guard.RetryPolicy{Attempts: 2}, boom(func(context.Context) (int, error) {
+			_, bug := tick.Run(context.Background(), 1, func(*tick.Group) (int, error) { panic("bug") })
+			return 0, errors.Join(tick.ErrNotStarted, bug)
+		}))).Wait()
+		check.PanicError(t, err, "Run", "bug")
+		check.NotIs(t, err, tick.ErrNotStarted)
+		if panics.Load() != 1 {
+			t.Fatalf("%d reports, want 1", panics.Load())
+		}
+	})
+	check.Bubble(t, "a cancel during the wait after a refusal", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		policy := guard.RetryPolicy{Attempts: 9, Backoff: tick.Backoff{Min: 2 * time.Second, Max: 2 * time.Second}}
+		_, err := guard.Retry(policy, boom(func(context.Context) (int, error) { return 0, tick.ErrNotStarted }))(ctx)
+		check.Is(t, err, context.DeadlineExceeded)
+		check.NotIs(t, err, tick.ErrNotStarted)
+	})
+}
+
+func ExampleRetry() {
+	calls := 0
+	load := func(context.Context) (string, error) {
+		if calls++; calls < 3 {
+			return "", errors.New("busy")
+		}
+		return "loaded", nil
+	}
+	policy := guard.RetryPolicy{Attempts: 5, Backoff: tick.Backoff{Min: time.Millisecond, Max: time.Second}}
+	v, err := guard.Retry(policy, guard.Timeout(2*time.Second, load))(context.Background())
+	fmt.Println(v, err, calls)
+	// Output: loaded <nil> 3
+}

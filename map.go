@@ -3,23 +3,26 @@ package tick
 import (
 	"context"
 	"sync/atomic"
+
+	"github.com/leonardomso/tick/internal/core"
 )
 
-// Map calls f for each item, at most limit at a time, and returns the results
-// in the order of items. The first failure or panic cancels the other calls,
-// and Map then returns nil and the error, as [Run] does. If ctx has already
-// ended and there are items, no call starts and the error matches
-// [ErrNotStarted].
+// Map calls f for each item, at most limit at a time. It returns the results in
+// the order of items.
+//
+// The first failure or panic cancels the other calls. Map then returns nil and
+// the error, as [Run] does. If ctx has already ended and there are items, no
+// call starts and the error matches [ErrNotStarted].
 //
 // To let every item finish and collect all the errors, use [RunAll] with one
 // task for each item.
 func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f func(context.Context, T) (R, error)) ([]R, error) {
-	limit.check()
+	core.CheckLimit(int(limit))
 	if len(items) == 0 {
 		return []R{}, nil
 	}
 	if ctx.Err() != nil {
-		return nil, notStarted(name, canceled(ctx))
+		return nil, core.NotStarted(name, core.Canceled(ctx))
 	}
 	results := make([]R, len(items))
 	_, err := Run(ctx, limit, func(g *Group) (struct{}, error) {
@@ -38,13 +41,13 @@ func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f f
 					return
 				}
 				if ctx.Err() != nil {
-					*err = notStarted(label(name, i), canceled(ctx))
+					*err = core.NotStarted(core.Label(name, i), core.Canceled(ctx))
 					return
 				}
 				if first && i+1 < len(items) && workers.Add(1) < highest {
 					g.spawn(name, work)
 				}
-				exec(ctx, g.hook, name, i, call, &results[i], err)
+				core.Exec(ctx, g.hook, name, i, call, &results[i], err)
 			}
 		}
 		g.spawn(name, work)

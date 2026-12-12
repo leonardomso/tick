@@ -12,6 +12,10 @@ import (
 
 	"github.com/alitto/pond/v2"
 	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/batch"
+	"github.com/leonardomso/tick/guard"
+	"github.com/leonardomso/tick/pool"
+	"github.com/leonardomso/tick/share"
 	"github.com/sourcegraph/conc"
 	"github.com/sourcegraph/conc/iter"
 	cpool "github.com/sourcegraph/conc/pool"
@@ -236,18 +240,18 @@ func BenchmarkStream1000(b *testing.B) {
 // What each wrapper adds to a call that does almost nothing.
 
 func BenchmarkWrap(b *testing.B) {
-	forever := tick.BreakerPolicy{Failures: 1, Cooldown: time.Hour}
+	forever := guard.BreakerPolicy{Failures: 1, Cooldown: time.Hour}
 	for _, w := range []struct {
 		name string
 		f    func(context.Context) (int, error)
 	}{
 		{"none", number},
-		{"timeout", tick.Timeout(time.Hour, number)},
-		{"retry", tick.Retry(tick.RetryPolicy{Attempts: 3}, number)},
-		{"hedge", tick.Hedge(time.Hour, 2, number)},
-		{"breaker", tick.NewBreaker(forever).Wrap(number)},
-		{"rate-limiter", tick.NewRateLimiter(1_000_000_000, time.Nanosecond, 1).Wrap(number)},
-		{"share", func(ctx context.Context) (int, error) { return share.Do(ctx, 1) }},
+		{"timeout", guard.Timeout(time.Hour, number)},
+		{"retry", guard.Retry(guard.RetryPolicy{Attempts: 3}, number)},
+		{"hedge", guard.Hedge(time.Hour, 2, number)},
+		{"breaker", guard.NewBreaker(forever).Wrap(number)},
+		{"rate-limiter", guard.NewRateLimiter(1_000_000_000, time.Nanosecond, 1).Wrap(number)},
+		{"share", func(ctx context.Context) (int, error) { return shared.Do(ctx, 1) }},
 	} {
 		b.Run(w.name, func(b *testing.B) {
 			b.ReportAllocs()
@@ -258,7 +262,7 @@ func BenchmarkWrap(b *testing.B) {
 	}
 }
 
-var share = tick.NewShare("number", func(ctx context.Context, _ int) (int, error) { return number(ctx) })
+var shared = share.New("number", func(ctx context.Context, _ int) (int, error) { return number(ctx) })
 
 // One tiny task in a long-lived pool with a queue.
 
@@ -290,7 +294,7 @@ func BenchmarkPool(b *testing.B) {
 	for name, ctx := range map[string]context.Context{"tick": context.Background(), "tick-cancelable": b.Context()} {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
-			p := tick.NewPool("p", limit, 1024)
+			p := pool.New("p", limit, 1024)
 			for b.Loop() {
 				p.Go(ctx, number)
 			}
@@ -320,7 +324,7 @@ func BenchmarkBatcher(b *testing.B) {
 	b.Run("tick", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetParallelism(50)
-		bt := tick.NewBatcher("save", save, 500, 0, 1)
+		bt := batch.New("save", save, 500, 0, 1)
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				_, _ = bt.Do(context.Background(), 1)
@@ -331,7 +335,7 @@ func BenchmarkBatcher(b *testing.B) {
 	b.Run("tick-overhead", func(b *testing.B) { // the batch itself is free
 		b.ReportAllocs()
 		b.SetParallelism(50)
-		bt := tick.NewBatcher("save", func(_ context.Context, items []int) ([]int, error) { return items, nil }, 500, 0, 1)
+		bt := batch.New("save", func(_ context.Context, items []int) ([]int, error) { return items, nil }, 500, 0, 1)
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				_, _ = bt.Do(context.Background(), 1)

@@ -1,73 +1,76 @@
-package tick_test
+// Package check holds the helpers of the tests.
+package check
 
 import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/internal/core"
 )
 
-var errBoom = errors.New("boom")
+// ErrBoom is the failure of a task.
+var ErrBoom = errors.New("boom")
 
-// bubble runs f with a fake clock. synctest fails the test if a goroutine
-// started in f is still blocked when f returns, so this is also the check for
-// leaked goroutines.
-func bubble(t *testing.T, name string, f func(t *testing.T)) {
+// Bubble runs f with a fake clock. The test fails if a goroutine that started
+// in f is still blocked when f returns. So this is also the check for leaked
+// goroutines.
+func Bubble(t *testing.T, name string, f func(t *testing.T)) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) { synctest.Test(t, f) })
 }
 
-func value[T any](v T) func(context.Context) (T, error) {
+func Value[T any](v T) func(context.Context) (T, error) {
 	return func(context.Context) (T, error) { return v, nil }
 }
 
-func failure(err error) func(context.Context) (int, error) {
+func Failure(err error) func(context.Context) (int, error) {
 	return func(context.Context) (int, error) { return 0, err }
 }
 
-func panicking(v any) func(context.Context) (int, error) {
+func Panicking(v any) func(context.Context) (int, error) {
 	return func(context.Context) (int, error) { panic(v) }
 }
 
-// untilCanceled is a task that only ends with its context.
-func untilCanceled(ctx context.Context) (int, error) {
+// UntilCanceled is a task that only ends with its context.
+func UntilCanceled(ctx context.Context) (int, error) {
 	<-ctx.Done()
 	return 0, ctx.Err()
 }
 
-func after(d time.Duration) func(context.Context) (int, error) {
+func After(d time.Duration) func(context.Context) (int, error) {
 	return func(context.Context) (int, error) { time.Sleep(d); return 1, nil }
 }
 
-func wantIs(t *testing.T, err, target error) {
+func Is(t *testing.T, err, target error) {
 	t.Helper()
 	if !errors.Is(err, target) {
 		t.Fatalf("got error %v, want one that matches %v", err, target)
 	}
 }
 
-func wantNotIs(t *testing.T, err, target error) {
+func NotIs(t *testing.T, err, target error) {
 	t.Helper()
 	if errors.Is(err, target) {
 		t.Fatalf("got error %v, want one that does not match %v", err, target)
 	}
 }
 
-func wantNil(t *testing.T, err error) {
+func Nil(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("got error %v, want nil", err)
 	}
 }
 
-func wantPanicError(t *testing.T, err error, task string, value any) (stack string) {
+func PanicError(t *testing.T, err error, task string, value any) (stack string) {
 	t.Helper()
-	p, ok := errors.AsType[*tick.PanicError](err)
+	p, ok := errors.AsType[*core.PanicError](err)
 	if !ok {
 		t.Fatalf("got error %v, want a PanicError", err)
 	}
@@ -80,7 +83,7 @@ func wantPanicError(t *testing.T, err error, task string, value any) (stack stri
 	return string(p.Stack)
 }
 
-func wantPanic(t *testing.T, f func()) {
+func Panics(t *testing.T, f func()) {
 	t.Helper()
 	defer func() {
 		t.Helper()
@@ -91,51 +94,56 @@ func wantPanic(t *testing.T, f func()) {
 	f()
 }
 
-func wantElapsed(t *testing.T, start time.Time, want time.Duration) {
+func Elapsed(t *testing.T, start time.Time, want time.Duration) {
 	t.Helper()
 	if got := time.Since(start); got != want {
 		t.Fatalf("took %v, want %v", got, want)
 	}
 }
 
-// reports collects what Hook.Panicked receives.
-type reports struct {
+// Reports collects what Hook.Panicked receives.
+type Reports struct {
 	mu   sync.Mutex
-	list []*tick.PanicError
+	list []*core.PanicError
 }
 
-func (r *reports) hook() *tick.Hook {
-	return &tick.Hook{Panicked: func(_ context.Context, p *tick.PanicError) {
+// Hook returns the hook that fills r.
+func (r *Reports) Hook() *core.Hook {
+	return &core.Hook{Panicked: func(_ context.Context, p *core.PanicError) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.list = append(r.list, p)
 	}}
 }
 
-func (r *reports) count() int {
+// Count is the number of panics so far.
+func (r *Reports) Count() int { return len(r.Panics()) }
+
+// Panics returns the panics so far, in the order in which they came.
+func (r *Reports) Panics() []*core.PanicError {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.list)
+	return slices.Clone(r.list)
 }
 
-// logs replaces the default logger and counts the messages of tick.
-type logs struct {
+// Logs replaces the default logger and counts the messages of tick.
+type Logs struct {
 	slog.Handler
 	mu    sync.Mutex
 	tasks []string
 }
 
-func captureLogs(t *testing.T) *logs {
-	l := &logs{Handler: slog.DiscardHandler}
+func CaptureLogs(t *testing.T) *Logs {
+	l := &Logs{Handler: slog.DiscardHandler}
 	old := slog.Default()
 	slog.SetDefault(slog.New(l))
 	t.Cleanup(func() { slog.SetDefault(old) })
 	return l
 }
 
-func (l *logs) Enabled(context.Context, slog.Level) bool { return true }
+func (l *Logs) Enabled(context.Context, slog.Level) bool { return true }
 
-func (l *logs) Handle(_ context.Context, r slog.Record) error {
+func (l *Logs) Handle(_ context.Context, r slog.Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	r.Attrs(func(a slog.Attr) bool {
@@ -147,7 +155,7 @@ func (l *logs) Handle(_ context.Context, r slog.Record) error {
 	return nil
 }
 
-func (l *logs) count() int {
+func (l *Logs) Count() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.tasks)
@@ -162,7 +170,7 @@ type lateCtx struct {
 	done chan struct{}
 }
 
-func newLate(parent context.Context) *lateCtx {
+func LateContext(parent context.Context) *lateCtx {
 	return &lateCtx{Context: parent, done: make(chan struct{})}
 }
 
@@ -179,3 +187,12 @@ func (c *lateCtx) Err() error {
 		return nil
 	}
 }
+
+// Shutdown ends a pool or a batcher, and fails the test if that cuts work.
+func Shutdown(t *testing.T, p interface{ Shutdown(context.Context) error }) {
+	t.Helper()
+	Nil(t, p.Shutdown(context.Background()))
+}
+
+// None is the result of a function that has none.
+type None = struct{}

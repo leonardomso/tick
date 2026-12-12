@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/pool"
 	"github.com/leonardomso/tick/tickotel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric"
@@ -73,12 +74,12 @@ func TestHookDetails(t *testing.T) {
 		g.Go("bad", func(context.Context) (int, error) { return 0, errors.New("boom") })
 		return 0, nil
 	})
-	pool := tick.NewPool("job", 1, 1)
-	_, err = pool.Go(ctx, func(context.Context) (int, error) { panic("p") }).Wait()
+	jobs := pool.New("job", 1, 1)
+	_, err = jobs.Go(ctx, func(context.Context) (int, error) { panic("p") }).Wait()
 	if err == nil {
 		t.Fatal("no error")
 	}
-	if err := pool.Shutdown(ctx); err != nil {
+	if err := jobs.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
 	request.End()

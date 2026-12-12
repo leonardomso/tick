@@ -1,4 +1,6 @@
-package tick
+// Package batch joins many small calls into a few large calls. Each caller
+// still gets its own result.
+package batch
 
 import (
 	"context"
@@ -6,32 +8,35 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/internal/core"
 )
 
-// ErrBatcherClosed is in the error of [Batcher.Do] after [Batcher.Shutdown] was
-// called, and is the cancel cause of a batch that Shutdown had to cancel.
-var ErrBatcherClosed = errors.New("tick: batcher is closed")
+// ErrClosed is in the error of [Batcher.Do] after [Batcher.Shutdown]. It is
+// also the cancel cause of a batch that Shutdown had to cancel.
+var ErrClosed = errors.New("tick: batcher is closed")
 
 // MaxSize is the largest number of items in one batch. It must be at least 1.
 type MaxSize int
 
-// MaxWait is how long the first item of a batch waits for others. 0 means that
-// a batch starts as soon as the limit allows, and items gather only while other
-// batches run.
+// MaxWait is how long the first item of a batch waits for others. With 0, a
+// batch starts as soon as the limit allows. Then items wait for each other only
+// while other batches run.
 type MaxWait time.Duration
 
-// Batcher joins many small calls into few large ones. Its methods are safe for
-// concurrent use.
+// Batcher joins many small calls into a few large calls. Its methods are safe
+// for concurrent use.
 //
-// It has no goroutine while it is idle. The owner must call [Batcher.Shutdown]
-// to end the batches that remain.
+// It has no goroutine while it has no work. The owner must call
+// [Batcher.Shutdown] to end the batches that remain.
 type Batcher[T, R any] struct {
 	name  string
 	f     func(context.Context, []T) ([]R, error)
 	size  int
 	wait  time.Duration
 	limit int
-	drain
+	drain *core.Drain
 
 	mu      sync.Mutex
 	current *batch[T, R] // takes new items
@@ -50,20 +55,20 @@ type batch[T, R any] struct {
 	callers  int
 	opened   time.Time
 	started  bool
-	hook     *Hook
+	hook     *tick.Hook
 
 	results []R
 	err     error
 	done    chan struct{}
 }
 
-// NewBatcher returns a batcher that calls f with up to size items. f must
-// return one result for each item, in the same order. At most limit calls of f
-// run at the same time. The name is used in panics and for the [Hook].
+// New returns a batcher that calls f with at most size items. f must return one
+// result for each item, in the same order. At most limit calls of f run at the
+// same time. The name appears in panics and in the [tick.Hook].
 //
-// NewBatcher panics if size or limit is below 1, or wait below 0.
-func NewBatcher[T, R any](name string, f func(context.Context, []T) ([]R, error), size MaxSize, wait MaxWait, limit Limit) *Batcher[T, R] {
-	limit.check()
+// New panics if size or limit is below 1, or if wait is below 0.
+func New[T, R any](name string, f func(context.Context, []T) ([]R, error), size MaxSize, wait MaxWait, limit tick.Limit) *Batcher[T, R] {
+	core.CheckLimit(int(limit))
 	if size < 1 {
 		panic(fmt.Sprintf("tick: batch size must be at least 1, got %d", int(size)))
 	}
@@ -76,24 +81,26 @@ func NewBatcher[T, R any](name string, f func(context.Context, []T) ([]R, error)
 		size:  int(size),
 		wait:  time.Duration(wait),
 		limit: int(limit),
-		drain: newDrain(),
+		drain: core.NewDrain(),
 	}
 	return b
 }
 
 // Do adds item to a batch, waits for the batch, and returns the result for
-// item. An error or a panic of the batch is returned to each of its callers,
-// and a panic is also reported through [Hook.Panicked] or the log.
+// item. If the batch fails, each of its callers gets the error. A panic of the
+// batch is also reported, through [tick.Hook] or the log.
 //
-// If ctx ends before the batch starts, item is left out and the error matches
-// [ErrNotStarted]. If ctx ends later, Do returns at once, but the batch goes on
-// with item in it, since it serves other callers too. For the same reason the
-// context of a batch has no values of ctx, except that the [Hook] of the first
-// caller observes the batch and the tasks that it starts.
+// If ctx ends before the batch starts, Do removes item, and the error matches
+// [tick.ErrNotStarted]. If ctx ends later, Do returns at once. The batch
+// continues with item in it, because other callers need it.
+//
+// One batch serves several callers, so its context has no values of ctx. It has
+// only the [tick.Hook] of the first caller, which observes the batch and the
+// tasks that it starts.
 func (b *Batcher[T, R]) Do(ctx context.Context, item T) (R, error) {
 	var zero R
 	if ctx.Err() != nil {
-		return zero, notStarted(b.name, canceled(ctx))
+		return zero, core.NotStarted(b.name, core.Canceled(ctx))
 	}
 	c, i, err := b.add(ctx, item)
 	if err != nil {
@@ -119,13 +126,13 @@ func (b *Batcher[T, R]) add(ctx context.Context, item T) (*batch[T, R], int, err
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
-		return nil, 0, notStarted(b.name, ErrBatcherClosed)
+		return nil, 0, core.NotStarted(b.name, ErrClosed)
 	}
 	c := b.current
 	if c == nil {
 		c = &batch[T, R]{
 			items: make([]T, 0, max(b.hint, 1)),
-			hook:  hookFrom(ctx),
+			hook:  core.HookFrom(ctx),
 			done:  make(chan struct{}),
 		}
 		b.current = c
@@ -149,13 +156,13 @@ func (b *Batcher[T, R]) abandon(ctx context.Context, c *batch[T, R], i int) erro
 	if !c.started {
 		c.canceled = append(c.canceled, i)
 		c.callers--
-		return notStarted(b.name, canceled(ctx))
+		return core.NotStarted(b.name, core.Canceled(ctx))
 	}
 	select {
 	case <-c.done:
 		return nil
 	default:
-		return fmt.Errorf("tick: batch %q is still running: %w", b.name, canceled(ctx))
+		return fmt.Errorf("tick: batch %q is still running: %w", b.name, core.Canceled(ctx))
 	}
 }
 
@@ -200,18 +207,23 @@ func (b *Batcher[T, R]) take() *batch[T, R] {
 func (b *Batcher[T, R]) startNext() {
 	if b.running < b.limit && (len(b.ready) > 0 || b.due) {
 		b.running++
-		go keep(b, struct{}{})
+		go core.Keep((*worker[T, R])(b), struct{}{})
 	}
 }
 
-// work runs batches until next has none.
-func (b *Batcher[T, R]) work(struct{}) {
+// worker is the goroutine of a Batcher that runs batches.
+type worker[T, R any] Batcher[T, R]
+
+// Work runs batches until next has none.
+func (w *worker[T, R]) Work(struct{}) {
+	b := (*Batcher[T, R])(w)
 	for c := b.next(); c != nil; c = b.next() {
 		b.run(c)
 	}
 }
 
-func (b *Batcher[T, R]) ended() {} // next has already counted it
+// Ended has nothing to do.
+func (w *worker[T, R]) Ended() {} // next has already counted it
 
 // next returns the batch to run, or nil if this goroutine must end.
 func (b *Batcher[T, R]) next() *batch[T, R] {
@@ -261,21 +273,21 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 	if c.callers == 0 {
 		return
 	}
-	if b.ctx.Err() != nil {
-		b.noteCut()
-		c.err = notStarted(b.name, context.Cause(b.ctx))
+	if b.drain.Ctx.Err() != nil {
+		b.drain.NoteCut()
+		c.err = core.NotStarted(b.name, context.Cause(b.drain.Ctx))
 		return
 	}
-	ctx := b.ctx
+	ctx := b.drain.Ctx
 	if c.hook != nil {
-		ctx = WithHook(ctx, c.hook)
+		ctx = tick.WithHook(ctx, c.hook)
 	}
 	defer func() {
-		b.noteCut()
+		b.drain.NoteCut()
 		c.items = nil // a caller may take long to read its result
-		c.hook.reportAll(ctx, c.err)
+		core.ReportAll(ctx, c.hook, c.err)
 	}()
-	exec(ctx, c.hook, b.name, single, func(ctx context.Context) ([]R, error) {
+	core.Exec(ctx, c.hook, b.name, core.Single, func(ctx context.Context) ([]R, error) {
 		results, err := b.f(ctx, c.items)
 		if err == nil && len(results) != len(c.items) {
 			err = fmt.Errorf("tick: batch %q returned %d results for %d items", b.name, len(results), len(c.items))
@@ -287,21 +299,20 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 // checkIdle tells Shutdown that nothing is left. b.mu is held.
 func (b *Batcher[T, R]) checkIdle() {
 	if b.closed && b.running == 0 {
-		close(b.idle)
+		close(b.drain.Idle)
 	}
 }
 
-// Shutdown stops the batcher. New items are refused with [ErrBatcherClosed];
-// the items that already wait are run at once. Shutdown returns nil when all
-// batches have ended.
+// Shutdown stops the batcher. It refuses new items with [ErrClosed], and runs
+// the items that wait at once. It returns nil when all batches have ended.
 //
 // If ctx ends first, Shutdown cancels the running batches and drops the others.
-// It still waits for the running ones, and returns an error if there were any
-// batches to cancel or drop.
+// It still waits for the running ones. It returns an error if it canceled or
+// dropped a batch.
 //
-// Shutdown can be called more than once, and each call returns an error if one
-// of them cut work. The function of the batcher must not
-// call it, since it would wait for itself.
+// You can call Shutdown more than once. Each call returns an error if one of
+// them cut work. The function of the batcher must not call it, because it would
+// wait for itself.
 func (b *Batcher[T, R]) Shutdown(ctx context.Context) error {
 	b.mu.Lock()
 	if !b.closed {
@@ -313,5 +324,5 @@ func (b *Batcher[T, R]) Shutdown(ctx context.Context) error {
 		b.checkIdle()
 	}
 	b.mu.Unlock()
-	return b.await(ctx, fmt.Sprintf("batcher %q", b.name), ErrBatcherClosed, func() {})
+	return b.drain.Await(ctx, fmt.Sprintf("batcher %q", b.name), ErrClosed, func() {})
 }

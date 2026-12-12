@@ -1,4 +1,6 @@
-package tick
+// Package pool runs tasks that continue after their caller returns. It has a
+// fixed number of workers and a queue with a limit.
+package pool
 
 import (
 	"context"
@@ -6,29 +8,31 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+
+	"github.com/leonardomso/tick"
+	"github.com/leonardomso/tick/internal/core"
 )
 
 var (
-	// ErrPoolFull is returned by [Pool.TryGo] when the queue has no room.
-	ErrPoolFull = errors.New("tick: pool is full")
-	// ErrPoolClosed is in the error of a task given to a [Pool] after
-	// [Pool.Shutdown] was called, and is the cancel cause of a task that
-	// Shutdown had to cancel.
-	ErrPoolClosed = errors.New("tick: pool is closed")
+	// ErrFull is returned by [Pool.TryGo] when the queue has no room.
+	ErrFull = errors.New("tick: pool is full")
+	// ErrClosed is in the error of a task that came after [Pool.Shutdown]. It
+	// is also the cancel cause of a task that Shutdown had to cancel.
+	ErrClosed = errors.New("tick: pool is closed")
 )
 
 // Workers is the number of goroutines of a [Pool]. It must be at least 1.
 type Workers int
 
-// Queue is the number of tasks that can wait in a [Pool]. It can be 0, which
-// makes [Pool.Go] wait for a free worker, and [Pool.TryGo] fail unless a worker
-// waits for a task at that moment. A worker that has just started or has just
-// finished a task may not do so yet, so leave some room in the queue for TryGo.
+// Queue is the number of tasks that can wait in a [Pool]. It can be 0. Then
+// [Pool.Go] waits for a free worker, and [Pool.TryGo] fails unless a worker is
+// free at that moment. A worker needs a moment to become free after it starts
+// and after each task. So leave some room in the queue if you use TryGo.
 type Queue int
 
-// Pool runs tasks on a fixed number of goroutines, with a bounded queue. Use it
-// for work that outlives the call that starts it, and [Run] for everything
-// else. Its methods are safe for concurrent use.
+// Pool runs tasks on a fixed number of goroutines, with a queue that has a
+// limit. Use it for work that continues after its caller returns. Use
+// [tick.Run] for everything else. Its methods are safe for concurrent use.
 //
 // The owner must call [Pool.Shutdown] to end the goroutines.
 type Pool struct {
@@ -36,8 +40,8 @@ type Pool struct {
 	queue   chan job
 	closing chan struct{} // closed by the first Shutdown
 	close   func()
-	gate    gate // closes queue
-	drain
+	gate    core.Gate // closes queue
+	drain   *core.Drain
 
 	workers []poolWorker
 	live    atomic.Int64 // the last worker closes idle
@@ -46,8 +50,8 @@ type Pool struct {
 // job is a poolTask of any result type.
 type job interface{ run(*Pool, *poolWorker) }
 
-// poolWorker holds the cancel of its current task, so that Shutdown can reach it,
-// and the counts of its tasks, which only the worker itself writes.
+// poolWorker has the cancel of its current task, so that Shutdown can reach it.
+// It also has the counts of its tasks, which only the worker itself writes.
 type poolWorker struct {
 	pool   *Pool
 	mu     sync.Mutex
@@ -72,9 +76,9 @@ func (w *poolWorker) stop(cause error) {
 	}
 }
 
-// NewPool starts a pool. The name is the name of all its tasks, in panics and
-// for the [Hook]. NewPool panics if workers is below 1 or queue below 0.
-func NewPool(name string, workers Workers, queue Queue) *Pool {
+// New starts a pool. The name is the name of all its tasks, in panics and
+// for the [tick.Hook]. New panics if workers is below 1 or queue below 0.
+func New(name string, workers Workers, queue Queue) *Pool {
 	if workers < 1 {
 		panic(fmt.Sprintf("tick: workers must be at least 1, got %d", int(workers)))
 	}
@@ -86,24 +90,24 @@ func NewPool(name string, workers Workers, queue Queue) *Pool {
 		queue:   make(chan job, queue),
 		closing: make(chan struct{}),
 		workers: make([]poolWorker, workers),
-		drain:   newDrain(),
+		drain:   core.NewDrain(),
 	}
 	p.close = sync.OnceFunc(func() {
 		close(p.closing)
 		p.leave()
 	})
-	p.gate.open()
+	p.gate.Open()
 	p.live.Store(int64(workers))
 	for i := range p.workers {
 		w := &p.workers[i]
 		w.pool = p
-		go keep(w, struct{}{})
+		go core.Keep(w, struct{}{})
 	}
 	return p
 }
 
-// PoolStats is a count of the tasks of a [Pool], from [Pool.Stats].
-type PoolStats struct {
+// Stats is a count of the tasks of a [Pool], from [Pool.Stats].
+type Stats struct {
 	// Running is the number of tasks that run now.
 	Running int
 	// Queued is the number of tasks in the queue.
@@ -115,15 +119,15 @@ type PoolStats struct {
 	Failed int64
 }
 
-// Stats counts the tasks of the pool. A task that never started, because its
-// context ended or the pool was closed, is in none of the counts.
+// Stats counts the tasks of the pool. A task that never started is in none of
+// the counts.
 //
-// The numbers are read one after the other, so while the pool is busy they are
-// only approximate together; a task can be in Running and in Completed at the
-// same moment. After [Pool.Shutdown] has returned they are exact. A task that
-// a caller has seen end, for example when [Task.Wait] returned, is counted.
-func (p *Pool) Stats() PoolStats {
-	var s PoolStats
+// Stats reads the numbers one after the other. So while the pool is busy they
+// do not fit together exactly. For example, one task can be in Running and in
+// Completed. They are exact after [Pool.Shutdown] has returned. A task is
+// counted before [tick.Task.Wait] returns.
+func (p *Pool) Stats() Stats {
+	var s Stats
 	// Read what ended before what started, so that Running is never below 0.
 	for i := range p.workers {
 		s.Completed += p.workers[i].completed.Load()
@@ -142,14 +146,14 @@ func (p *Pool) Stats() PoolStats {
 // Go adds f to the queue, and waits while the queue is full.
 //
 // ctx covers the whole life of the task. If it ends while the task waits, f
-// never runs; if it ends later, the context of f is canceled. For work that
-// must survive the caller, such as a request that has been answered, pass
-// [context.WithoutCancel].
+// never runs. If it ends later, the context of f is canceled. Some work must
+// continue after its caller, for example after the answer to a request. For
+// such work, pass [context.WithoutCancel].
 //
-// The returned task can be ignored: a panic is always reported through
-// [Hook.Panicked] or the log. An ordinary error is only in the task and in
-// [Hook.TaskEnd].
-func (p *Pool) Go[T any](ctx context.Context, f func(context.Context) (T, error)) *Task[T] {
+// You can ignore the returned task. A panic is always reported, through
+// [tick.Hook] or the log. An ordinary error is only in the task and in the
+// TaskEnd function of the hook.
+func (p *Pool) Go[T any](ctx context.Context, f func(context.Context) (T, error)) *tick.Task[T] {
 	t := newPoolTask(p, ctx, f)
 	if err := p.submit(ctx, t, true); err != nil {
 		t.refuse(p, err)
@@ -157,27 +161,27 @@ func (p *Pool) Go[T any](ctx context.Context, f func(context.Context) (T, error)
 	return &t.Task
 }
 
-// TryGo is like [Pool.Go], but returns [ErrPoolFull] instead of waiting. The
-// task is nil if the error is not.
-func (p *Pool) TryGo[T any](ctx context.Context, f func(context.Context) (T, error)) (*Task[T], error) {
+// TryGo is like [Pool.Go], but returns [ErrFull] instead of waiting. If it
+// returns an error, the task is nil.
+func (p *Pool) TryGo[T any](ctx context.Context, f func(context.Context) (T, error)) (*tick.Task[T], error) {
 	t := newPoolTask(p, ctx, f)
 	if err := p.submit(ctx, t, false); err != nil {
-		return nil, notStarted(p.name, err)
+		return nil, core.NotStarted(p.name, err)
 	}
 	return &t.Task, nil
 }
 
 func (p *Pool) submit(ctx context.Context, t job, wait bool) error {
 	if ctx.Err() != nil {
-		return canceled(ctx)
+		return core.Canceled(ctx)
 	}
 	select {
 	case <-p.closing:
-		return ErrPoolClosed
+		return ErrClosed
 	default:
 	}
-	if !p.gate.enter() {
-		return ErrPoolClosed
+	if !p.gate.Enter() {
+		return ErrClosed
 	}
 	defer p.leave()
 	select {
@@ -186,76 +190,76 @@ func (p *Pool) submit(ctx context.Context, t job, wait bool) error {
 	default:
 	}
 	if !wait {
-		return ErrPoolFull
+		return ErrFull
 	}
 	select {
 	case p.queue <- t:
 		return nil
 	case <-ctx.Done():
-		return canceled(ctx)
+		return core.Canceled(ctx)
 	case <-p.closing:
-		return ErrPoolClosed
+		return ErrClosed
 	}
 }
 
 // leave closes the queue once the pool is closing and no caller can send.
 func (p *Pool) leave() {
-	if p.gate.leave() {
+	if p.gate.Leave() {
 		close(p.queue)
 	}
 }
 
-// Shutdown stops the pool. New tasks are refused with [ErrPoolClosed]; tasks
-// in the queue still run. Shutdown returns nil when all of them have ended.
+// Shutdown stops the pool. It refuses new tasks with [ErrClosed], and the tasks
+// in the queue still run. It returns nil when all of them have ended.
 //
-// If ctx ends first, Shutdown cancels the running tasks and drops the queued
-// ones. It still waits for the running tasks, so that no goroutine is left
-// behind, and returns an error if there were any tasks to cancel or drop.
+// If ctx ends first, Shutdown cancels the running tasks and drops the tasks in
+// the queue. It still waits for the running tasks, so that no goroutine stays
+// behind. It returns an error if it canceled or dropped a task.
 //
-// Shutdown can be called more than once, and each call returns an error if one
-// of them cut work. A task of the pool must not call it,
-// since it would wait for itself.
+// You can call Shutdown more than once. Each call returns an error if one of
+// them cut work. A task of the pool must not call it, because it would wait for
+// itself.
 func (p *Pool) Shutdown(ctx context.Context) error {
 	p.close()
-	return p.await(ctx, fmt.Sprintf("pool %q", p.name), ErrPoolClosed, func() {
+	return p.drain.Await(ctx, fmt.Sprintf("pool %q", p.name), ErrClosed, func() {
 		for i := range p.workers {
-			p.workers[i].stop(ErrPoolClosed)
+			p.workers[i].stop(ErrClosed)
 		}
 	})
 }
 
-func (w *poolWorker) work(struct{}) {
+func (w *poolWorker) Work(struct{}) {
 	for t := range w.pool.queue {
 		t.run(w.pool, w)
 	}
 }
 
-func (w *poolWorker) ended() {
+func (w *poolWorker) Ended() {
 	if w.pool.live.Add(-1) == 0 {
-		close(w.pool.idle)
+		close(w.pool.drain.Idle)
 	}
 }
 
 // poolTask is the task and all it needs to run, in one allocation.
 type poolTask[T any] struct {
-	Task[T]
+	tick.Task[T]
 	ctx  context.Context
-	hook *Hook
+	hook *tick.Hook
 	f    func(context.Context) (T, error)
 }
 
 func newPoolTask[T any](p *Pool, ctx context.Context, f func(context.Context) (T, error)) *poolTask[T] {
-	return &poolTask[T]{ctx: ctx, hook: hookFrom(ctx), f: f}
+	return &poolTask[T]{ctx: ctx, hook: core.HookFrom(ctx), f: f}
 }
 
 func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
 	if t.ctx.Err() != nil {
-		t.refuse(p, canceled(t.ctx))
+		t.refuse(p, core.Canceled(t.ctx))
 		return
 	}
-	if p.ctx.Err() != nil {
-		p.noteCut()
-		t.refuse(p, context.Cause(p.ctx))
+	if p.drain.Ctx.Err() != nil {
+		p.drain.NoteCut()
+		t.refuse(p, context.Cause(p.drain.Ctx))
 		return
 	}
 	defer t.settle(w)
@@ -263,34 +267,34 @@ func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
 	var ctx context.Context
 	if t.ctx.Done() == nil {
 		// Only the pool can cancel this task, so it needs no context of its own.
-		ctx = &valuesContext{Context: p.ctx, values: t.ctx}
+		ctx = &valuesContext{Context: p.drain.Ctx, values: t.ctx}
 	} else {
 		var cancel context.CancelCauseFunc
 		ctx, cancel = context.WithCancelCause(t.ctx)
 		defer cancel(nil)
 		w.set(cancel)
 		defer w.set(nil)
-		if p.ctx.Err() != nil { // Shutdown may have missed the new cancel
-			cancel(ErrPoolClosed)
+		if p.drain.Ctx.Err() != nil { // Shutdown may have missed the new cancel
+			cancel(ErrClosed)
 		}
 	}
-	exec(ctx, t.hook, p.name, single, t.f, &t.val, &t.err)
+	core.ExecTask(ctx, t.hook, p.name, core.Single, t.f, &t.Task)
 }
 
 func (t *poolTask[T]) settle(w *poolWorker) {
 	defer t.release() // deferred, since Hook.Panicked may call runtime.Goexit
-	w.pool.noteCut()
+	w.pool.drain.NoteCut()
 	// Count before release, which wakes the callers that wait for the task.
-	if t.err != nil {
+	if err := core.ErrorOf(&t.Task); err != nil {
 		w.failed.Add(1)
-		t.hook.reportAll(t.ctx, t.err)
+		core.ReportAll(t.ctx, t.hook, err)
 	} else {
 		w.completed.Add(1)
 	}
 }
 
 func (t *poolTask[T]) refuse(p *Pool, reason error) {
-	t.err = notStarted(p.name, reason)
+	core.Fail(&t.Task, core.NotStarted(p.name, reason))
 	t.release()
 }
 
@@ -298,7 +302,7 @@ func (t *poolTask[T]) refuse(p *Pool, reason error) {
 // and ctx hold.
 func (t *poolTask[T]) release() {
 	t.f, t.ctx = nil, nil
-	t.finish()
+	core.Finish(&t.Task)
 }
 
 // valuesContext is canceled like Context, and has the values of both.

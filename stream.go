@@ -5,55 +5,62 @@ import (
 	"errors"
 	"iter"
 	"sync"
+
+	"github.com/leonardomso/tick/internal/core"
 )
 
 // errStreamEnded is the cause of the context of a stream that its reader has
 // left.
 var errStreamEnded = errors.New("tick: stream ended")
 
-// Stream is like [Map] for a sequence of unknown length. Ranging over the
-// result calls f for each item of items, at most limit at a time, and yields
-// the results in the order of items.
+// Stream is like [Map] for a sequence of unknown length. When you range over
+// the result, it calls f for each item of items, at most limit at a time. It
+// yields the results in the order of items.
 //
-// At most limit results are unread at any time, whether they are still being
-// computed or wait to be yielded. Stream takes the next item from items only
-// when there is room for its result, so a slow reader slows the input down and
-// memory stays bounded, also for an endless sequence. A result that is ready
-// and next in order is yielded even while items blocks before it gives its next
-// item.
+// Nothing starts before the range begins. If you range again, Stream reads
+// items again from the start. Each range has its own calls and its own limit.
 //
-// Nothing starts before the range begins, and ranging again starts again from
-// items. Each range has its own calls and its own limit.
+// # Memory
 //
-// The first failure in order ends the stream: the results before it are
-// yielded, then the zero value with the error, then nothing. The order is that
-// of items, not of time. If item 5 fails while item 3 still runs, the reader
-// first gets the result of item 3, or its error if it fails too, and only then
-// the error of item 5. Calls that are earlier in order are never canceled by a
-// failure that is later in order, so what the reader sees does not depend on
-// timing. Items after the failure are not started, and the calls that already
-// run are canceled when the stream ends.
+// At most limit results are unread at any time. This count includes results
+// that f still computes. Stream takes the next item only when there is room for
+// its result. So a slow reader slows the input down, and an endless sequence
+// uses a fixed amount of memory. If the next result in order is ready, the
+// reader gets it, even while items blocks.
 //
-// A panic in f, or in items, is different: it cancels the other calls at once.
-// The reader gets it as the error, as a [PanicError] named name[i] after the
-// results that come before it in order. A call that was only cut short by the
-// panic has no result, so the panic is yielded in its place. A panic that the
-// reader does not see, because it left the loop or met an earlier failure
-// first, goes to the [Hook], as for a [Pool].
+// # Failures
 //
-// Leaving the loop with break, a panic or [runtime.Goexit] cancels the calls
-// and waits for them before the range returns. The wait includes items, which
-// runs on a goroutine of its own: if it is blocked, the range returns only
-// after it has returned. So items should end when ctx does.
+// The first failure in order ends the stream. The reader gets the results
+// before it, then the zero value with the error, and then nothing.
 //
-// If ctx ends and cuts work short, the stream ends with an error that matches
-// ctx.Err() and [context.Cause]. Work that was complete is not turned into an
-// error: if items has no more items by then, the stream ends without one.
+// The order is that of items, not of time. Suppose that item 5 fails while item
+// 3 still runs. The reader first gets the result of item 3, and then the error
+// of item 5. If item 3 fails too, the reader gets only that error. So what the
+// reader sees does not depend on timing. Items after a failure do not start.
+// Calls that already run are canceled when the stream ends.
 //
-// The hook sees each item under name. Stream panics if limit is below 1, at the
-// call and not later in the range.
+// A panic in f or in items is different, because it cancels the other calls at
+// once. The reader gets it as a [PanicError] with the name name[i], after the
+// results that come before it in order. A call that the panic cut has no
+// result, so the reader gets the panic in its place. If the reader does not see
+// the panic, the [Hook] gets it. This happens if the reader left the loop, or
+// got an earlier failure first.
+//
+// # The end
+//
+// When you leave the loop, Stream cancels the calls and waits for them. This is
+// also true for a panic or [runtime.Goexit] in the loop. Then the range
+// returns. Stream also waits for items, which runs on its own goroutine. So
+// items must end when ctx does.
+//
+// If ctx ends and cuts work, the last error matches ctx.Err() and
+// [context.Cause]. If items has no more items at that moment, the work is
+// complete and there is no error.
+//
+// The hook sees each item under name. Stream panics if limit is below 1, when
+// you call it and not later in the range.
 func Stream[T, R any](ctx context.Context, limit Limit, name string, items iter.Seq[T], f func(context.Context, T) (R, error)) iter.Seq2[R, error] {
-	limit.check()
+	core.CheckLimit(int(limit))
 	return func(yield func(R, error) bool) {
 		s := &stream[T, R]{
 			parent: ctx,
@@ -65,7 +72,7 @@ func Stream[T, R any](ctx context.Context, limit Limit, name string, items iter.
 		}
 		s.queue.filled.L = &s.queue.mu
 		defer s.leave()
-		s.group.gate.enter() // the group then waits for the producer
+		s.group.gate.Enter() // the group then waits for the producer
 		go s.produce(items)
 		for {
 			r, more, err := s.next()
@@ -91,16 +98,17 @@ type stream[T, R any] struct {
 	shown error          // the error that the reader yielded
 }
 
-// produce takes the items and starts their tasks. Its error, if any, comes after
-// all the results. It is not a task of the group, because it must also run if
-// ctx has already ended: only items knows whether any work was cut short.
+// produce takes the items and starts their tasks. Its error, if any, comes
+// after all the results. It is not a task of the group, because it must run
+// even if ctx has already ended. Only items knows if there was more work to
+// cut.
 func (s *stream[T, R]) produce(items iter.Seq[T]) {
 	defer s.group.leave()
 	issued := 0
 	returned := false
 	defer func() {
 		if !returned {
-			s.end = unreturned(label(s.name, issued), recover())
+			s.end = core.Unreturned(core.Label(s.name, issued), recover())
 		}
 		if s.end != nil {
 			s.group.fail(s.end) // before close, so that the reader sees the cancel
@@ -113,7 +121,7 @@ func (s *stream[T, R]) produce(items iter.Seq[T]) {
 				// A cut of the parent is an error. A panic or a reader that left
 				// has its own way to end the stream.
 				if s.parent.Err() != nil {
-					s.end = notStarted(label(s.name, issued), canceled(s.parent))
+					s.end = core.NotStarted(core.Label(s.name, issued), core.Canceled(s.parent))
 				}
 				break
 			}
@@ -131,9 +139,11 @@ func (s *stream[T, R]) produce(items iter.Seq[T]) {
 }
 
 // wantsItem waits until a new result has a place. It reports false if no more
-// items are wanted. When the parent has ended it reports true without waiting:
-// the next item, if there is one, is then the work that was cut short, and the
-// stream must say so. Without an item the stream is complete.
+// items are wanted.
+//
+// When the parent has ended, it reports true without waiting. If there is a
+// next item, that item is the work that was cut, and the stream must say so. If
+// there is none, the stream is complete.
 func (s *stream[T, R]) wantsItem() bool {
 	select {
 	case s.room <- struct{}{}:
@@ -157,12 +167,12 @@ func (s *stream[T, R]) next() (val R, more bool, err error) {
 	if err == nil {
 		return val, true, nil
 	}
-	if ctx := s.group.ctx; echoes(ctx, err) {
+	if ctx := s.group.ctx; core.Echoes(ctx, err) {
 		switch cause := context.Cause(ctx); {
-		case panicked(s.parent, cause):
+		case core.Panicked(s.parent, cause):
 			err = cause // the call was cut short by the panic, so it has no result
 		case s.parent.Err() != nil:
-			err = canceledAs(s.parent, err)
+			err = core.CanceledAs(s.parent, err)
 		}
 	}
 	s.shown = err
@@ -175,8 +185,8 @@ func (s *stream[T, R]) next() (val R, more bool, err error) {
 func (s *stream[T, R]) leave() {
 	s.group.cancel(errStreamEnded)
 	err := s.group.finish(nil)
-	s.group.hook.reportEach(s.parent, func(yield func(*PanicError) bool) {
-		for p := range newPanics(s.parent, err) {
+	core.ReportEach(s.parent, s.group.hook, func(yield func(*PanicError) bool) {
+		for p := range core.NewPanics(s.parent, err) {
 			if !errors.Is(s.shown, p) && !yield(p) {
 				return
 			}

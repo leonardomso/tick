@@ -1,4 +1,4 @@
-package tick
+package core
 
 import (
 	"context"
@@ -9,13 +9,14 @@ import (
 )
 
 var (
-	// ErrNotStarted is in the error of a task that never ran, because its
-	// context ended first, or because something refused it, such as a full
-	// [Pool] or an open [Breaker]. It is then safe to try again.
+	// ErrNotStarted is in the error of a task that never ran. Either its
+	// context ended first, or something refused it, such as a full Pool or an
+	// open Breaker. It is safe to try again.
 	//
-	// The error of a [Run], a [RunAll] or a [Stream] is about several tasks. It
-	// can match if one of them never ran, although others did. A function that
-	// returns such an error from work of its own passes the match on.
+	// The error of a Run, a RunAll or a Stream is about several tasks. It can
+	// match if one of them never ran, although others did. If your function
+	// returns such an error from its own work, the error of the function
+	// matches too.
 	ErrNotStarted = errors.New("tick: task not started")
 
 	// ErrGoexit is in the error of a task that called [runtime.Goexit] instead
@@ -28,8 +29,8 @@ var (
 // It does not unwrap to Value, even if Value is an error. A panic with
 // [context.Canceled] is therefore not mistaken for a cancel.
 type PanicError struct {
-	// Task is the name of the task. For one item of a [Map] it includes the
-	// index, as in "fetch[3]". For the function passed to [Run] or [RunAll] it
+	// Task is the name of the task. For one item of a Map it includes the
+	// index, as in "fetch[3]". For the function passed to Run or RunAll it
 	// is "Run" or "RunAll".
 	Task string
 	// Value is the value passed to panic.
@@ -49,17 +50,18 @@ func newPanicError(task string, value any) *PanicError {
 	return &PanicError{Task: task, Value: value, Stack: debug.Stack()}
 }
 
-// unreturned is the error of a call of name that did not return. recovered is
-// what recover gave in the deferred function that noticed: the value of a panic,
-// or nil after runtime.Goexit.
-func unreturned(name string, recovered any) error {
+// Unreturned is the error of a call of name that did not return. recovered is
+// the result of recover in the deferred function that noticed it. That is the
+// value of a panic, or nil after runtime.Goexit.
+func Unreturned(name string, recovered any) error {
 	if recovered != nil {
 		return newPanicError(name, recovered)
 	}
 	return fmt.Errorf("%w: %q", ErrGoexit, name)
 }
 
-func asPanic(err error) (*PanicError, bool) {
+// AsPanic finds the first panic in err.
+func AsPanic(err error) (*PanicError, bool) {
 	return errors.AsType[*PanicError](err)
 }
 
@@ -88,9 +90,9 @@ func walkPanics(err error, yield func(*PanicError) bool) bool {
 	return true
 }
 
-// newPanics is like panics, without the one that canceled ctx. Work that stops
+// NewPanics is like panics, without the one that canceled ctx. Work that stops
 // because of a panic elsewhere can return that one as its cause.
-func newPanics(ctx context.Context, err error) iter.Seq[*PanicError] {
+func NewPanics(ctx context.Context, err error) iter.Seq[*PanicError] {
 	return func(yield func(*PanicError) bool) {
 		cause := context.Cause(ctx)
 		for p := range panics(err) {
@@ -101,9 +103,9 @@ func newPanics(ctx context.Context, err error) iter.Seq[*PanicError] {
 	}
 }
 
-// panicked reports whether err holds a panic that did not just cancel ctx.
-func panicked(ctx context.Context, err error) bool {
-	for p := range newPanics(ctx, err) {
+// Panicked reports whether err holds a panic that did not just cancel ctx.
+func Panicked(ctx context.Context, err error) bool {
+	for p := range NewPanics(ctx, err) {
 		return p != nil
 	}
 	return false
@@ -115,9 +117,9 @@ type cancelError struct{ err, cause error }
 func (e *cancelError) Error() string   { return e.err.Error() + ": " + e.cause.Error() }
 func (e *cancelError) Unwrap() []error { return []error{e.err, e.cause} }
 
-// canceled describes why ctx ended. The result always matches ctx.Err(), which
+// Canceled describes why ctx ended. The result always matches ctx.Err(), which
 // context.Cause alone does not.
-func canceled(ctx context.Context) error {
+func Canceled(ctx context.Context) error {
 	err, cause := ctx.Err(), context.Cause(ctx)
 	if errors.Is(cause, err) {
 		return cause
@@ -125,8 +127,8 @@ func canceled(ctx context.Context) error {
 	return &cancelError{err, cause}
 }
 
-// canceledAs is like canceled, but keeps what err, an echo of ctx, says.
-func canceledAs(ctx context.Context, err error) error {
+// CanceledAs is like Canceled, but keeps what err, an echo of ctx, says.
+func CanceledAs(ctx context.Context, err error) error {
 	ctxErr, cause := ctx.Err(), context.Cause(ctx)
 	switch {
 	case !errors.Is(err, ctxErr):
@@ -147,20 +149,21 @@ func (e *attempted) Error() string        { return e.err.Error() }
 func (e *attempted) Is(target error) bool { return target != ErrNotStarted && errors.Is(e.err, target) }
 func (e *attempted) As(target any) bool   { return errors.As(e.err, target) }
 
-// markRan hides ErrNotStarted in err if a part of the work did run.
-func markRan(ran bool, err error) error {
+// MarkRan hides ErrNotStarted in err if a part of the work did run.
+func MarkRan(ran bool, err error) error {
 	if ran && errors.Is(err, ErrNotStarted) {
 		return &attempted{err}
 	}
 	return err
 }
 
-func notStarted(name string, reason error) error {
+// NotStarted is the error of a task that never ran, for reason.
+func NotStarted(name string, reason error) error {
 	return fmt.Errorf("%w: %q: %w", ErrNotStarted, name, reason)
 }
 
-// echoes reports whether err only repeats that ctx has ended.
-func echoes(ctx context.Context, err error) bool {
+// Echoes reports whether err only repeats that ctx has ended.
+func Echoes(ctx context.Context, err error) bool {
 	ctxErr := ctx.Err()
 	return ctxErr != nil && (errors.Is(err, ctxErr) || errors.Is(err, context.Cause(ctx)))
 }

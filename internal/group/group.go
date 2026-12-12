@@ -534,16 +534,9 @@ func (g *Group) Cleanup(name string, f func(context.Context) error) {
 
 // runCleanups runs the cleanups, also those that a cleanup adds.
 func (g *Group) runCleanups() {
-	done := false
-	defer func() {
-		if !done { // a cleanup called runtime.Goexit, which must not stop the others
-			g.runCleanups()
-		}
-	}()
 	for c, ok := g.nextCleanup(); ok; c, ok = g.nextCleanup() {
 		g.runCleanup(c)
 	}
-	done = true
 }
 
 // nextCleanup takes the last cleanup. If there is none, it seals the group.
@@ -563,15 +556,20 @@ func (g *Group) nextCleanup() (c cleanup, ok bool) {
 
 func (g *Group) runCleanup(c cleanup) {
 	var err error
+	returned := false
 	defer func() {
 		if err != nil {
 			g.mu.Lock()
-			defer g.mu.Unlock()
 			g.errs = append(g.errs, err)
+			g.mu.Unlock()
+		}
+		if !returned { // c called runtime.Goexit, which must not stop the others
+			g.runCleanups()
 		}
 	}()
 	var none struct{}
 	core.Exec(context.WithoutCancel(g.ctx), nil, c.name, core.Single, func(ctx context.Context) (struct{}, error) {
 		return none, c.f(ctx)
 	}, &none, &err)
+	returned = true
 }

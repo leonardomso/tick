@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte(")1*y*997A2\x8101921c2710")

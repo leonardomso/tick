@@ -58,6 +58,7 @@ The owner can change these.
 | A copy of a `Hedge` fails | No new copy starts | This is the job of `Retry` |
 | A call in a `Breaker` never ran | Does not count | A refusal by a rate limiter says nothing about the service |
 | The caller of a `Breaker` cancels | Does not count | It says nothing about the service. For a deadline that counts, put `Timeout` inside |
+| A method of a user's error panics | A `PanicError` of the task | If not, it ends the program or keeps a lock |
 | Retry of `ErrBreakerOpen` | `RetryIf` decides | With a long backoff, the retry can come after the cooldown |
 
 ## Packages

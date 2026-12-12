@@ -40,6 +40,8 @@ Why it exists: each public package must keep the same [contract](../docs/design.
 
 Call `Open`, then for each copy `Begin` and `Run`. Call `Result` after all copies have ended. The caller decides when a copy starts, and waits for the copies.
 
+`Run` calls the methods of a user's error before it takes the lock. Keep it so: such a method can panic.
+
 ## check
 
 Run each test of concurrent code in `check.Bubble`. It has a fake clock, so a test that waits one hour ends at once. It fails if a goroutine is still blocked at the end of the test.

@@ -1,4 +1,4 @@
-package tick_test
+package loop_test
 
 import (
 	"context"
@@ -191,24 +191,4 @@ func TestGoexitInPanickedKeepsTheOtherPanics(t *testing.T) {
 			t.Fatalf("%d of 3 panics reached the hook", seen.Load())
 		}
 	})
-}
-
-func ExampleLoop() {
-	queue := []string{"a", "b"}
-	_, err := tick.Run(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
-		tick.Loop(g, "writer", tick.RestartPolicy{MaxPanics: 3, Backoff: tick.Backoff{Min: time.Second}}, func(context.Context) error {
-			if len(queue) == 0 {
-				return tick.ErrStop
-			}
-			fmt.Println("write", queue[0])
-			queue = queue[1:]
-			return nil
-		})
-		return struct{}{}, nil
-	})
-	fmt.Println(err)
-	// Output:
-	// write a
-	// write b
-	// <nil>
 }

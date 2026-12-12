@@ -80,7 +80,7 @@ func TestHedge(t *testing.T) {
 		f, _ := hedgeCalls(
 			func(ctx context.Context) (int, error) { defer ended.Add(1); return check.UntilCanceled(ctx) },
 			func(ctx context.Context) (int, error) { defer ended.Add(1); return check.UntilCanceled(ctx) },
-			func(ctx context.Context) (int, error) { defer ended.Add(1); return 7, nil },
+			func(_ context.Context) (int, error) { defer ended.Add(1); return 7, nil },
 		)
 		got, err := guard.Hedge(time.Second, 3, f)(context.Background())
 		check.Nil(t, err)

@@ -72,10 +72,10 @@ func panics(err error) iter.Seq[*PanicError] {
 }
 
 func walkPanics(err error, yield func(*PanicError) bool) bool {
-	if p, ok := err.(*PanicError); ok {
+	if p, ok := err.(*PanicError); ok { //nolint:errorlint // this walks the tree itself
 		return yield(p)
 	}
-	switch e := err.(type) {
+	switch e := err.(type) { //nolint:errorlint // this walks the tree itself
 	case *attempted:
 		return walkPanics(e.err, yield)
 	case interface{ Unwrap() error }:

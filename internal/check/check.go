@@ -25,14 +25,17 @@ func Bubble(t *testing.T, name string, f func(t *testing.T)) {
 	t.Run(name, func(t *testing.T) { synctest.Test(t, f) })
 }
 
+// Value is a task that returns v.
 func Value[T any](v T) func(context.Context) (T, error) {
 	return func(context.Context) (T, error) { return v, nil }
 }
 
+// Failure is a task that fails with err.
 func Failure(err error) func(context.Context) (int, error) {
 	return func(context.Context) (int, error) { return 0, err }
 }
 
+// Panicking is a task that panics with v.
 func Panicking(v any) func(context.Context) (int, error) {
 	return func(context.Context) (int, error) { panic(v) }
 }
@@ -43,10 +46,12 @@ func UntilCanceled(ctx context.Context) (int, error) {
 	return 0, ctx.Err()
 }
 
+// After is a task that returns 1 after d.
 func After(d time.Duration) func(context.Context) (int, error) {
 	return func(context.Context) (int, error) { time.Sleep(d); return 1, nil }
 }
 
+// Is fails the test unless err matches target.
 func Is(t *testing.T, err, target error) {
 	t.Helper()
 	if !errors.Is(err, target) {
@@ -54,6 +59,7 @@ func Is(t *testing.T, err, target error) {
 	}
 }
 
+// NotIs fails the test if err matches target.
 func NotIs(t *testing.T, err, target error) {
 	t.Helper()
 	if errors.Is(err, target) {
@@ -61,6 +67,7 @@ func NotIs(t *testing.T, err, target error) {
 	}
 }
 
+// Nil fails the test unless err is nil.
 func Nil(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -68,6 +75,7 @@ func Nil(t *testing.T, err error) {
 	}
 }
 
+// PanicError fails the test unless err is a panic of task with value. It returns the stack.
 func PanicError(t *testing.T, err error, task string, value any) (stack string) {
 	t.Helper()
 	p, ok := errors.AsType[*core.PanicError](err)
@@ -83,6 +91,7 @@ func PanicError(t *testing.T, err error, task string, value any) (stack string) 
 	return string(p.Stack)
 }
 
+// Panics fails the test unless f panics.
 func Panics(t *testing.T, f func()) {
 	t.Helper()
 	defer func() {
@@ -94,6 +103,7 @@ func Panics(t *testing.T, f func()) {
 	f()
 }
 
+// Elapsed fails the test unless exactly want has passed since start.
 func Elapsed(t *testing.T, start time.Time, want time.Duration) {
 	t.Helper()
 	if got := time.Since(start); got != want {
@@ -129,10 +139,12 @@ func (r *Reports) Panics() []*core.PanicError {
 // Logs replaces the default logger and counts the messages of tick.
 type Logs struct {
 	slog.Handler
+
 	mu    sync.Mutex
 	tasks []string
 }
 
+// CaptureLogs sends the messages of the default logger to the result until the test ends.
 func CaptureLogs(t *testing.T) *Logs {
 	l := &Logs{Handler: slog.DiscardHandler}
 	old := slog.Default()
@@ -141,9 +153,11 @@ func CaptureLogs(t *testing.T) *Logs {
 	return l
 }
 
-func (l *Logs) Enabled(context.Context, slog.Level) bool { return true }
+// Enabled accepts every message.
+func (*Logs) Enabled(context.Context, slog.Level) bool { return true }
 
-func (l *Logs) Handle(_ context.Context, r slog.Record) error {
+// Handle keeps the task of r.
+func (l *Logs) Handle(_ context.Context, r slog.Record) error { //nolint:gocritic // slog.Handler asks for it
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	r.Attrs(func(a slog.Attr) bool {
@@ -155,31 +169,36 @@ func (l *Logs) Handle(_ context.Context, r slog.Record) error {
 	return nil
 }
 
+// Count is the number of messages so far.
 func (l *Logs) Count() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.tasks)
 }
 
-// lateCtx ends only when Done is first asked for, after a wait in which other
+// LateCtx ends only when Done is first asked for, after a wait in which other
 // goroutines finish their work. The select that gets it then sees both a
 // finished call and an ended context.
-type lateCtx struct {
+type LateCtx struct {
 	context.Context
+
 	once sync.Once
 	done chan struct{}
 }
 
-func LateContext(parent context.Context) *lateCtx {
-	return &lateCtx{Context: parent, done: make(chan struct{})}
+// LateContext returns a [LateCtx] with the values of parent.
+func LateContext(parent context.Context) *LateCtx {
+	return &LateCtx{Context: parent, done: make(chan struct{})}
 }
 
-func (c *lateCtx) Done() <-chan struct{} {
+// Done waits a second, and then ends c.
+func (c *LateCtx) Done() <-chan struct{} {
 	c.once.Do(func() { time.Sleep(time.Second); close(c.done) })
 	return c.done
 }
 
-func (c *lateCtx) Err() error {
+// Err is nil until Done has ended c.
+func (c *LateCtx) Err() error {
 	select {
 	case <-c.done:
 		return context.Canceled
@@ -188,8 +207,12 @@ func (c *lateCtx) Err() error {
 	}
 }
 
+type shutdowner interface {
+	Shutdown(ctx context.Context) error
+}
+
 // Shutdown ends a pool or a batcher, and fails the test if that cuts work.
-func Shutdown(t *testing.T, p interface{ Shutdown(context.Context) error }) {
+func Shutdown(t *testing.T, p shutdowner) {
 	t.Helper()
 	Nil(t, p.Shutdown(context.Background()))
 }

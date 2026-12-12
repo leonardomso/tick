@@ -26,7 +26,7 @@ type shareResult struct {
 }
 
 // shareDo calls Do in a goroutine of the bubble and sends the result.
-func shareDo(s *share.Share[string, int], ctx context.Context, key string) <-chan shareResult {
+func shareDo(ctx context.Context, s *share.Share[string, int], key string) <-chan shareResult {
 	out := make(chan shareResult, 1)
 	go func() {
 		v, err := s.Do(ctx, key)
@@ -38,14 +38,14 @@ func shareDo(s *share.Share[string, int], ctx context.Context, key string) <-cha
 func TestShareJoinsCallers(t *testing.T) {
 	check.Bubble(t, "one call", func(t *testing.T) {
 		var calls atomic.Int32
-		s := share.New("s", func(ctx context.Context, key string) (int, error) {
+		s := share.New("s", func(_ context.Context, key string) (int, error) {
 			calls.Add(1)
 			time.Sleep(time.Second)
 			return len(key), nil
 		})
-		var outs []<-chan shareResult
+		outs := make([]<-chan shareResult, 0, 5)
 		for range 5 {
-			outs = append(outs, shareDo(s, t.Context(), "abc"))
+			outs = append(outs, shareDo(t.Context(), s, "abc"))
 		}
 		for _, out := range outs {
 			r := <-out
@@ -61,7 +61,7 @@ func TestShareJoinsCallers(t *testing.T) {
 
 	check.Bubble(t, "not a cache", func(t *testing.T) {
 		var calls atomic.Int32
-		s := share.New("s", func(ctx context.Context, key string) (int, error) {
+		s := share.New("s", func(context.Context, string) (int, error) {
 			return int(calls.Add(1)), nil
 		})
 		for want := 1; want <= 3; want++ {
@@ -77,13 +77,13 @@ func TestShareJoinsCallers(t *testing.T) {
 		var started sync.WaitGroup
 		started.Add(2)
 		release := make(chan struct{})
-		s := share.New("s", func(ctx context.Context, key string) (int, error) {
+		s := share.New("s", func(_ context.Context, key string) (int, error) {
 			started.Done()
 			started.Wait() // returns only if both keys run at the same time
 			<-release
 			return len(key), nil
 		})
-		a, b := shareDo(s, t.Context(), "a"), shareDo(s, t.Context(), "bb")
+		a, b := shareDo(t.Context(), s, "a"), shareDo(t.Context(), s, "bb")
 		synctest.Wait()
 		close(release)
 		if r := <-a; r.err != nil || r.val != 1 {
@@ -95,11 +95,11 @@ func TestShareJoinsCallers(t *testing.T) {
 	})
 
 	check.Bubble(t, "error goes to every caller", func(t *testing.T) {
-		s := share.New("s", func(ctx context.Context, key string) (int, error) {
+		s := share.New("s", func(context.Context, string) (int, error) {
 			time.Sleep(time.Second)
 			return 0, check.ErrBoom
 		})
-		a, b := shareDo(s, t.Context(), "k"), shareDo(s, t.Context(), "k")
+		a, b := shareDo(t.Context(), s, "k"), shareDo(t.Context(), s, "k")
 		check.Is(t, (<-a).err, check.ErrBoom)
 		check.Is(t, (<-b).err, check.ErrBoom)
 	})
@@ -109,7 +109,7 @@ func TestShareLeave(t *testing.T) {
 	check.Bubble(t, "a leaver goes at once and the call goes on", func(t *testing.T) {
 		release := make(chan struct{})
 		var canceled atomic.Bool
-		s := share.New("s", func(ctx context.Context, key string) (int, error) {
+		s := share.New("s", func(ctx context.Context, _ string) (int, error) {
 			select {
 			case <-release:
 				return 7, nil
@@ -119,7 +119,7 @@ func TestShareLeave(t *testing.T) {
 			}
 		})
 		ctxA, cancelA := context.WithCancel(t.Context())
-		a, b := shareDo(s, ctxA, "k"), shareDo(s, t.Context(), "k")
+		a, b := shareDo(ctxA, s, "k"), shareDo(t.Context(), s, "k")
 		synctest.Wait()
 		start := time.Now()
 		cancelA()
@@ -138,7 +138,7 @@ func TestShareLeave(t *testing.T) {
 
 	check.Bubble(t, "the last leaver cancels the call and waits", func(t *testing.T) {
 		var cause error
-		s := share.New("s", func(ctx context.Context, key string) (int, error) {
+		s := share.New("s", func(ctx context.Context, _ string) (int, error) {
 			<-ctx.Done()
 			cause = context.Cause(ctx)
 			time.Sleep(time.Second)
@@ -146,7 +146,7 @@ func TestShareLeave(t *testing.T) {
 		})
 		errStop := errors.New("stop")
 		ctx, cancel := context.WithCancelCause(t.Context())
-		a := shareDo(s, ctx, "k")
+		a := shareDo(ctx, s, "k")
 		synctest.Wait()
 		start := time.Now()
 		cancel(errStop)
@@ -158,14 +158,14 @@ func TestShareLeave(t *testing.T) {
 	})
 
 	check.Bubble(t, "both leave, the second cancels", func(t *testing.T) {
-		s := share.New("s", func(ctx context.Context, key string) (int, error) {
+		s := share.New("s", func(ctx context.Context, _ string) (int, error) {
 			<-ctx.Done()
 			time.Sleep(time.Second)
 			return 0, ctx.Err()
 		})
 		ctxA, cancelA := context.WithCancel(t.Context())
 		ctxB, cancelB := context.WithCancel(t.Context())
-		a, b := shareDo(s, ctxA, "k"), shareDo(s, ctxB, "k")
+		a, b := shareDo(ctxA, s, "k"), shareDo(ctxB, s, "k")
 		synctest.Wait()
 		cancelA()
 		check.Is(t, (<-a).err, context.Canceled)
@@ -177,7 +177,7 @@ func TestShareLeave(t *testing.T) {
 
 	check.Bubble(t, "a newcomer during the end starts a fresh call", func(t *testing.T) {
 		var calls atomic.Int32
-		s := share.New("s", func(ctx context.Context, key string) (int, error) {
+		s := share.New("s", func(ctx context.Context, _ string) (int, error) {
 			n := int(calls.Add(1))
 			if n == 1 {
 				<-ctx.Done()
@@ -188,11 +188,11 @@ func TestShareLeave(t *testing.T) {
 			return n, ctx.Err()
 		})
 		ctxA, cancelA := context.WithCancel(t.Context())
-		a := shareDo(s, ctxA, "k")
+		a := shareDo(ctxA, s, "k")
 		synctest.Wait()
 		cancelA()
 		synctest.Wait() // the first call is ending
-		b := shareDo(s, t.Context(), "k")
+		b := shareDo(t.Context(), s, "k")
 		check.Is(t, (<-a).err, context.Canceled)
 		r := <-b
 		if r.err != nil || r.val != 2 {
@@ -203,12 +203,12 @@ func TestShareLeave(t *testing.T) {
 	check.Bubble(t, "a ready result wins over a ctx that ends", func(t *testing.T) {
 		for range 100 {
 			release := make(chan struct{})
-			s := share.New("s", func(ctx context.Context, key string) (int, error) {
+			s := share.New("s", func(context.Context, string) (int, error) {
 				<-release
 				return 5, nil
 			})
 			ctx, cancel := context.WithCancel(t.Context())
-			a := shareDo(s, ctx, "k")
+			a := shareDo(ctx, s, "k")
 			synctest.Wait()
 			close(release)
 			cancel() // before the caller runs again, so both are ready
@@ -222,7 +222,7 @@ func TestShareLeave(t *testing.T) {
 	check.Bubble(t, "an ended ctx neither starts nor joins", func(t *testing.T) {
 		var calls atomic.Int32
 		release := make(chan struct{})
-		s := share.New("s", func(ctx context.Context, key string) (int, error) {
+		s := share.New("s", func(ctx context.Context, _ string) (int, error) {
 			calls.Add(1)
 			select {
 			case <-release:
@@ -243,7 +243,7 @@ func TestShareLeave(t *testing.T) {
 		// It does not join a running call either: a joiner that counted
 		// would keep the call alive after the real caller left.
 		ctxA, cancelA := context.WithCancel(t.Context())
-		a := shareDo(s, ctxA, "k")
+		a := shareDo(ctxA, s, "k")
 		synctest.Wait()
 		_, err = s.Do(ctx, "k")
 		check.Is(t, err, tick.ErrNotStarted)
@@ -266,15 +266,15 @@ func TestShareContext(t *testing.T) {
 			return ctx
 		}
 		var seen any
-		s := share.New("s", func(ctx context.Context, k string) (int, error) {
+		s := share.New("s", func(ctx context.Context, _ string) (int, error) {
 			seen = ctx.Value(key{})
 			time.Sleep(time.Second)
 			return 1, nil
 		})
 		ctx := context.WithValue(tick.WithHook(t.Context(), hook), key{}, "v")
-		a := shareDo(s, ctx, "k")
+		a := shareDo(ctx, s, "k")
 		synctest.Wait()
-		b := shareDo(s, t.Context(), "k")
+		b := shareDo(t.Context(), s, "k")
 		check.Nil(t, (<-a).err)
 		check.Nil(t, (<-b).err)
 		if seen != nil {
@@ -286,12 +286,12 @@ func TestShareContext(t *testing.T) {
 	})
 
 	check.Bubble(t, "the call has no cancel of its callers while one stays", func(t *testing.T) {
-		s := share.New("s", func(ctx context.Context, k string) (int, error) {
+		s := share.New("s", func(ctx context.Context, _ string) (int, error) {
 			time.Sleep(time.Second)
 			return 1, ctx.Err()
 		})
 		ctxA, cancelA := context.WithCancel(t.Context())
-		a, b := shareDo(s, ctxA, "k"), shareDo(s, t.Context(), "k")
+		a, b := shareDo(ctxA, s, "k"), shareDo(t.Context(), s, "k")
 		synctest.Wait()
 		cancelA()
 		check.Is(t, (<-a).err, context.Canceled)
@@ -302,14 +302,14 @@ func TestShareContext(t *testing.T) {
 func TestShareFailures(t *testing.T) {
 	check.Bubble(t, "panic reaches every caller and is reported once", func(t *testing.T) {
 		var r check.Reports
-		s := share.New("s", func(ctx context.Context, k string) (int, error) {
+		s := share.New("s", func(context.Context, string) (int, error) {
 			time.Sleep(time.Second)
 			panic("kaboom")
 		})
 		ctx := tick.WithHook(t.Context(), r.Hook())
-		var outs []<-chan shareResult
+		outs := make([]<-chan shareResult, 0, 3)
 		for range 3 {
-			outs = append(outs, shareDo(s, ctx, "k"))
+			outs = append(outs, shareDo(ctx, s, "k"))
 		}
 		for _, out := range outs {
 			check.PanicError(t, (<-out).err, "s", "kaboom")
@@ -321,7 +321,7 @@ func TestShareFailures(t *testing.T) {
 
 	check.Bubble(t, "panic is logged without a hook", func(t *testing.T) {
 		l := check.CaptureLogs(t)
-		s := share.New("s", func(ctx context.Context, k string) (int, error) { panic("kaboom") })
+		s := share.New("s", func(context.Context, string) (int, error) { panic("kaboom") })
 		_, err := s.Do(t.Context(), "k")
 		check.PanicError(t, err, "s", "kaboom")
 		if l.Count() != 1 {
@@ -331,12 +331,12 @@ func TestShareFailures(t *testing.T) {
 
 	check.Bubble(t, "panic is reported even if the caller left", func(t *testing.T) {
 		var r check.Reports
-		s := share.New("s", func(ctx context.Context, k string) (int, error) {
+		s := share.New("s", func(ctx context.Context, _ string) (int, error) {
 			<-ctx.Done()
 			panic("late")
 		})
 		ctx, cancel := context.WithCancel(tick.WithHook(t.Context(), r.Hook()))
-		a := shareDo(s, ctx, "k")
+		a := shareDo(ctx, s, "k")
 		synctest.Wait()
 		cancel()
 		// The only caller cancels the call, so the panic still reaches it.
@@ -347,19 +347,19 @@ func TestShareFailures(t *testing.T) {
 	})
 
 	check.Bubble(t, "goexit reaches every caller", func(t *testing.T) {
-		s := share.New("s", func(ctx context.Context, k string) (int, error) {
+		s := share.New("s", func(context.Context, string) (int, error) {
 			time.Sleep(time.Second)
 			runtime.Goexit()
 			return 1, nil
 		})
-		a, b := shareDo(s, t.Context(), "k"), shareDo(s, t.Context(), "k")
+		a, b := shareDo(t.Context(), s, "k"), shareDo(t.Context(), s, "k")
 		check.Is(t, (<-a).err, tick.ErrGoexit)
 		check.Is(t, (<-b).err, tick.ErrGoexit)
 	})
 
 	check.Bubble(t, "a failed call is not remembered", func(t *testing.T) {
 		var calls atomic.Int32
-		s := share.New("s", func(ctx context.Context, k string) (int, error) {
+		s := share.New("s", func(context.Context, string) (int, error) {
 			if calls.Add(1) == 1 {
 				panic("first")
 			}
@@ -590,7 +590,7 @@ func TestShareGraph(t *testing.T) {
 }
 
 func ExampleShare() {
-	s := share.New("load", func(ctx context.Context, id string) (string, error) {
+	s := share.New("load", func(_ context.Context, id string) (string, error) {
 		return "user " + id, nil
 	})
 	// Callers that ask for the same id while a call runs share it.

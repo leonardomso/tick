@@ -14,7 +14,7 @@ import (
 func TestDocuments(t *testing.T) {
 	var documents []string
 	var tests strings.Builder
-	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(".", func(path string, _ fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err

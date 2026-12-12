@@ -43,7 +43,7 @@ func NewHook(traces trace.TracerProvider, metrics metric.MeterProvider) (*tick.H
 
 	return &tick.Hook{
 		TaskStart: func(ctx context.Context, task tick.TaskInfo) context.Context {
-			ctx, _ = tracer.Start(ctx, task.Name)
+			ctx, _ = tracer.Start(ctx, task.Name) //nolint:spancheck // TaskEnd ends it
 			active.Add(ctx, 1, metric.WithAttributes(attribute.String("tick.task", task.Name)))
 			return context.WithValue(ctx, startKey{}, time.Now())
 		},

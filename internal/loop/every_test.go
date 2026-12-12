@@ -1,4 +1,4 @@
-package tick_test
+package loop_test
 
 import (
 	"context"
@@ -25,13 +25,13 @@ func everyRun(ctx context.Context, interval time.Duration, policy tick.RestartPo
 	return err
 }
 
-// everyTimes calls f at the offsets it runs at, and ends after n calls. The
-// call i takes took(i).
-func everyTimes(t *testing.T, interval time.Duration, n int, took func(i int) time.Duration) []time.Duration {
+// everyTimes runs Every with an interval of 10s, and returns the times of the
+// first n calls. Call i takes took(i).
+func everyTimes(t *testing.T, n int, took func(i int) time.Duration) []time.Duration {
 	t.Helper()
 	start := time.Now()
 	var at []time.Duration
-	err := everyRun(t.Context(), interval, tick.RestartPolicy{}, func(context.Context) error {
+	err := everyRun(t.Context(), 10*time.Second, tick.RestartPolicy{}, func(context.Context) error {
 		i := len(at)
 		at = append(at, time.Since(start))
 		time.Sleep(took(i))
@@ -57,15 +57,15 @@ func TestEvery(t *testing.T) {
 	const s = time.Second
 
 	check.Bubble(t, "the first call is at once and the others are on the interval", func(t *testing.T) {
-		everyWant(t, everyTimes(t, 10*s, 4, func(int) time.Duration { return 0 }), 0, 10*s, 20*s, 30*s)
+		everyWant(t, everyTimes(t, 4, func(int) time.Duration { return 0 }), 0, 10*s, 20*s, 30*s)
 	})
 
 	check.Bubble(t, "the schedule does not drift when calls take time", func(t *testing.T) {
-		everyWant(t, everyTimes(t, 10*s, 4, func(int) time.Duration { return 3 * s }), 0, 10*s, 20*s, 30*s)
+		everyWant(t, everyTimes(t, 4, func(int) time.Duration { return 3 * s }), 0, 10*s, 20*s, 30*s)
 	})
 
 	check.Bubble(t, "a call that ends at the due time is not skipped", func(t *testing.T) {
-		everyWant(t, everyTimes(t, 10*s, 3, func(int) time.Duration { return 10 * s }), 0, 10*s, 20*s)
+		everyWant(t, everyTimes(t, 3, func(int) time.Duration { return 10 * s }), 0, 10*s, 20*s)
 	})
 
 	check.Bubble(t, "missed times are skipped, and the next call is at the next one ahead", func(t *testing.T) {
@@ -75,7 +75,7 @@ func TestEvery(t *testing.T) {
 			}
 			return 0
 		}
-		everyWant(t, everyTimes(t, 10*s, 3, took), 0, 30*s, 40*s)
+		everyWant(t, everyTimes(t, 3, took), 0, 30*s, 40*s)
 	})
 
 	check.Bubble(t, "a call that ends just after a due time waits for the next", func(t *testing.T) {
@@ -85,7 +85,7 @@ func TestEvery(t *testing.T) {
 			}
 			return 0
 		}
-		everyWant(t, everyTimes(t, 10*s, 2, took), 0, 20*s)
+		everyWant(t, everyTimes(t, 2, took), 0, 20*s)
 	})
 
 	check.Bubble(t, "calls never overlap", func(t *testing.T) {
@@ -322,25 +322,4 @@ func TestEveryRace(t *testing.T) {
 			t.Fatalf("%d reports", r.Count())
 		}
 	})
-}
-
-func ExampleEvery() {
-	n := 0
-	_, err := tick.Run(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
-		tick.Every(g, "heartbeat", 10*time.Millisecond, tick.RestartPolicy{}, func(context.Context) error {
-			n++
-			fmt.Println("beat", n)
-			if n == 3 {
-				return tick.ErrStop
-			}
-			return nil
-		})
-		return struct{}{}, nil
-	})
-	fmt.Println(err)
-	// Output:
-	// beat 1
-	// beat 2
-	// beat 3
-	// <nil>
 }

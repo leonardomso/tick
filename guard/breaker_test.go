@@ -425,9 +425,7 @@ func TestBreakerRace(t *testing.T) {
 		b := guard.NewBreaker(guard.BreakerPolicy{Failures: 3, Cooldown: time.Second})
 		var wg sync.WaitGroup
 		for i := range 64 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				for j := range 20 {
 					ctx, cancel := context.WithCancel(context.Background())
 					switch (i + j) % 5 {
@@ -456,7 +454,7 @@ func TestBreakerRace(t *testing.T) {
 					cancel()
 					time.Sleep(time.Duration(i%7) * 100 * time.Millisecond)
 				}
-			}()
+			})
 		}
 		wg.Wait()
 		// Whatever happened, the breaker still recovers.
@@ -492,8 +490,8 @@ func TestBreakerTrialThatNeverRan(t *testing.T) {
 		release := make(chan struct{})
 		done := make(chan error)
 		go func() {
-			_, err := b.Wrap(func(context.Context) (int, error) { <-release; return 1, nil })(t.Context())
-			done <- err
+			_, trialErr := b.Wrap(func(context.Context) (int, error) { <-release; return 1, nil })(t.Context())
+			done <- trialErr
 		}()
 		synctest.Wait()
 		_, err = b.Wrap(check.Value(1))(t.Context())

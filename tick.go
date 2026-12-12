@@ -2,8 +2,14 @@ package tick
 
 import (
 	"context"
+	"iter"
+	"time"
 
 	"github.com/leonardomso/tick/internal/core"
+	"github.com/leonardomso/tick/internal/group"
+	"github.com/leonardomso/tick/internal/loop"
+	"github.com/leonardomso/tick/internal/race"
+	"github.com/leonardomso/tick/internal/stream"
 )
 
 // Limit is the largest number of tasks that run at the same time. It must be at
@@ -98,4 +104,193 @@ var (
 	// ErrGoexit is in the error of a task that called [runtime.Goexit] instead
 	// of returning. testing.T.FailNow does this.
 	ErrGoexit = core.ErrGoexit
+
+	// ErrStop is returned by the function of a [Loop] to end the loop without an
+	// error.
+	ErrStop = loop.ErrStop
 )
+
+// Group starts tasks. [Run] and [RunAll] create it; the zero value is not
+// usable. Its methods are safe for concurrent use.
+type Group group.Group
+
+func (g *Group) engine() *group.Group { return (*group.Group)(g) }
+
+// Go starts f as a task and returns at once. It blocks while the group is at
+// its limit. If the context of the group ends first, f never runs. The returned
+// task then already has its error, which matches [ErrNotStarted].
+//
+// The name appears in panics and in the [Hook].
+//
+// A task may call Go on its own group, but read about limits in the package
+// documentation first. Go panics after Run has waited for the tasks. So it also
+// panics in a cleanup.
+func (g *Group) Go[T any](name string, f func(context.Context) (T, error)) *Task[T] {
+	return g.engine().Go(name, f)
+}
+
+// Cleanup registers f to run after all tasks have ended, also after a failure
+// or a panic. Cleanups run one at a time, the last one first. An error or a
+// panic in one does not stop the others.
+//
+// The context of f has the values of the context of the group, but it never
+// ends. Cleanup panics if Run has already returned.
+func (g *Group) Cleanup(name string, f func(context.Context) error) {
+	g.engine().Cleanup(name, f)
+}
+
+// Run calls f with a new group, waits for every task of the group, and returns
+// the result of f.
+//
+// The first failure, of a task or of f, cancels the context of the group. Run
+// returns that failure, even if f handled it. If f returns an error that wraps
+// the first failure, Run returns the error of f. Run also adds any later panic
+// and the errors of cleanups.
+//
+// If ctx ends and cuts work, the error matches ctx.Err() and [context.Cause].
+// Work that finished in spite of it is not an error.
+//
+// If f panics, Run waits for the tasks and returns a [PanicError]. If f or a
+// cleanup calls [runtime.Goexit], Run cannot return. If a task has panicked
+// too, Run then raises that panic again, so that it is not lost.
+//
+// Run panics if limit is below 1.
+func Run[R any](ctx context.Context, limit Limit, f func(*Group) (R, error)) (R, error) {
+	return group.Run(ctx, int(limit), func(g *group.Group) (R, error) { return f((*Group)(g)) })
+}
+
+// RunAll is like [Run], but a failure does not cancel the other tasks. It
+// returns every error, combined with [errors.Join]. A panic is a bug and not an
+// expected failure, so it still cancels the group at once.
+func RunAll[R any](ctx context.Context, limit Limit, f func(*Group) (R, error)) (R, error) {
+	return group.RunAll(ctx, int(limit), func(g *group.Group) (R, error) { return f((*Group)(g)) })
+}
+
+// Map calls f for each item, at most limit at a time. It returns the results in
+// the order of items.
+//
+// The first failure or panic cancels the other calls. Map then returns nil and
+// the error, as [Run] does. If ctx has already ended and there are items, no
+// call starts and the error matches [ErrNotStarted].
+//
+// To let every item finish and collect all the errors, use [RunAll] with one
+// task for each item.
+func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f func(context.Context, T) (R, error)) ([]R, error) {
+	return group.Map(ctx, int(limit), name, items, f)
+}
+
+// Stream is like [Map] for a sequence of unknown length. When you range over
+// the result, it calls f for each item of items, at most limit at a time. It
+// yields the results in the order of items.
+//
+// Nothing starts before the range begins. If you range again, Stream reads
+// items again from the start. Each range has its own calls and its own limit.
+//
+// # Memory
+//
+// At most limit results are unread at any time. This count includes results
+// that f still computes. Stream takes the next item only when there is room for
+// its result. So a slow reader slows the input down, and an endless sequence
+// uses a fixed amount of memory. If the next result in order is ready, the
+// reader gets it, even while items blocks.
+//
+// # Failures
+//
+// The first failure in order ends the stream. The reader gets the results
+// before it, then the zero value with the error, and then nothing.
+//
+// The order is that of items, not of time. Suppose that item 5 fails while item
+// 3 still runs. The reader first gets the result of item 3, and then the error
+// of item 5. If item 3 fails too, the reader gets only that error. So what the
+// reader sees does not depend on timing. Items after a failure do not start.
+// Calls that already run are canceled when the stream ends.
+//
+// A panic in f or in items is different, because it cancels the other calls at
+// once. The reader gets it as a [PanicError] with the name name[i], after the
+// results that come before it in order. A call that the panic cut has no
+// result, so the reader gets the panic in its place. If the reader does not see
+// the panic, the [Hook] gets it. This happens if the reader left the loop, or
+// got an earlier failure first.
+//
+// # The end
+//
+// When you leave the loop, Stream cancels the calls and waits for them. This is
+// also true for a panic or [runtime.Goexit] in the loop. Then the range
+// returns. Stream also waits for items, which runs on its own goroutine. So
+// items must end when ctx does.
+//
+// If ctx ends and cuts work, the last error matches ctx.Err() and
+// [context.Cause]. If items has no more items at that moment, the work is
+// complete and there is no error.
+//
+// The hook sees each item under name. Stream panics if limit is below 1, when
+// you call it and not later in the range.
+func Stream[T, R any](ctx context.Context, limit Limit, name string, items iter.Seq[T], f func(context.Context, T) (R, error)) iter.Seq2[R, error] {
+	return stream.New(ctx, int(limit), name, items, f)
+}
+
+// Race starts the tasks in order, at most limit at a time, and returns the
+// first success. That success cancels the other tasks. Race returns only after
+// they have all ended. A task that still waits for a free slot then never
+// starts.
+//
+// If every task fails, Race returns all the errors in the order of tasks,
+// joined with [errors.Join]. If ctx ends first, the result matches ctx.Err()
+// and [context.Cause]. It matches [ErrNotStarted] only if none of the tasks
+// ran.
+//
+// A panic before a success cancels the other tasks at once, and Race returns
+// it. A panic after a success can come from a task that was still running. It
+// goes to the Panicked function of the [Hook], because it is not certain that
+// somebody reads it. In panics the tasks have the names name[0], name[1] and so
+// on. The [Hook] sees name.
+//
+// Race panics if limit is below 1 or if there are no tasks.
+func Race[T any](ctx context.Context, limit Limit, name string, tasks ...func(context.Context) (T, error)) (T, error) {
+	return race.Run(ctx, int(limit), name, tasks...)
+}
+
+// RestartPolicy says how a [Loop] continues after a panic.
+type RestartPolicy struct {
+	// MaxPanics is how many panics the loop survives. The next one fails the
+	// group. 0 means that the first panic does.
+	MaxPanics int
+	// Backoff is the wait after a panic.
+	Backoff Backoff
+	// ResetAfter sets the count of panics back to 0 when this much time has
+	// passed since the last one. 0 means never.
+	ResetAfter time.Duration
+}
+
+// Loop starts a task in g that calls f again and again. It stops when the
+// context of g ends, or when f returns [ErrStop]. Both are a normal end.
+//
+// If f panics, Loop reports the panic to the [Hook] or the log, waits for the
+// backoff, and continues. After too many panics it fails the group. Any other
+// error of f fails the group at once, as for every task. If you expect some
+// errors, wrap f with guard.Retry.
+//
+// A loop holds one slot of the group until it ends, so the limit must have room
+// for it. Loop does not wait between calls, so f must block until it has work.
+// The [Hook] sees each call of f as a task.
+//
+// Loop panics if policy.MaxPanics is below 0.
+func Loop(g *Group, name string, policy RestartPolicy, f func(context.Context) error) {
+	loop.Run(g.engine(), name, loop.Policy(policy), f)
+}
+
+// Every is like [Loop], but calls f at a fixed interval. The first call is at
+// once. The later calls are due at start + n*interval. So the schedule stays
+// exact, however long f takes.
+//
+// Calls never overlap. If a call runs past the next due time, Every skips the
+// times that it missed. The next call is at the next due time. After a panic,
+// the next call is at the first due time after the backoff.
+//
+// Everything else is the same as for [Loop]: ErrStop, a cancel, other errors,
+// the count of panics, the reports, and the slot of the group.
+//
+// Every panics if interval is 0 or below, or if policy.MaxPanics is below 0.
+func Every(g *Group, name string, interval time.Duration, policy RestartPolicy, f func(context.Context) error) {
+	loop.Every(g.engine(), name, interval, loop.Policy(policy), f)
+}

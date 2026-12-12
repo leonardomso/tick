@@ -147,6 +147,7 @@ func (b *Breaker) admit() (epoch uint64, ok bool) {
 		b.state = breakerTrial
 		b.epoch++
 		return b.epoch, true
+	case breakerTrial: // refuse the others
 	}
 	return 0, false
 }
@@ -168,7 +169,9 @@ func (b *Breaker) settle(epoch uint64, outcome breakerOutcome) {
 			if b.failures >= b.policy.Failures {
 				b.trip()
 			}
+		case breakerIgnored: // the count stays
 		}
+	case breakerOpen: // no call runs in this epoch
 	case breakerTrial:
 		b.epoch++
 		switch outcome {

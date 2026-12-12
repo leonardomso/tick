@@ -1,4 +1,4 @@
-package tick_test
+package combine_test
 
 import (
 	"context"
@@ -220,7 +220,9 @@ func TestShutdownWithEndedContext(t *testing.T) {
 }
 
 func TestEveryShutdownReportsACut(t *testing.T) {
-	type shutdowner interface{ Shutdown(context.Context) error }
+	type shutdowner interface {
+		Shutdown(ctx context.Context) error
+	}
 	cutTwice := func(t *testing.T, s shutdowner) {
 		patient := make(chan error, 1)
 		go func() { patient <- s.Shutdown(context.Background()) }()

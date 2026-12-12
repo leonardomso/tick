@@ -32,7 +32,7 @@ func Delay(b Backoff, n int) time.Duration {
 		}
 		d *= 2
 	}
-	return d - rand.N(d/2+1)
+	return d - rand.N(d/2+1) //nolint:gosec // only spreads the load
 }
 
 // Sleep waits for d, and reports false if ctx ended.

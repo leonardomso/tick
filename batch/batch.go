@@ -223,7 +223,7 @@ func (w *worker[T, R]) Work(struct{}) {
 }
 
 // Ended has nothing to do.
-func (w *worker[T, R]) Ended() {} // next has already counted it
+func (*worker[T, R]) Ended() {} // next has already counted it
 
 // next returns the batch to run, or nil if this goroutine must end.
 func (b *Batcher[T, R]) next() *batch[T, R] {
@@ -290,6 +290,7 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 	core.Exec(ctx, c.hook, b.name, core.Single, func(ctx context.Context) ([]R, error) {
 		results, err := b.f(ctx, c.items)
 		if err == nil && len(results) != len(c.items) {
+			//nolint:err113 // a bug in f, so nobody can act on it
 			err = fmt.Errorf("tick: batch %q returned %d results for %d items", b.name, len(results), len(c.items))
 		}
 		return results, err

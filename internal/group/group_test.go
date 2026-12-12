@@ -1,4 +1,4 @@
-package tick_test
+package group_test
 
 import (
 	"context"
@@ -284,7 +284,7 @@ func TestRunCancel(t *testing.T) {
 		for range 200 {
 			_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
 				g.Go("bad", check.Failure(check.ErrBoom))
-				g.Go("late", func(ctx context.Context) (check.None, error) { t.Error("ran"); return check.None{}, nil })
+				g.Go("late", func(_ context.Context) (check.None, error) { t.Error("ran"); return check.None{}, nil })
 				return check.None{}, nil
 			})
 			check.Is(t, err, check.ErrBoom)
@@ -737,7 +737,7 @@ func TestPanicWithGoexitInRun(t *testing.T) {
 				})
 				return
 			}
-			cmd := exec.Command(os.Args[0], "-test.run=^TestPanicWithGoexitInRun$/^"+where+"$")
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPanicWithGoexitInRun$/^"+where+"$")
 			cmd.Env = append(os.Environ(), "TICK_CRASH=1")
 			out, err := cmd.CombinedOutput()
 			if err == nil || !strings.Contains(string(out), "do not lose this") {
@@ -745,51 +745,4 @@ func TestPanicWithGoexitInRun(t *testing.T) {
 			}
 		})
 	}
-}
-
-func ExampleRun() {
-	loadUser := func(context.Context) (string, error) { return "Ada", nil }
-	loadVisits := func(context.Context) (int, error) { return 3, nil }
-
-	report, err := tick.Run(context.Background(), 8, func(g *tick.Group) (string, error) {
-		user := g.Go("load-user", loadUser)       // *tick.Task[string]
-		visits := g.Go("load-visits", loadVisits) // *tick.Task[int]
-
-		u, err := user.Wait()
-		if err != nil {
-			return "", err
-		}
-		v, err := visits.Wait()
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s: %d visits", u, v), nil
-	})
-	fmt.Println(report, err)
-	// Output: Ada: 3 visits <nil>
-}
-
-func ExampleRun_panic() {
-	_, err := tick.Run(context.Background(), 2, func(g *tick.Group) (int, error) {
-		return g.Go("divide", func(context.Context) (int, error) { panic("division by zero") }).Wait()
-	})
-	if p, ok := errors.AsType[*tick.PanicError](err); ok {
-		fmt.Println(p.Task, "/", p.Value)
-	}
-	// Output: divide / division by zero
-}
-
-func ExampleRunAll() {
-	_, err := tick.RunAll(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
-		for _, name := range []string{"a", "b"} {
-			g.Go("check", func(context.Context) (struct{}, error) {
-				return struct{}{}, fmt.Errorf("%s is down", name)
-			})
-		}
-		return struct{}{}, nil
-	})
-	fmt.Println(err)
-	// Output:
-	// a is down
-	// b is down
 }

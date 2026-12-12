@@ -162,7 +162,7 @@ func (r *RateLimiter) ready(now int64) bool {
 func (r *RateLimiter) turn(now int64, ahead uint64) int64 {
 	base, n := r.slot(now)
 	base, n = r.advance(base, n, ahead)
-	return r.at(base, n, -int64(r.credit))
+	return r.at(base, n, -int64(r.credit)) //nolint:gosec // burst is an int, so credit fits
 }
 
 // take records a start at now. The caller holds r.mu.
@@ -181,7 +181,7 @@ func (r *RateLimiter) slot(now int64) (base int64, n uint64) {
 }
 
 // advance moves the slot by k starts.
-func (r *RateLimiter) advance(base int64, n, k uint64) (int64, uint64) {
+func (r *RateLimiter) advance(base int64, n, k uint64) (newBase int64, newN uint64) {
 	n += k // k is a queue length, so this cannot overflow n < count <= MaxInt64
 	periods, n := n/r.count, n%r.count
 	hi, lo := bits.Mul64(periods, r.per)
@@ -196,7 +196,7 @@ func (r *RateLimiter) advance(base int64, n, k uint64) (int64, uint64) {
 func (r *RateLimiter) at(base int64, n uint64, shift int64) int64 {
 	if shift < 0 {
 		// Both are below 2^63, so the difference fits.
-		s := int64(n) - int64(uint64(-shift))
+		s := int64(n) - int64(uint64(-shift)) //nolint:gosec // see above
 		if s >= 0 {
 			return core.AddSaturated(base, r.span(uint64(s), false))
 		}

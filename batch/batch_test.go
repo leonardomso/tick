@@ -146,7 +146,9 @@ func TestBatcher(t *testing.T) {
 		}{
 			{"error", func(context.Context, []int) ([]int, error) { return nil, check.ErrBoom }, func(err error) { check.Is(t, err, check.ErrBoom) }},
 			{"panic", func(context.Context, []int) ([]int, error) { panic("p") }, func(err error) { check.PanicError(t, err, "b", "p") }},
-			{"goexit", func(context.Context, []int) ([]int, error) { runtime.Goexit(); return nil, nil }, func(err error) { check.Is(t, err, tick.ErrGoexit) }},
+			{"goexit", func(context.Context, []int) ([]int, error) { runtime.Goexit(); return nil, nil }, func(err error) {
+				check.Is(t, err, tick.ErrGoexit)
+			}},
 			{"short", func(context.Context, []int) ([]int, error) { return []int{1}, nil }, func(err error) {
 				if err == nil {
 					t.Error("a missing result was not noticed")

@@ -112,7 +112,7 @@ func ReportAll(ctx context.Context, hook *Hook, err error) {
 // runtime.Goexit: the deferred calls that remain still run then.
 func ReportEach(ctx context.Context, hook *Hook, panics iter.Seq[*PanicError]) {
 	for _, p := range slices.Backward(slices.Collect(panics)) {
-		defer hook.report(ctx, p)
+		defer hook.report(ctx, p) //nolint:revive,gocritic // all of them must run, also after a Goexit
 	}
 }
 

@@ -1,4 +1,6 @@
-package tick
+// Package group runs tasks that end together. It is the engine of tick.Run, and of
+// all the parts that run on a group.
+package group
 
 import (
 	"context"
@@ -11,12 +13,11 @@ import (
 	"github.com/leonardomso/tick/internal/core"
 )
 
-// Group starts tasks. [Run] and [RunAll] create it; the zero value is not
-// usable. Its methods are safe for concurrent use.
+// Group starts tasks. [Run], [RunAll] and [New] create it.
 type Group struct {
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
-	hook    *Hook
+	hook    *core.Hook
 	limit   int64
 	collect bool // RunAll
 
@@ -40,8 +41,8 @@ type Group struct {
 
 // runner is a groupTask of any result type, or a helperTask.
 type runner interface {
-	run(*Group)
-	refuse(*Group) // instead of run, if the context ended first
+	run(g *Group)
+	refuse(g *Group) // instead of run, if the context ended first
 }
 
 type cleanup struct {
@@ -49,36 +50,19 @@ type cleanup struct {
 	f    func(context.Context) error
 }
 
-// Run calls f with a new group, waits for every task of the group, and returns
-// the result of f.
-//
-// The first failure, of a task or of f, cancels the context of the group. Run
-// returns that failure, even if f handled it. If f returns an error that wraps
-// the first failure, Run returns the error of f. Run also adds any later panic
-// and the errors of cleanups.
-//
-// If ctx ends and cuts work, the error matches ctx.Err() and [context.Cause].
-// Work that finished in spite of it is not an error.
-//
-// If f panics, Run waits for the tasks and returns a [PanicError]. If f or a
-// cleanup calls [runtime.Goexit], Run cannot return. If a task has panicked
-// too, Run then raises that panic again, so that it is not lost.
-//
-// Run panics if limit is below 1.
-func Run[R any](ctx context.Context, limit Limit, f func(*Group) (R, error)) (R, error) {
+// Run is tick.Run.
+func Run[R any](ctx context.Context, limit int, f func(*Group) (R, error)) (R, error) {
 	return run(ctx, limit, false, "Run", f)
 }
 
-// RunAll is like [Run], but a failure does not cancel the other tasks. It
-// returns every error, combined with [errors.Join]. A panic is a bug and not an
-// expected failure, so it still cancels the group at once.
-func RunAll[R any](ctx context.Context, limit Limit, f func(*Group) (R, error)) (R, error) {
+// RunAll is tick.RunAll.
+func RunAll[R any](ctx context.Context, limit int, f func(*Group) (R, error)) (R, error) {
 	return run(ctx, limit, true, "RunAll", f)
 }
 
-func run[R any](ctx context.Context, limit Limit, collect bool, name string, f func(*Group) (R, error)) (result R, err error) {
-	core.CheckLimit(int(limit))
-	g := newGroup(ctx, int64(limit), collect)
+func run[R any](ctx context.Context, limit int, collect bool, name string, f func(*Group) (R, error)) (result R, err error) {
+	core.CheckLimit(limit)
+	g := New(ctx, limit, collect)
 	returned := false
 	defer func() {
 		goexit := false
@@ -95,12 +79,12 @@ func run[R any](ctx context.Context, limit Limit, collect bool, name string, f f
 			// f or a cleanup called runtime.Goexit, so the error will not reach
 			// the caller. A panic must not be lost with it.
 			// One that only canceled ctx is returned elsewhere.
-			err := g.result()
-			for p := range core.NewPanics(ctx, err) {
-				panic(fmt.Sprintf("%v\n\n%s", err, p.Stack))
+			all := g.result()
+			for p := range core.NewPanics(ctx, all) {
+				panic(fmt.Sprintf("%v\n\n%s", all, p.Stack))
 			}
 		}()
-		err = g.finish(err)
+		err = g.Finish(err)
 		finished = true
 	}()
 	result, err = f(g)
@@ -108,10 +92,12 @@ func run[R any](ctx context.Context, limit Limit, collect bool, name string, f f
 	return result, err
 }
 
-func newGroup(ctx context.Context, limit int64, collect bool) *Group {
+// New returns a group whose owner calls [Group.Leave] or [Group.Finish] itself. It
+// is for code that cannot use Run. collect is the behavior of RunAll.
+func New(ctx context.Context, limit int, collect bool) *Group {
 	g := &Group{
 		hook:    core.HookFrom(ctx),
-		limit:   limit,
+		limit:   int64(limit),
 		collect: collect,
 		tasks:   make(chan runner),
 	}
@@ -121,13 +107,26 @@ func newGroup(ctx context.Context, limit int64, collect bool) *Group {
 	return g
 }
 
-// finish waits for the tasks, runs the cleanups and returns the final error.
-func (g *Group) finish(err error) error {
+// Context is the context of the tasks.
+func (g *Group) Context() context.Context { return g.ctx }
+
+// Hook is the hook of the group, or nil.
+func (g *Group) Hook() *core.Hook { return g.hook }
+
+// Cancel cancels the tasks with a cause.
+func (g *Group) Cancel(cause error) { g.cancel(cause) }
+
+// Enter makes the group wait for one more user, until that user calls
+// [Group.Leave]. The caller must be a user of the group itself.
+func (g *Group) Enter() { g.gate.Enter() }
+
+// Finish waits for the tasks, runs the cleanups and returns the final error.
+func (g *Group) Finish(err error) error {
 	if err != nil {
 		g.failBody(err)
 	}
 	g.ending.Store(true)
-	g.leave()
+	g.Leave()
 	g.workers.Wait()
 	defer g.cancel(nil) // deferred, since a cleanup may call runtime.Goexit
 	g.runCleanups()
@@ -147,29 +146,22 @@ func (g *Group) result() error {
 	return errors.Join(errs...)
 }
 
-// Go starts f as a task and returns at once. It blocks while the group is at
-// its limit. If the context of the group ends first, f never runs. The returned
-// task then already has its error, which matches [ErrNotStarted].
-//
-// The name appears in panics and in the [Hook].
-//
-// A task may call Go on its own group, but read about limits in the package
-// documentation first. Go panics after Run has waited for the tasks. So it also
-// panics in a cleanup.
-func (g *Group) Go[T any](name string, f func(context.Context) (T, error)) *Task[T] {
-	return start(g, name, core.Single, f)
+// Go is the method Go of tick.Group.
+func (g *Group) Go[T any](name string, f func(context.Context) (T, error)) *core.Task[T] {
+	return Start(g, name, core.Single, f)
 }
 
-func start[T any](g *Group, name string, index int, f func(context.Context) (T, error)) *Task[T] {
+// Start is like Go, for item index of a task.
+func Start[T any](g *Group, name string, index int, f func(context.Context) (T, error)) *core.Task[T] {
 	t := &groupTask[T]{name: name, index: index, f: f}
 	g.add(name, t)
 	return &t.Task
 }
 
-// spawn starts code of tick itself, which runs the functions of the caller
+// Spawn starts code of tick itself, which runs the functions of the caller
 // through core.Exec. The hook does not see it. f stores its error in *err,
 // because a function of the caller can end the goroutine before f returns.
-func (g *Group) spawn(name string, f func(ctx context.Context, err *error)) {
+func (g *Group) Spawn(name string, f func(ctx context.Context, err *error)) {
 	g.add(name, &helperTask{name: name, f: f})
 }
 
@@ -179,7 +171,7 @@ func (g *Group) add(name string, t runner) {
 	}
 	if !g.submit(t) {
 		t.refuse(g)
-		g.leave()
+		g.Leave()
 	}
 }
 
@@ -251,9 +243,9 @@ func (w *groupWorker) Work(first runner) {
 // Ended lets Run return.
 func (w *groupWorker) Ended() { w.workers.Done() }
 
-// leave closes the group once f and all tasks are done. Nobody can send on
+// Leave closes the group once f and all tasks are done. Nobody can send on
 // tasks at that point, because every sender has entered the gate.
-func (g *Group) leave() {
+func (g *Group) Leave() {
 	if g.gate.Leave() {
 		close(g.tasks)
 		g.workers.Done()
@@ -262,14 +254,15 @@ func (g *Group) leave() {
 
 // groupTask is the task and all it needs to run, in one allocation.
 type groupTask[T any] struct {
-	Task[T]
+	core.Task[T]
+
 	name  string
 	index int
 	f     func(context.Context) (T, error)
 }
 
 func (t *groupTask[T]) run(g *Group) {
-	defer g.leave()
+	defer g.Leave()
 	// The context can end while the task is handed over. It must not start then.
 	if g.ctx.Err() != nil {
 		t.refuse(g)
@@ -282,7 +275,7 @@ func (t *groupTask[T]) run(g *Group) {
 func (t *groupTask[T]) settle(g *Group) {
 	t.f = nil // the caller may keep the task; do not keep what f captured
 	if err := core.ErrorOf(&t.Task); err != nil {
-		g.fail(err) // before finish, so that a waiter sees the canceled group
+		g.Fail(err) // before finish, so that a waiter sees the canceled group
 	}
 	core.Finish(&t.Task)
 }
@@ -292,14 +285,14 @@ func (t *groupTask[T]) refuse(g *Group) {
 	t.settle(g)
 }
 
-// helperTask runs code of tick; see spawn.
+// helperTask runs code of tick; see Spawn.
 type helperTask struct {
 	name string
 	f    func(ctx context.Context, err *error)
 }
 
 func (t *helperTask) run(g *Group) {
-	defer g.leave()
+	defer g.Leave()
 	if g.ctx.Err() != nil {
 		t.refuse(g)
 		return
@@ -307,23 +300,23 @@ func (t *helperTask) run(g *Group) {
 	var err error
 	defer func() {
 		if err != nil {
-			g.fail(err)
+			g.Fail(err)
 		}
 	}()
 	t.f(g.ctx, &err)
 }
 
-func (t *helperTask) refuse(g *Group) { g.fail(core.NotStarted(t.name, core.Canceled(g.ctx))) }
+func (t *helperTask) refuse(g *Group) { g.Fail(core.NotStarted(t.name, core.Canceled(g.ctx))) }
 
-// fail records the error of a task, and cancels the group if needed.
-func (g *Group) fail(err error) {
+// Fail records the error of a task, and cancels the group if needed.
+func (g *Group) Fail(err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record(err)
 }
 
-// hasFailed reports whether the group has recorded a failure.
-func (g *Group) hasFailed() bool {
+// HasFailed reports whether the group has recorded a failure.
+func (g *Group) HasFailed() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.errs) > 0
@@ -370,22 +363,18 @@ func (g *Group) failBody(err error) {
 		g.cut = core.CanceledAs(g.ctx, err)
 		return
 	}
-	if !errors.Is(err, ErrNotStarted) { // that one wraps the failure as its cause only
+	if !errors.Is(err, core.ErrNotStarted) { // that one wraps the failure as its cause only
 		rest := slices.DeleteFunc(slices.Clone(g.errs), func(e error) bool { return errors.Is(err, e) })
 		if len(rest) < len(g.errs) {
-			g.errs = append(rest, err)
+			rest = append(rest, err)
+			g.errs = rest
 			return
 		}
 	}
 	g.record(err)
 }
 
-// Cleanup registers f to run after all tasks have ended, also after a failure
-// or a panic. Cleanups run one at a time, the last one first. An error or a
-// panic in one does not stop the others.
-//
-// The context of f has the values of the context of the group, but it never
-// ends. Cleanup panics if Run has already returned.
+// Cleanup is the method Cleanup of tick.Group.
 func (g *Group) Cleanup(name string, f func(context.Context) error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

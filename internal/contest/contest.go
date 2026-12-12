@@ -33,7 +33,7 @@ type Contest[T any] struct {
 // and are named name[i] in errors.
 func (c *Contest[T]) Open(parent context.Context, name string) {
 	c.parent, c.hook, c.name = parent, core.HookFrom(parent), name
-	c.ctx, c.cancel = context.WithCancel(parent)
+	c.ctx, c.cancel = context.WithCancel(parent) //nolint:gosec // Cancel calls it
 }
 
 // Cancel ends the context of the copies. It must be called at the end, too, to

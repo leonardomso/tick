@@ -22,7 +22,7 @@ A `Share` is not a cache. It forgets the result when the call ends.
 ## Example
 
 ```go
-s := share.New("load", func(ctx context.Context, id string) (string, error) {
+s := share.New("load", func(_ context.Context, id string) (string, error) {
 	return "user " + id, nil
 })
 // Callers that ask for the same id while a call runs share it.

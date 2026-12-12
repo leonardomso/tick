@@ -1,4 +1,4 @@
-package tick
+package group
 
 import (
 	"context"
@@ -7,17 +7,9 @@ import (
 	"github.com/leonardomso/tick/internal/core"
 )
 
-// Map calls f for each item, at most limit at a time. It returns the results in
-// the order of items.
-//
-// The first failure or panic cancels the other calls. Map then returns nil and
-// the error, as [Run] does. If ctx has already ended and there are items, no
-// call starts and the error matches [ErrNotStarted].
-//
-// To let every item finish and collect all the errors, use [RunAll] with one
-// task for each item.
-func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f func(context.Context, T) (R, error)) ([]R, error) {
-	core.CheckLimit(int(limit))
+// Map is tick.Map.
+func Map[T, R any](ctx context.Context, limit int, name string, items []T, f func(context.Context, T) (R, error)) ([]R, error) {
+	core.CheckLimit(limit)
 	if len(items) == 0 {
 		return []R{}, nil
 	}
@@ -31,7 +23,7 @@ func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f f
 		// next one only while items remain, so that a short job does not wake
 		// workers that would find nothing to do.
 		var next, workers atomic.Int64
-		highest := int64(min(int(limit), len(items)))
+		highest := int64(min(limit, len(items)))
 		var work func(context.Context, *error)
 		work = func(ctx context.Context, err *error) {
 			var i int
@@ -45,12 +37,12 @@ func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f f
 					return
 				}
 				if first && i+1 < len(items) && workers.Add(1) < highest {
-					g.spawn(name, work)
+					g.Spawn(name, work)
 				}
 				core.Exec(ctx, g.hook, name, i, call, &results[i], err)
 			}
 		}
-		g.spawn(name, work)
+		g.Spawn(name, work)
 		return struct{}{}, nil
 	})
 	if err != nil {

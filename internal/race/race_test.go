@@ -1,4 +1,4 @@
-package tick_test
+package race_test
 
 import (
 	"context"
@@ -355,17 +355,4 @@ func TestRacePanicBesideARefusal(t *testing.T) {
 		check.PanicError(t, err, "r[1]", "hook")
 		check.NotIs(t, err, tick.ErrNotStarted)
 	})
-}
-
-func ExampleRace() {
-	// Ask two replicas, and use the first answer. The slower one is canceled.
-	slow := func(ctx context.Context) (string, error) {
-		<-ctx.Done()
-		return "", ctx.Err()
-	}
-	fast := func(context.Context) (string, error) { return "from replica b", nil }
-
-	answer, err := tick.Race(context.Background(), 2, "replica", slow, fast)
-	fmt.Println(answer, err)
-	// Output: from replica b <nil>
 }

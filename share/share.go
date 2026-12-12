@@ -211,7 +211,7 @@ type nodeKey struct{}
 
 // graph guards every node. Only a call that asks for another call
 // takes it. It is taken after Share.mu.
-var graph sync.Mutex
+var graph sync.Mutex //nolint:gochecknoglobals // a cycle can go through several Shares
 
 // wait records that n waits for target. It reports false, and records nothing,
 // if target already waits for n, directly or through others.

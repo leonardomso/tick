@@ -20,11 +20,12 @@ import (
 
 type countLog struct {
 	slog.Handler
+
 	n atomic.Int64
 }
 
-func (l *countLog) Enabled(context.Context, slog.Level) bool { return true }
-func (l *countLog) Handle(_ context.Context, r slog.Record) error {
+func (*countLog) Enabled(context.Context, slog.Level) bool { return true }
+func (l *countLog) Handle(_ context.Context, r slog.Record) error { //nolint:gocritic // slog.Handler asks for it
 	if r.Message == "tick: task panicked" {
 		l.n.Add(1)
 	}
@@ -120,7 +121,11 @@ func TestHookDetails(t *testing.T) {
 		if m.Unit != "s" {
 			t.Errorf("unit %q, want s", m.Unit)
 		}
-		for _, p := range m.Data.(metricdata.Histogram[float64]).DataPoints {
+		histogram, ok := m.Data.(metricdata.Histogram[float64])
+		if !ok {
+			t.Fatalf("the duration is a %T, want a histogram", m.Data)
+		}
+		for _, p := range histogram.DataPoints {
 			name, _ := p.Attributes.Value(attribute.Key("tick.task"))
 			outcome, _ := p.Attributes.Value(attribute.Key("tick.outcome"))
 			outcomes[name.AsString()] = outcome.AsString()

@@ -73,7 +73,7 @@ func (d *Drain) Await(ctx context.Context, owner string, closed error, interrupt
 	case !d.cut.Load():
 		return nil
 	case ctx.Err() == nil: // another Shutdown did it
-		return fmt.Errorf("tick: %s was stopped before it was done", owner)
+		return fmt.Errorf("tick: %s was stopped before it was done", owner) //nolint:err113 // there is no cause to match
 	}
 	return fmt.Errorf("tick: %s was stopped before it was done: %w", owner, Canceled(ctx))
 }

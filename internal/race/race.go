@@ -1,0 +1,42 @@
+// Package race returns the first success of several tasks.
+package race
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	"github.com/leonardomso/tick/internal/contest"
+	"github.com/leonardomso/tick/internal/core"
+)
+
+// Run is tick.Race.
+func Run[T any](ctx context.Context, limit int, name string, tasks ...func(context.Context) (T, error)) (T, error) {
+	core.CheckLimit(limit)
+	if len(tasks) == 0 {
+		panic(fmt.Sprintf("tick: Race(%q) needs at least one task", name))
+	}
+	c := &contest.Contest[T]{}
+	c.Open(ctx, name)
+	defer c.Cancel()
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, min(limit, len(tasks)))
+	for i, task := range tasks {
+		select {
+		case slots <- struct{}{}:
+		case <-c.Over():
+		}
+		if !c.Begin() {
+			for ; i < len(tasks); i++ {
+				c.Skip(i)
+			}
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			c.Run(i, task)
+		})
+	}
+	wg.Wait()
+	return c.Result()
+}

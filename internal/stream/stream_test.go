@@ -1,4 +1,4 @@
-package tick_test
+package stream_test
 
 import (
 	"context"
@@ -354,7 +354,7 @@ func TestStreamPanicInItems(t *testing.T) {
 		}
 		start := time.Now()
 		var sawCancel time.Duration
-		seq := tick.Stream(context.Background(), 4, "p", items, func(ctx context.Context, n int) (int, error) {
+		seq := tick.Stream(context.Background(), 4, "p", items, func(ctx context.Context, _ int) (int, error) {
 			<-ctx.Done()
 			sawCancel = time.Since(start)
 			return 0, ctx.Err()
@@ -677,7 +677,7 @@ func TestStreamRace(t *testing.T) {
 			stopAt, cancelAt := rng.IntN(80), rng.IntN(80)
 			limit := tick.Limit(1 + rng.IntN(5))
 			var running atomic.Int64
-			f := func(ctx context.Context, n int) (int, error) {
+			f := func(_ context.Context, n int) (int, error) {
 				if running.Add(1) > int64(limit) {
 					t.Error("over the limit")
 				}
@@ -810,27 +810,4 @@ func TestStreamAfterTheReaderLeft(t *testing.T) {
 			t.Fatalf("%d reports, want none", panics.Load())
 		}
 	})
-}
-
-func ExampleStream() {
-	words := func(yield func(string) bool) {
-		for _, w := range []string{"one", "three", "seven"} {
-			if !yield(w) {
-				return
-			}
-		}
-	}
-	length := func(_ context.Context, w string) (int, error) { return len(w), nil }
-
-	for n, err := range tick.Stream(context.Background(), 2, "length", words, length) {
-		if err != nil {
-			fmt.Println("failed:", err)
-			break
-		}
-		fmt.Println(n)
-	}
-	// Output:
-	// 3
-	// 5
-	// 5
 }

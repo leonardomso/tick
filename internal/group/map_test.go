@@ -1,8 +1,7 @@
-package tick_test
+package group_test
 
 import (
 	"context"
-	"fmt"
 	"runtime"
 	"slices"
 	"sync/atomic"
@@ -91,11 +90,4 @@ func TestMapWithEndedContext(t *testing.T) {
 		_, err := tick.Map(ctx, 2, "m", nil, f)
 		check.Nil(t, err)
 	})
-}
-
-func ExampleMap() {
-	lengths, err := tick.Map(context.Background(), 4, "length", []string{"one", "three"},
-		func(_ context.Context, s string) (int, error) { return len(s), nil })
-	fmt.Println(lengths, err)
-	// Output: [3 5] <nil>
 }

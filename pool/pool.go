@@ -48,7 +48,7 @@ type Pool struct {
 }
 
 // job is a poolTask of any result type.
-type job interface{ run(*Pool, *poolWorker) }
+type job interface{ run(p *Pool, w *poolWorker) }
 
 // poolWorker has the cancel of its current task, so that Shutdown can reach it.
 // It also has the counts of its tasks, which only the worker itself writes.
@@ -154,7 +154,7 @@ func (p *Pool) Stats() Stats {
 // [tick.Hook] or the log. An ordinary error is only in the task and in the
 // TaskEnd function of the hook.
 func (p *Pool) Go[T any](ctx context.Context, f func(context.Context) (T, error)) *tick.Task[T] {
-	t := newPoolTask(p, ctx, f)
+	t := newPoolTask(ctx, f)
 	if err := p.submit(ctx, t, true); err != nil {
 		t.refuse(p, err)
 	}
@@ -164,7 +164,7 @@ func (p *Pool) Go[T any](ctx context.Context, f func(context.Context) (T, error)
 // TryGo is like [Pool.Go], but returns [ErrFull] instead of waiting. If it
 // returns an error, the task is nil.
 func (p *Pool) TryGo[T any](ctx context.Context, f func(context.Context) (T, error)) (*tick.Task[T], error) {
-	t := newPoolTask(p, ctx, f)
+	t := newPoolTask(ctx, f)
 	if err := p.submit(ctx, t, false); err != nil {
 		return nil, core.NotStarted(p.name, err)
 	}
@@ -243,12 +243,13 @@ func (w *poolWorker) Ended() {
 // poolTask is the task and all it needs to run, in one allocation.
 type poolTask[T any] struct {
 	tick.Task[T]
+
 	ctx  context.Context
 	hook *tick.Hook
 	f    func(context.Context) (T, error)
 }
 
-func newPoolTask[T any](p *Pool, ctx context.Context, f func(context.Context) (T, error)) *poolTask[T] {
+func newPoolTask[T any](ctx context.Context, f func(context.Context) (T, error)) *poolTask[T] {
 	return &poolTask[T]{ctx: ctx, hook: core.HookFrom(ctx), f: f}
 }
 
@@ -308,6 +309,7 @@ func (t *poolTask[T]) release() {
 // valuesContext is canceled like Context, and has the values of both.
 type valuesContext struct {
 	context.Context
+
 	values context.Context
 }
 

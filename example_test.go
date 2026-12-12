@@ -14,6 +14,137 @@ import (
 	"github.com/leonardomso/tick/pool"
 )
 
+func ExampleRun() {
+	loadUser := func(context.Context) (string, error) { return "Ada", nil }
+	loadVisits := func(context.Context) (int, error) { return 3, nil }
+
+	report, err := tick.Run(context.Background(), 8, func(g *tick.Group) (string, error) {
+		user := g.Go("load-user", loadUser)       // *tick.Task[string]
+		visits := g.Go("load-visits", loadVisits) // *tick.Task[int]
+
+		u, err := user.Wait()
+		if err != nil {
+			return "", err
+		}
+		v, err := visits.Wait()
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s: %d visits", u, v), nil
+	})
+	fmt.Println(report, err)
+	// Output: Ada: 3 visits <nil>
+}
+
+func ExampleRun_panic() {
+	_, err := tick.Run(context.Background(), 2, func(g *tick.Group) (int, error) {
+		return g.Go("divide", func(context.Context) (int, error) { panic("division by zero") }).Wait()
+	})
+	if p, ok := errors.AsType[*tick.PanicError](err); ok {
+		fmt.Println(p.Task, "/", p.Value)
+	}
+	// Output: divide / division by zero
+}
+
+func ExampleRunAll() {
+	_, err := tick.RunAll(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
+		for _, name := range []string{"a", "b"} {
+			g.Go("check", func(context.Context) (struct{}, error) {
+				return struct{}{}, fmt.Errorf("%s is down", name)
+			})
+		}
+		return struct{}{}, nil
+	})
+	fmt.Println(err)
+	// Output:
+	// a is down
+	// b is down
+}
+
+func ExampleMap() {
+	lengths, err := tick.Map(context.Background(), 4, "length", []string{"one", "three"},
+		func(_ context.Context, s string) (int, error) { return len(s), nil })
+	fmt.Println(lengths, err)
+	// Output: [3 5] <nil>
+}
+
+func ExampleStream() {
+	words := func(yield func(string) bool) {
+		for _, w := range []string{"one", "three", "seven"} {
+			if !yield(w) {
+				return
+			}
+		}
+	}
+	length := func(_ context.Context, w string) (int, error) { return len(w), nil }
+
+	for n, err := range tick.Stream(context.Background(), 2, "length", words, length) {
+		if err != nil {
+			fmt.Println("failed:", err)
+			break
+		}
+		fmt.Println(n)
+	}
+	// Output:
+	// 3
+	// 5
+	// 5
+}
+
+func ExampleRace() {
+	// Ask two replicas, and use the first answer. The slower one is canceled.
+	slow := func(ctx context.Context) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	fast := func(context.Context) (string, error) { return "from replica b", nil }
+
+	answer, err := tick.Race(context.Background(), 2, "replica", slow, fast)
+	fmt.Println(answer, err)
+	// Output: from replica b <nil>
+}
+
+func ExampleLoop() {
+	queue := []string{"a", "b"}
+	_, err := tick.Run(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
+		tick.Loop(g, "writer", tick.RestartPolicy{MaxPanics: 3, Backoff: tick.Backoff{Min: time.Second}}, func(context.Context) error {
+			if len(queue) == 0 {
+				return tick.ErrStop
+			}
+			fmt.Println("write", queue[0])
+			queue = queue[1:]
+			return nil
+		})
+		return struct{}{}, nil
+	})
+	fmt.Println(err)
+	// Output:
+	// write a
+	// write b
+	// <nil>
+}
+
+func ExampleEvery() {
+	n := 0
+	_, err := tick.Run(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
+		tick.Every(g, "heartbeat", 10*time.Millisecond, tick.RestartPolicy{}, func(context.Context) error {
+			n++
+			fmt.Println("beat", n)
+			if n == 3 {
+				return tick.ErrStop
+			}
+			return nil
+		})
+		return struct{}{}, nil
+	})
+	fmt.Println(err)
+	// Output:
+	// beat 1
+	// beat 2
+	// beat 3
+	// <nil>
+}
+
 // A client for an unreliable service. The innermost wrapper is the one closest
 // to the network; docs/guide.md gives the reason for the order.
 func Example_client() {
@@ -59,7 +190,7 @@ func Example_service() {
 		jobs := pool.New("jobs", 8, 1000)
 		g.Cleanup("stop-jobs", within(2*time.Second, jobs.Shutdown))
 
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		listener, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
 		if err != nil {
 			return struct{}{}, err
 		}

@@ -1,0 +1,192 @@
+-------------------------------- MODULE Map --------------------------------
+\* Map in internal/group/map.go: workers that take the items of a slice.
+\*
+\* The model of the group is in models/group. Here, the group is only what Map
+\* needs of it: a limit, a context, and a Run that waits for the workers.
+\*
+\* SIZES
+EXTENDS Naturals, FiniteSets
+
+CONSTANTS
+  N,         \* number of items
+  Limit,     \* the limit of Map
+  MayCancel, \* the parent context can end
+  Mistake    \* "none", or the mistake of a Broken config
+
+Items   == 1..N
+Min(a, b) == IF a < b THEN a ELSE b
+Highest == Min(Limit, N)
+
+VARIABLES
+  next,    \* next: number of items taken, and of tries to take one after the last
+  count,   \* workers: number of times that a worker wanted to start one more
+  ended,   \* "no", or who ended the context: "parent" or "failure"
+  item,    \* item[i]: what happens to item i
+  first,   \* item[i] was the first one of its worker
+  writes,  \* writes[i]: how often results[i] was written
+  failed,  \* a call failed
+  cut,     \* the parent context cut work: Map returns its error
+  opener,  \* the worker that the body starts: "given" until it runs
+  \* The other variables count workers that have no item. Two of them at the same
+  \* step are equal.
+  given,   \* started by another worker, but not running yet
+  fresh,   \* before their first item
+  ready,   \* before another item
+  returned \* Map has returned
+
+vars == <<next, count, ended, item, first, writes, failed, cut, opener, given, fresh, ready, returned>>
+
+Init ==
+  /\ next = 0 /\ count = 0 /\ ended = "no"
+  /\ item = [i \in Items |-> "left"] /\ first = [i \in Items |-> FALSE]
+  /\ writes = [i \in Items |-> 0]
+  /\ failed = FALSE /\ cut = FALSE
+  /\ opener = "given" /\ given = 0 /\ fresh = 0 /\ ready = 0
+  /\ returned = FALSE
+
+InHand(i) == item[i] \notin {"left", "done", "failed", "cut"}
+Workers == (IF opener = "given" THEN 1 ELSE 0) + given + fresh + ready + Cardinality({i \in Items : InHand(i)})
+
+\* Group.noteParent
+NoteCut == cut' = (cut \/ ended = "parent")
+
+\* helperTask.run, or the refusal in Group.add, of the worker that the body starts.
+\* If it does not run, no item does, so this is a failure.
+Open ==
+  /\ opener = "given" /\ opener' = "started"
+  /\ IF ended = "no" THEN fresh' = fresh + 1 /\ UNCHANGED cut ELSE NoteCut /\ UNCHANGED fresh
+  /\ UNCHANGED <<next, count, ended, item, first, writes, failed, given, ready, returned>>
+
+\* helperTask.run of another worker. The one that started it still takes items, and
+\* so it sees the end of the context itself, if items remain.
+Begin ==
+  /\ given > 0 /\ given' = given - 1
+  /\ IF ended = "no" THEN fresh' = fresh + 1 /\ UNCHANGED cut
+     ELSE /\ UNCHANGED fresh
+          /\ IF Mistake = "refusal fails" THEN NoteCut ELSE UNCHANGED cut
+  /\ UNCHANGED <<next, count, ended, item, first, writes, failed, opener, ready, returned>>
+
+\* work: next.Add(1). isFirst is the variable first of the loop.
+Take(isFirst) ==
+  /\ IF isFirst THEN fresh > 0 /\ fresh' = fresh - 1 /\ UNCHANGED ready
+                ELSE ready > 0 /\ ready' = ready - 1 /\ UNCHANGED fresh
+  /\ next' = next + 1
+  /\ IF next < N
+       THEN /\ item' = [item EXCEPT ![next + 1] = "taken"]
+            /\ first' = [first EXCEPT ![next + 1] = isFirst]
+       ELSE UNCHANGED <<item, first>>
+  /\ UNCHANGED <<count, ended, writes, failed, cut, opener, given, returned>>
+
+\* The mistake "load and store": a second worker takes an item that another one
+\* has taken.
+TakeAgain(i) ==
+  /\ Mistake = "load and store" /\ ready + fresh > 0
+  /\ item[i] = "done" /\ writes[i] = 1
+  /\ IF ready > 0 THEN ready' = ready - 1 /\ UNCHANGED fresh ELSE fresh' = fresh - 1 /\ UNCHANGED ready
+  /\ item' = [item EXCEPT ![i] = "taken"] /\ first' = [first EXCEPT ![i] = FALSE]
+  /\ UNCHANGED <<next, count, ended, writes, failed, cut, opener, given, returned>>
+
+\* work: is the context still alive?
+Look(i) ==
+  /\ item[i] = "taken"
+  /\ IF ended # "no" /\ Mistake # "no look"
+       THEN item' = [item EXCEPT ![i] = "cut"] /\ NoteCut
+       ELSE /\ item' = [item EXCEPT ![i] = IF first[i] /\ (i < N \/ Mistake = "starts too many") THEN "counts" ELSE "starts"]
+            /\ UNCHANGED cut
+  /\ UNCHANGED <<next, count, ended, first, writes, failed, opener, given, fresh, ready, returned>>
+
+\* work: workers.Add(1) < highest
+Count(i) ==
+  /\ item[i] = "counts"
+  /\ count' = count + 1
+  /\ item' = [item EXCEPT ![i] = IF count + 1 < Highest \/ Mistake = "no count" THEN "spawns" ELSE "starts"]
+  /\ UNCHANGED <<next, ended, first, writes, failed, cut, opener, given, fresh, ready, returned>>
+
+\* work: SpawnExtra. In a full group it would wait, for the slot of its own worker.
+Spawn(i) ==
+  /\ item[i] = "spawns"
+  /\ item' = [item EXCEPT ![i] = "starts"]
+  /\ IF ended # "no"
+       THEN /\ UNCHANGED given
+            /\ IF Mistake = "refusal fails" THEN NoteCut ELSE UNCHANGED cut
+       ELSE Workers < Limit /\ given' = given + 1 /\ UNCHANGED cut
+  /\ UNCHANGED <<next, count, ended, first, writes, failed, opener, fresh, ready, returned>>
+
+\* core.Exec calls the function of the user.
+Call(i) ==
+  /\ item[i] = "starts"
+  /\ item' = [item EXCEPT ![i] = "runs"]
+  /\ UNCHANGED <<next, count, ended, first, writes, failed, cut, opener, given, fresh, ready, returned>>
+
+\* It returns, and core.Exec writes results[i]. After a failure, the worker ends.
+\* runtime.Goexit and a panic are failures too.
+End(i) ==
+  /\ item[i] = "runs"
+  /\ writes' = [writes EXCEPT ![i] = @ + 1]
+  /\ \/ item' = [item EXCEPT ![i] = "done"] /\ ready' = ready + 1 /\ UNCHANGED <<ended, failed, cut>>
+     \/ /\ item' = [item EXCEPT ![i] = "fails"]
+        /\ UNCHANGED <<ended, failed, cut, ready>>
+     \/ /\ ended # "no" \* the function returns the error of the context
+        /\ item' = [item EXCEPT ![i] = "cut"] /\ NoteCut
+        /\ UNCHANGED <<ended, failed, ready>>
+  /\ UNCHANGED <<next, count, first, opener, given, fresh, returned>>
+
+\* Group.Fail, after the worker has ended
+Fail(i) ==
+  /\ item[i] = "fails"
+  /\ item' = [item EXCEPT ![i] = "failed"]
+  /\ failed' = TRUE /\ ended' = (IF ended = "no" THEN "failure" ELSE ended)
+  /\ NoteCut
+  /\ UNCHANGED <<next, count, first, writes, opener, given, fresh, ready, returned>>
+
+\* The parent context ends, possibly after a failure has ended the group.
+Cancel ==
+  /\ MayCancel
+  /\ ended' = (IF ended = "no" THEN "parent" ELSE ended)
+  /\ UNCHANGED <<next, count, item, first, writes, failed, cut, opener, given, fresh, ready, returned>>
+
+Return ==
+  /\ ~returned /\ returned' = TRUE
+  /\ Workers = 0
+  /\ UNCHANGED <<next, count, ended, item, first, writes, failed, cut, opener, given, fresh, ready>>
+
+Program ==
+  \/ Open \/ Begin \/ Take(TRUE) \/ Take(FALSE)
+  \/ \E i \in Items : TakeAgain(i) \/ Look(i) \/ Count(i) \/ Spawn(i) \/ Call(i) \/ End(i) \/ Fail(i)
+  \/ Return
+
+Next == Program \/ Cancel
+Spec == Init /\ [][Next]_vars /\ WF_vars(Program)
+
+--------------------------------------------------------------------------------
+\* The promises.
+
+TypeOK ==
+  /\ next \in 0..(N + Limit) /\ count \in 0..N
+  /\ ended \in {"no", "parent", "failure"}
+  /\ given \in 0..Limit /\ fresh \in 0..Limit /\ ready \in 0..Limit
+
+\* Never more workers than the limit or the items. So a worker that starts another
+\* one never waits for a slot.
+LimitKept ==
+  /\ Workers <= Highest
+  /\ \A i \in Items : item[i] = "spawns" => Workers < Highest
+
+\* Each result has one writer.
+OneWriter == \A i \in Items : writes[i] <= 1
+
+\* Without an error, every item has its result.
+Complete == returned /\ ~failed /\ ~cut => \A i \in Items : item[i] = "done"
+
+\* Honest cancels: if every item is done, there is no error.
+HonestCancel == returned /\ (\A i \in Items : item[i] = "done") => ~failed /\ ~cut
+
+\* A worker starts another one only if there was an item after its own.
+NoUselessWorker == \A i \in Items : item[i] = "spawns" => i < N
+
+\* No item is taken and then started after the end of the context.
+NoLateStart ==
+  [][\A i \in Items : item[i] = "taken" /\ ended # "no" => item'[i] \in {"taken", "cut"}]_vars
+
+Ends == <>returned
+=============================================================================

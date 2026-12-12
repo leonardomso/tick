@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/leonardomso/tick/internal/core"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // Group starts tasks. [Run], [RunAll] and [New] create it.
@@ -122,12 +123,13 @@ func (g *Group) Enter() { g.gate.Enter() }
 
 // Finish waits for the tasks, runs the cleanups and returns the final error.
 func (g *Group) Finish(err error) error {
-	if err != nil {
-		g.failBody(err)
-	}
-	g.ending.Store(true)
+	g.endBody(err)
+	g.setEnding()
 	g.Leave()
 	g.workers.Wait()
+	if trace.On {
+		g.step("Return", nil, nil)
+	}
 	defer g.cancel(nil) // deferred, since a cleanup may call runtime.Goexit
 	g.runCleanups()
 	return g.result()
@@ -144,6 +146,26 @@ func (g *Group) result() error {
 		return errs[0]
 	}
 	return errors.Join(errs...)
+}
+
+func (g *Group) endBody(err error) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		defer func() { g.step("BodyEnds", nil, trace.State{stateEnded: g.ctx.Err() != nil}) }()
+	}
+	if err != nil {
+		g.failBody(err)
+	}
+}
+
+func (g *Group) setEnding() {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		defer g.step("Ending", nil, trace.State{"ending": true})
+	}
+	g.ending.Store(true)
 }
 
 // Go is the method Go of tick.Group.
@@ -165,6 +187,12 @@ func (g *Group) Spawn(name string, f func(ctx context.Context, err *error)) {
 	g.add(name, &helperTask{name: name, f: f})
 }
 
+// SpawnExtra is like [Group.Spawn], for code that only helps code that already
+// runs. If the context ends before f starts, that is not a failure.
+func (g *Group) SpawnExtra(name string, f func(ctx context.Context, err *error)) {
+	g.add(name, &helperTask{name: name, f: f, extra: true})
+}
+
 func (g *Group) add(name string, t runner) {
 	if !g.gate.Enter() {
 		panic(fmt.Sprintf("tick: task %q started after Run had waited for the tasks", name))
@@ -177,23 +205,21 @@ func (g *Group) add(name string, t runner) {
 
 // submit hands t to a worker. It reports false if the context ended first.
 func (g *Group) submit(t runner) bool {
-	if g.ctx.Err() != nil {
+	if g.ended("Look", t) {
 		return false
 	}
-	select {
-	case g.tasks <- t: // an idle worker
+	if g.pass(t) {
 		return true
-	default:
 	}
-	if g.takeSlot() {
+	if g.takeSlot(t) {
 		g.startWorker(t)
 		return true
 	}
 	// A worker that ends gives up its slot and then looks at blocked; this does
 	// the same in the other order. One of the two always sees the other.
-	g.blocked.Add(1)
-	defer g.blocked.Add(-1)
-	if g.takeSlot() {
+	g.addBlocked("Block", t, 1)
+	defer g.addBlocked("Unblock", t, -1)
+	if g.takeSlot(t) {
 		g.startWorker(t)
 		return true
 	}
@@ -205,13 +231,69 @@ func (g *Group) submit(t runner) bool {
 	}
 }
 
-func (g *Group) takeSlot() bool {
+// ended reports whether the context has ended. action is the name of the step in
+// the model.
+func (g *Group) ended(action string, t runner) bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
+	ended := g.ctx.Err() != nil
+	if trace.On {
+		g.step(action, t, trace.State{stateEnded: ended})
+	}
+	return ended
+}
+
+// pass hands t to an idle worker, if there is one.
+func (g *Group) pass(t runner) bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
+	select {
+	case g.tasks <- t:
+		if trace.On {
+			g.step("Pass", t, nil)
+		}
+		return true
+	default:
+		if trace.On {
+			g.step("NoWorker", t, nil)
+		}
+		return false
+	}
+}
+
+// takeSlot takes a slot for t, or for a worker that ends if t is nil.
+func (g *Group) takeSlot(t runner) bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
 	for n := g.started.Load(); n < g.limit; n = g.started.Load() {
 		if g.started.CompareAndSwap(n, n+1) {
+			if trace.On {
+				g.step("TakeSlot", t, trace.State{stateStarted: n + 1})
+			}
 			return true
 		}
 	}
+	if trace.On {
+		g.step("Full", t, trace.State{stateStarted: g.limit})
+	}
 	return false
+}
+
+func (g *Group) addBlocked(action string, t runner, n int64) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
+	n = g.blocked.Add(n)
+	if trace.On {
+		g.step(action, t, trace.State{stateBlocked: n})
+	}
 }
 
 func (g *Group) startWorker(t runner) {
@@ -227,21 +309,59 @@ type groupWorker Group
 // the close. That saves a park and a wake for each worker.
 func (w *groupWorker) Work(first runner) {
 	g := (*Group)(w)
+	if trace.On && first == nil {
+		g.step("Respawn", nil, nil)
+	}
 	for t, ok := first, true; ok; t, ok = <-g.tasks {
 		if t != nil {
 			t.run(g)
 		}
-		if g.ending.Load() {
-			g.started.Add(-1)
-			if g.blocked.Load() == 0 || !g.takeSlot() {
-				return
-			}
+		if g.giveUpSlot() && (!g.hasBlocked() || !g.takeSlot(nil)) {
+			return
 		}
+	}
+	if trace.On {
+		g.step("Closed", nil, nil)
 	}
 }
 
 // Ended lets Run return.
-func (w *groupWorker) Ended() { w.workers.Done() }
+func (w *groupWorker) Ended() {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		(*Group)(w).step("Ended", nil, nil)
+	}
+	w.workers.Done()
+}
+
+// giveUpSlot gives the slot of a worker back if f has returned.
+func (g *Group) giveUpSlot() bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
+	ending := g.ending.Load()
+	if ending {
+		g.started.Add(-1)
+	}
+	if trace.On {
+		g.step("Check", nil, trace.State{"ending": ending, stateStarted: g.started.Load()})
+	}
+	return ending
+}
+
+func (g *Group) hasBlocked() bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
+	n := g.blocked.Load()
+	if trace.On {
+		g.step("Peek", nil, trace.State{stateBlocked: n})
+	}
+	return n > 0
+}
 
 // Leave closes the group once f and all tasks are done. Nobody can send on
 // tasks at that point, because every sender has entered the gate.
@@ -264,7 +384,7 @@ type groupTask[T any] struct {
 func (t *groupTask[T]) run(g *Group) {
 	defer g.Leave()
 	// The context can end while the task is handed over. It must not start then.
-	if g.ctx.Err() != nil {
+	if g.ended("Start", t) {
 		t.refuse(g)
 		return
 	}
@@ -273,10 +393,8 @@ func (t *groupTask[T]) run(g *Group) {
 }
 
 func (t *groupTask[T]) settle(g *Group) {
-	t.f = nil // the caller may keep the task; do not keep what f captured
-	if err := core.ErrorOf(&t.Task); err != nil {
-		g.Fail(err) // before finish, so that a waiter sees the canceled group
-	}
+	t.f = nil                          // the caller may keep the task; do not keep what f captured
+	g.settle(t, core.ErrorOf(&t.Task)) // before Finish, so that a waiter sees the canceled group
 	core.Finish(&t.Task)
 }
 
@@ -287,26 +405,41 @@ func (t *groupTask[T]) refuse(g *Group) {
 
 // helperTask runs code of tick; see Spawn.
 type helperTask struct {
-	name string
-	f    func(ctx context.Context, err *error)
+	name  string
+	f     func(ctx context.Context, err *error)
+	extra bool // see SpawnExtra
 }
 
 func (t *helperTask) run(g *Group) {
 	defer g.Leave()
-	if g.ctx.Err() != nil {
+	if g.ended("Start", t) {
 		t.refuse(g)
 		return
 	}
 	var err error
-	defer func() {
-		if err != nil {
-			g.Fail(err)
-		}
-	}()
+	defer func() { g.settle(t, err) }()
 	t.f(g.ctx, &err)
 }
 
-func (t *helperTask) refuse(g *Group) { g.Fail(core.NotStarted(t.name, core.Canceled(g.ctx))) }
+func (t *helperTask) refuse(g *Group) {
+	var err error
+	if !t.extra {
+		err = core.NotStarted(t.name, core.Canceled(g.ctx))
+	}
+	g.settle(t, err)
+}
+
+// settle records how t ended.
+func (g *Group) settle(t runner, err error) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		defer func() { g.step("Settle", t, trace.State{stateEnded: g.ctx.Err() != nil}) }()
+	}
+	if err != nil {
+		g.Fail(err)
+	}
+}
 
 // Fail records the error of a task, and cancels the group if needed.
 func (g *Group) Fail(err error) {
@@ -324,13 +457,7 @@ func (g *Group) HasFailed() bool {
 
 func (g *Group) record(err error) {
 	g.noteParent()
-	fresh := false // err holds a panic that is not recorded yet
-	for p := range core.NewPanics(g.ctx, err) {
-		if !slices.ContainsFunc(g.errs, func(e error) bool { return errors.Is(e, p) }) {
-			fresh = true
-			break
-		}
-	}
+	fresh := g.hasNewPanic(err)
 	switch _, old := core.AsPanic(err); {
 	case !fresh && old:
 		return // the cause of the cancel, or a panic that another task returned too
@@ -340,9 +467,24 @@ func (g *Group) record(err error) {
 		g.errs = append(g.errs, err)
 	}
 	if !g.collect || fresh {
-		g.failed = g.failed || g.ctx.Err() == nil
-		g.cancel(err)
+		g.stop(err)
 	}
+}
+
+// stop cancels the group because of a failure.
+func (g *Group) stop(err error) {
+	g.failed = g.failed || g.ctx.Err() == nil
+	g.cancel(err)
+}
+
+// hasNewPanic reports whether err holds a panic that is not recorded yet.
+func (g *Group) hasNewPanic(err error) bool {
+	for p := range core.NewPanics(g.ctx, err) {
+		if !slices.ContainsFunc(g.errs, func(e error) bool { return errors.Is(e, p) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // noteParent records that the context ended, unless a failure did it.
@@ -353,25 +495,30 @@ func (g *Group) noteParent() {
 }
 
 // failBody records the error that the function passed to Run returned. It often
-// wraps the error of a task, which is already recorded. It then replaces that
-// one, to keep what f added to it.
+// wraps the errors of tasks, which are already recorded. It then replaces them,
+// to keep what f added.
 func (g *Group) failBody(err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.noteParent()
-	if core.Echoes(g.ctx, err) && g.cut != nil {
-		g.cut = core.CanceledAs(g.ctx, err)
-		return
+	echo := core.Echoes(g.ctx, err)
+	if echo {
+		g.noteParent()
 	}
-	if !errors.Is(err, core.ErrNotStarted) { // that one wraps the failure as its cause only
-		rest := slices.DeleteFunc(slices.Clone(g.errs), func(e error) bool { return errors.Is(err, e) })
-		if len(rest) < len(g.errs) {
-			rest = append(rest, err)
-			g.errs = rest
-			return
+	rest, refusal := without(g.errs, err)
+	switch {
+	case echo && g.cut != nil:
+		g.errs, g.cut = rest, core.CanceledAs(g.ctx, err)
+	case len(rest) == len(g.errs), echo && refusal:
+		g.record(err)
+	default: // old failures do not show that the parent context cut any work
+		fresh := g.hasNewPanic(err)
+		rest = append(rest, err)
+		g.errs = rest
+		if fresh {
+			g.noteParent()
+			g.stop(err)
 		}
 	}
-	g.record(err)
 }
 
 // Cleanup is the method Cleanup of tick.Group.
@@ -384,27 +531,42 @@ func (g *Group) Cleanup(name string, f func(context.Context) error) {
 	g.cleanups = append(g.cleanups, cleanup{name, f})
 }
 
+// runCleanups runs the cleanups, also those that a cleanup adds.
 func (g *Group) runCleanups() {
+	done := false
+	defer func() {
+		if !done { // a cleanup called runtime.Goexit, which must not stop the others
+			g.runCleanups()
+		}
+	}()
+	for c, ok := g.nextCleanup(); ok; c, ok = g.nextCleanup() {
+		g.runCleanup(c)
+	}
+	done = true
+}
+
+// nextCleanup takes the last cleanup. If there is none, it seals the group.
+func (g *Group) nextCleanup() (c cleanup, ok bool) {
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	n := len(g.cleanups)
 	if n == 0 {
 		g.sealed = true
-		g.mu.Unlock()
-		return
+		return cleanup{}, false
 	}
-	c := g.cleanups[n-1]
+	c = g.cleanups[n-1]
+	g.cleanups[n-1] = cleanup{} // do not keep what it captured
 	g.cleanups = g.cleanups[:n-1]
-	g.mu.Unlock()
+	return c, true
+}
 
-	// Deferred, so that a cleanup that calls runtime.Goexit does not stop the
-	// ones after it.
-	defer g.runCleanups()
+func (g *Group) runCleanup(c cleanup) {
 	var err error
 	defer func() {
 		if err != nil {
 			g.mu.Lock()
+			defer g.mu.Unlock()
 			g.errs = append(g.errs, err)
-			g.mu.Unlock()
 		}
 	}()
 	var none struct{}

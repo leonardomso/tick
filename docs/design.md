@@ -97,6 +97,7 @@ So at least one of the two always sees the other.
 
 - The producer is not a task, because it must run even if the context has ended. Only the sequence knows if there was more work to cut.
 - The producer takes a token from `room` before each item. The reader gives it back with the result. So the number of unread results has a limit.
+- A call can fail with an error that matches `context.Canceled`, although nothing was canceled. The stream records this when the call ends. So a later cancel or panic does not replace that error.
 
 **Race and Hedge.** `contest.Contest` finds the winner. `Race` adds the limit, and `Hedge` adds the timer. The first copy of `Hedge` runs on the goroutine of the caller.
 

@@ -25,6 +25,8 @@ You need everystate only for this. Users of tick do not need it.
 | `X.tla` | The model. A comment on each action names the Go function that it stands for |
 | `XTrace.tla` | `X.tla` for recorded runs. It counts the steps in the log, so that a run cannot hide one |
 | `X.cfg` | A small size. It must pass |
+| `X.simulate` | A size that is too large for a full check. Use it with `-simulate` |
+| `TraceX.tla`, `TraceX.conform` | The model along one recorded run. The test writes the module `Log` with the steps of the run |
 | `LargeX.cfg` | A large size. It must pass, and runs only with `-large` |
 | `BrokenX.cfg` | The model with one mistake on purpose. everystate must find it, which proves that the check works |
 
@@ -33,6 +35,7 @@ You need everystate only for this. Users of tick do not need it.
 | Folder | Code |
 |---|---|
 | [gate](gate/Gate.tla) | `Gate` in [internal/core](../internal/core/worker.go) |
+| [stream](stream/Stream.tla) | The scheduler in [internal/stream](../internal/stream/stream.go). [View.tla](stream/View.tla) is what users see |
 | [pool](pool/Pool.tla) | `Pool` in [pool](../pool/pool.go), with `Drain`, `Gate` and `Keep` |
 | [batch](batch/Batch.tla) | `Batcher` in [batch](../batch/batch.go), with `Drain` and `Keep` |
 | [hedge](hedge/Hedge.tla) | `Hedge` in [guard](../guard/hedge.go), with `Contest` in [internal/contest](../internal/contest/contest.go) |

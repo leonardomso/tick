@@ -1,0 +1,111 @@
+# tick
+
+Concurrency in which every piece of work has an owner that waits for it.
+
+## Language
+
+### Work
+
+**Task**:
+A function that takes a context and returns a value and an error, once it has been started.
+_Avoid_: Job, future, promise, unit of work
+
+**Item**:
+One input of work that repeats the same function, such as one element of a slice. An item has an index.
+_Avoid_: Element, entry, record
+
+**Call**:
+One run of a function on behalf of one or more callers. Several callers can share one call.
+_Avoid_: Request, invocation, execution
+
+**Copy**:
+One of several runs of the same work, of which only the first success counts.
+_Avoid_: Replica, duplicate, clone
+
+**Wrapper**:
+Something that takes a task and returns a task, with one protection added.
+_Avoid_: Middleware, decorator, interceptor
+
+### Ownership
+
+**Owner**:
+Whoever must wait for the end of work: the caller of a function, or the holder of a pool or a batcher.
+_Avoid_: Parent, supervisor
+
+**Group**:
+Tasks that start together, end together, and succeed or fail as one.
+_Avoid_: Scope, nursery, wait group
+
+**Body**:
+The function that starts the tasks of a group.
+_Avoid_: Main task, root
+
+**Cleanup**:
+Work that runs after all tasks of a group have ended, whatever happened to them.
+_Avoid_: Finalizer, teardown
+
+**Pool**:
+A fixed number of workers with a bounded queue, for tasks that outlive the caller that started them.
+_Avoid_: Executor, worker group
+
+**Batcher**:
+Something that gathers items from separate callers into one batch, which one call handles.
+_Avoid_: Aggregator, buffer
+
+**Share**:
+Something that lets callers who ask for the same key at the same time wait for one call. It keeps no result.
+_Avoid_: Cache, singleflight
+
+**Shutdown**:
+The end of a pool or a batcher: nothing new is accepted, and what was accepted is finished.
+_Avoid_: Close, stop
+
+### Limits
+
+**Limit**:
+The largest number of tasks that run at the same time.
+_Avoid_: Concurrency, parallelism, size
+
+**Slot**:
+One place under a limit. A task holds it until it returns.
+_Avoid_: Token, permit
+
+**Turn**:
+Permission to start under a rate limit. Unlike a slot, it is not given back.
+_Avoid_: Token, permit
+
+### Endings
+
+**Failure**:
+A task that returned an error, panicked or ended its goroutine.
+_Avoid_: Crash, fault
+
+**Panic**:
+A bug in a task. It is never treated as an expected failure.
+_Avoid_: Exception
+
+**Cancel**:
+The end of a context while work still depends on it. It asks the work to stop, and cannot force it.
+_Avoid_: Kill, abort, interrupt
+
+**Cut**:
+Work that a cancel reached before it was complete. Work that finished in spite of a cancel was not cut.
+_Avoid_: Interrupted, partial
+
+**Not started**:
+Work of which no part ran, so that it is safe to try again.
+_Avoid_: Skipped, dropped, rejected
+
+**Refusal**:
+The reason for work that was not started although its context had not ended, such as a full pool or an open breaker.
+_Avoid_: Rejection, denial
+
+### Observation
+
+**Hook**:
+A set of callbacks that sees tasks start, end and panic.
+_Avoid_: Listener, observer, middleware
+
+**Report**:
+A panic handed to the hook because no caller is certain to read it.
+_Avoid_: Alert, notification

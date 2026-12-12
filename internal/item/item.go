@@ -1,5 +1,5 @@
 // Package item runs one function for many items, on the workers of a group. It is
-// the engine of Map, and it has the queue of a stream.
+// the engine of Map, ForEach and MapAll, and it has the queue of a stream.
 package item
 
 import (
@@ -27,6 +27,7 @@ type work[T, R any] struct {
 	results []R
 	highest int64 // the largest number of workers
 	worker  func(context.Context, *error)
+	keep    func(i int, err error) // of MapAll: takes a failure, and the other items go on
 
 	_       [64]byte     // a write of next must not slow down the readers of the fields above
 	next    atomic.Int64 // the items that were taken, and the tries to take one after the last
@@ -36,7 +37,7 @@ type work[T, R any] struct {
 // do runs the items. It returns the final error of the group.
 func (w *work[T, R]) do(ctx context.Context, limit int) error {
 	w.highest = int64(min(limit, len(w.items)))
-	w.group = group.New(ctx, limit, false)
+	w.group = group.New(ctx, limit, w.keep != nil)
 	w.hook = w.group.Hook()
 	w.worker = w.run
 	w.group.Spawn(w.name, w.worker)
@@ -44,15 +45,23 @@ func (w *work[T, R]) do(ctx context.Context, limit int) error {
 }
 
 // run is one worker. It takes items until there are no more, or until a failure ends
-// the work.
+// the work. In a MapAll, only a panic does.
 //
 // One deferred function protects all the calls of a worker, because one for each call
 // costs more than a short call. It finds the item that did not return in i.
-func (w *work[T, R]) run(ctx context.Context, failure *error) { //nolint:cyclop // the blocks for trace count too
+func (w *work[T, R]) run(ctx context.Context, failure *error) { //nolint:cyclop,gocognit // the blocks for trace count too
 	i, returned := 0, false
 	defer func() {
-		if !returned && *failure == nil { // Exec has set it, if the hook saw the call
+		if returned {
+			return
+		}
+		if *failure == nil { // Exec has set it, if the hook saw the call
 			*failure = core.Unreturned(core.Label(w.name, i), recover())
+		}
+		if w.keep != nil {
+			w.keep(i, *failure)
+			*failure = nil // the group has it
+			w.replace()
 		}
 	}()
 	for first := true; *failure == nil; first = false {
@@ -70,7 +79,10 @@ func (w *work[T, R]) run(ctx context.Context, failure *error) { //nolint:cyclop 
 			trace.Step(&w.next, "Look", nil, i+1)
 		}
 		if ctx.Err() != nil {
-			*failure = w.refuse(ctx, i)
+			*failure = w.refuse(i)
+			if w.keep != nil {
+				w.keep(i, *failure)
+			}
 			break
 		}
 		var began time.Time
@@ -90,6 +102,10 @@ func (w *work[T, R]) run(ctx context.Context, failure *error) { //nolint:cyclop 
 		}
 		if trace.On {
 			trace.Step(&w.next, "End", nil, i+1)
+		}
+		if *failure != nil && w.keep != nil {
+			w.keep(i, *failure)
+			*failure = nil
 		}
 		if first && *failure == nil && time.Since(began) >= slow {
 			w.startAll(i)
@@ -148,7 +164,17 @@ func traceTake(next *atomic.Int64, first bool) int {
 	return int(n) - 1
 }
 
-// refuse returns the error of an item that a worker took too late.
-func (w *work[T, R]) refuse(ctx context.Context, i int) error {
-	return core.NotStarted(core.Label(w.name, i), core.Canceled(ctx))
+// refuse returns the error of item i, which never runs because the context has ended.
+func (w *work[T, R]) refuse(i int) error {
+	return core.NotStarted(core.Label(w.name, i), core.Canceled(w.group.Context()))
+}
+
+// replace starts a worker for one that a call has ended with runtime.Goexit. That one
+// still has its slot of the group, so it cannot wait for the other one itself.
+func (w *work[T, R]) replace() {
+	w.group.Enter()
+	go func() {
+		defer w.group.Leave()
+		w.group.SpawnExtra(w.name, w.worker)
+	}()
 }

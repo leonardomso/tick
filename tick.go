@@ -174,10 +174,35 @@ func RunAll[R any](ctx context.Context, limit Limit, f func(*Group) (R, error)) 
 // the error, as [Run] does. If ctx has already ended and there are items, no
 // call starts and the error matches [ErrNotStarted].
 //
-// To let every item finish and collect all the errors, use [RunAll] with one
-// task for each item.
+// To let every item finish and collect all the errors, use [MapAll].
 func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f func(context.Context, T) (R, error)) ([]R, error) {
 	return item.Map(ctx, int(limit), name, items, f)
+}
+
+// ForEach is like [Map] for a function without a result.
+func ForEach[T any](ctx context.Context, limit Limit, name string, items []T, f func(context.Context, T) error) error {
+	return item.ForEach(ctx, int(limit), name, items, f)
+}
+
+// Result is how one item of a [MapAll] ended.
+//
+//   - Value R is what the function returned. After an error it can be incomplete.
+//     After a panic, or if the item never ran, it is the zero value.
+//   - Err error is nil if the item succeeded.
+type Result[R any] = item.Result[R]
+
+// MapAll is like [Map], but an error does not cancel the other calls. It always
+// returns one [Result] for each item, in the order of items.
+//
+// The error joins the errors of all the items with [errors.Join], in the order in
+// which they happened. It is nil if every item succeeded.
+//
+// A panic is a bug and not an expected failure, so it still cancels the other
+// calls at once, as in [RunAll]. An item that never ran, because of a panic or
+// because ctx ended, has an error that matches [ErrNotStarted]. If the end of ctx
+// cuts work, the error of MapAll matches ctx.Err() and [context.Cause].
+func MapAll[T, R any](ctx context.Context, limit Limit, name string, items []T, f func(context.Context, T) (R, error)) ([]Result[R], error) {
+	return item.MapAll(ctx, int(limit), name, items, f)
 }
 
 // Collect runs a number of tasks that is not known at the start, and returns their
@@ -198,7 +223,7 @@ func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f f
 // "Collect". If f calls [runtime.Goexit], Collect cannot return, as [Run].
 //
 // Collect keeps all results until the end. For results that you can use one by one,
-// see [Stream].
+// see [StreamTasks].
 //
 // Collect panics if limit is below 1.
 func Collect[T any](ctx context.Context, limit Limit, f func(ctx context.Context, c *Collector[T]) error) ([]T, error) {
@@ -286,6 +311,55 @@ func Try[T any](ctx context.Context, name string, f func(context.Context) (T, er
 // you call it and not later in the range.
 func Stream[T, R any](ctx context.Context, limit Limit, name string, items iter.Seq[T], f func(context.Context, T) (R, error)) iter.Seq2[R, error] {
 	return stream.New(ctx, int(limit), name, items, f)
+}
+
+// Pusher starts the tasks of a [StreamTasks]. The zero value is not usable. Its
+// method is safe for concurrent use.
+type Pusher[T any] stream.Pusher[T]
+
+// Go starts f as a task. Its result takes the next place in the order. With several
+// goroutines, the order is that in which their calls of Go get a place.
+//
+// Go waits while limit results are unread. This count includes the results that
+// tasks still compute. So the loop that ranges over the stream must not call Go.
+// A task may call Go, but if the reader waits for that task while there is no
+// room, both wait until ctx ends.
+//
+// If the context of the function of StreamTasks ends first, Go returns at once and
+// f never runs. The name appears in panics and in the [Hook].
+//
+// Go panics if it is called after the function of StreamTasks has returned.
+func (s *Pusher[T]) Go(name string, f func(context.Context) (T, error)) {
+	(*stream.Pusher[T])(s).Go(name, f)
+}
+
+// StreamTasks is like [Stream] for tasks that differ from each other. When you range
+// over the result, it calls f, which starts tasks with [Pusher.Go].
+// At most limit tasks run at a time. StreamTasks yields the results in the order of
+// the calls of Go.
+//
+// Nothing starts before the range begins. If you range again, StreamTasks calls f
+// again. f runs on its own goroutine, so a result that is ready comes out even while
+// f blocks. The limit of unread results is that of Stream.
+//
+// The failures are those of Stream: the first failure in order ends the stream, and
+// the reader first gets the results before it. A panic in a task or in f cancels the
+// other tasks at once. An error of f comes after the results of all its tasks, and
+// cancels none of them. In panics, a task has the name that Go got, and f has the
+// name "StreamTasks".
+//
+// The context of f ends when a task fails, when the reader leaves the loop, or when
+// ctx ends. Its cause is then the failure, if there is one. The tasks get another
+// context, which such a failure does not end. The range returns after f and the tasks
+// have returned, so f must end when its context does.
+//
+// If ctx ends and cuts work, the last error matches ctx.Err() and [context.Cause].
+// That includes a task that Go could not start anymore.
+//
+// StreamTasks panics if limit is below 1, when you call it and not later in the
+// range.
+func StreamTasks[T any](ctx context.Context, limit Limit, f func(ctx context.Context, s *Pusher[T]) error) iter.Seq2[T, error] {
+	return stream.Tasks(ctx, int(limit), func(ctx context.Context, s *stream.Pusher[T]) error { return f(ctx, (*Pusher[T])(s)) })
 }
 
 // Race starts the tasks in order, at most limit at a time, and returns the

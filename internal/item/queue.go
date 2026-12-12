@@ -31,6 +31,10 @@ type Queue[T, R any] struct {
 	limit  int
 	worker func(context.Context, *error)
 
+	// Failed, if it is not nil, is called once, with the first failure of a call. Set it
+	// before the first Push. It must not use the queue.
+	Failed func(err error)
+
 	room  chan struct{} // wakes the producer
 	ready chan struct{} // wakes the reader
 
@@ -177,6 +181,9 @@ func (q *Queue[T, R]) Close() {
 // cancels the group in that step.
 func (q *Queue[T, R]) fail(err error) {
 	if core.MeaningOf(q.group.Context(), err) != core.Echo {
+		if q.Failed != nil && !q.failed {
+			defer q.Failed(err) // after the group has the error
+		}
 		q.failed = true
 	}
 	q.group.Fail(err)

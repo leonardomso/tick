@@ -4,23 +4,20 @@
 \* The model of the group is in models/group. Here, the group is only what Map
 \* needs of it: a limit, a context, and a Run that waits for the workers.
 \*
-\* Checked with everystate 0.4.10. The number is that of distinct states. The rows
-\* "also" have no config: change N and Limit to repeat them.
+\* Checked with everystate 0.4.10. The number is that of distinct states.
 \*
-\*   Map            4 items, limit 3        8,963
-\*   MapFewItems    2 items, limit 4          240
-\*   LargeMap       7 items, limit 4    1,523,298
-\*   also          12 items, limit 2       33,117
-\*   also          10 items, limit 3      976,843
-\*   also           8 items, limit 4    4,274,830
-\*   also           7 items, limit 5    6,795,100
-\*   -simulate     40 items, limit 8      160,000 runs, 8 seeds
+\*   Map            4 items, limit 3       36,164
+\*   MapFewItems    2 items, limit 4          390
+\*   MapAll         4 items, limit 3  200,493
+\*
+\* LargeMap has 7 items and limit 4.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
   N,         \* number of items
   Limit,     \* the limit of Map
   MayCancel, \* the parent context can end
+  All,       \* MapAll: a failure does not end the worker, and only a panic ends the context
   Mistake    \* "none", or the mistake of a Broken config
 
 Items   == 1..N
@@ -142,7 +139,8 @@ End(i) ==
         /\ UNCHANGED <<ended, failed, cut, ready>>
      \/ /\ ended # "no" \* the function returns the error of the context
         /\ item' = [item EXCEPT ![i] = "cut"] /\ NoteCut
-        /\ UNCHANGED <<ended, failed, ready>>
+        /\ ready' = ready + (IF All THEN 1 ELSE 0)
+        /\ UNCHANGED <<ended, failed>>
   /\ UNCHANGED <<next, count, first, opener, given, fresh, returned>>
 
 \* startAll: one more worker, if items remain. The number of CPUs is not in the model:
@@ -166,13 +164,18 @@ HelpEnds(i) ==
   /\ item' = [item EXCEPT ![i] = "done"] /\ ready' = ready + 1
   /\ UNCHANGED <<next, count, ended, first, writes, failed, cut, opener, given, fresh, returned>>
 
-\* Group.Fail, after the worker has ended
+\* Group.Fail. The worker of a Map has ended. That of a MapAll takes the next item. If
+\* the call has ended it with runtime.Goexit, replace starts another one.
 Fail(i) ==
   /\ item[i] = "fails"
   /\ item' = [item EXCEPT ![i] = "failed"]
-  /\ failed' = TRUE /\ ended' = (IF ended = "no" THEN "failure" ELSE ended)
-  /\ NoteCut
-  /\ UNCHANGED <<next, count, first, writes, opener, given, fresh, ready, returned>>
+  /\ failed' = TRUE
+  /\ \/ ended' = (IF ended = "no" THEN "failure" ELSE ended) /\ NoteCut
+     \/ All /\ UNCHANGED ended /\ NoteCut
+  /\ IF All THEN \/ ready' = ready + 1 /\ UNCHANGED given
+                 \/ given' = given + 1 /\ UNCHANGED ready
+            ELSE UNCHANGED <<given, ready>>
+  /\ UNCHANGED <<next, count, first, writes, opener, fresh, returned>>
 
 \* The parent context ends, possibly after a failure has ended the group.
 Cancel ==
@@ -183,7 +186,9 @@ Cancel ==
 Return ==
   /\ ~returned /\ returned' = TRUE
   /\ Workers = 0
-  /\ UNCHANGED <<next, count, ended, item, first, writes, failed, cut, opener, given, fresh, ready>>
+  \* MapAll looks for items that no worker took. Nobody else may know that they were cut.
+  /\ IF All /\ ended = "parent" /\ next < N /\ Mistake # "no sweep" THEN cut' = TRUE ELSE UNCHANGED cut
+  /\ UNCHANGED <<next, count, ended, item, first, writes, failed, opener, given, fresh, ready>>
 
 Program ==
   \/ Open \/ Begin \/ Take(TRUE) \/ Take(FALSE)
@@ -216,6 +221,12 @@ Complete == returned /\ ~failed /\ ~cut => \A i \in Items : item[i] = "done"
 
 \* Honest cancels: if every item is done, there is no error.
 HonestCancel == returned /\ (\A i \in Items : item[i] = "done") => ~failed /\ ~cut
+
+\* If the parent context kept an item from running, the error says so.
+CutIsAnError == returned /\ ended = "parent" /\ (\E i \in Items : item[i] = "left") => cut
+
+\* In a MapAll, only the end of the context keeps an item from running.
+AllRun == returned /\ All /\ ended = "no" => \A i \in Items : item[i] \in {"done", "failed"}
 
 \* A worker starts another one only if there was an item after its own.
 NoUselessWorker == \A i \in Items : item[i] = "spawns" => i < N

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/leonardomso/tick"
@@ -68,6 +69,36 @@ func ExampleMap() {
 	// Output: [3 5] <nil>
 }
 
+func ExampleForEach() {
+	err := tick.ForEach(context.Background(), 4, "check port", []int{80, 443, 99999},
+		func(_ context.Context, port int) error {
+			if port > 65535 {
+				return fmt.Errorf("port %d is too high", port)
+			}
+			return nil
+		})
+	fmt.Println(err)
+	// Output: port 99999 is too high
+}
+
+func ExampleMapAll() {
+	results, err := tick.MapAll(context.Background(), 4, "parse", []string{"1", "two", "3"},
+		func(_ context.Context, s string) (int, error) { return strconv.Atoi(s) })
+	for i, r := range results {
+		if r.Err != nil {
+			fmt.Println(i, "failed")
+			continue
+		}
+		fmt.Println(i, r.Value)
+	}
+	fmt.Println(err)
+	// Output:
+	// 0 1
+	// 1 failed
+	// 2 3
+	// strconv.Atoi: parsing "two": invalid syntax
+}
+
 func ExampleCollect() {
 	pages := map[string][]string{"/": {"/docs", "/blog"}, "/docs": nil, "/blog": nil}
 
@@ -110,6 +141,27 @@ func ExampleStream() {
 	// 3
 	// 5
 	// 5
+}
+
+func ExampleStreamTasks() {
+	report := tick.StreamTasks(context.Background(), 2, func(_ context.Context, s *tick.Pusher[string]) error {
+		s.Go("title", func(context.Context) (string, error) { return "Report", nil })
+		for page := range 2 {
+			s.Go("page", func(context.Context) (string, error) { return fmt.Sprint("page ", page+1), nil })
+		}
+		return nil
+	})
+	for part, err := range report {
+		if err != nil {
+			fmt.Println("failed:", err)
+			break
+		}
+		fmt.Println(part)
+	}
+	// Output:
+	// Report
+	// page 1
+	// page 2
 }
 
 func ExampleRace() {

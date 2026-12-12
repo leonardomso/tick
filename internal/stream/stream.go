@@ -36,6 +36,7 @@ type stream[T, R any] struct {
 	group  *group.Group // its context ends with parent, with a panic, or when the reader leaves
 	queue  *item.Queue[T, R]
 	end    error // how the producer ended; read it once queue is closed
+	ownEnd bool  // see item.Outcome.Own
 	shown  error // the error that the reader yielded
 }
 
@@ -46,11 +47,10 @@ func begin[T, R any](ctx context.Context, limit int, label func(T, int) (string,
 	return &stream[T, R]{parent: ctx, group: g, queue: item.NewQueue(ctx, g, limit, label, f)}
 }
 
-// finish ends the producer. Its error, if any, comes after all the results.
+// finish ends the producer. Its error, if any, comes after all the results. If it is a
+// panic, the group must already have it, so that the reader sees the cancel.
 func (s *stream[T, R]) finish(err error) {
-	if s.end = err; err != nil {
-		s.group.Fail(err) // before Close, so that the reader sees the cancel
-	}
+	s.end = err
 	s.queue.Close()
 	s.group.Leave()
 }
@@ -64,6 +64,7 @@ func (s *stream[T, R]) produce(name string, items iter.Seq[T]) {
 	defer func() {
 		if !returned {
 			end = core.Unreturned(core.Label(name, issued), recover())
+			s.group.Fail(end)
 		}
 		s.finish(end)
 	}()
@@ -131,7 +132,7 @@ func (s *stream[T, R]) yieldAll(yield func(R, error) bool) {
 			s.step("Complete")
 			return
 		case !ok:
-			out.Err = s.end
+			out.Err, out.Own = s.end, s.ownEnd
 		}
 		s.shown = s.explain(out.Err, out.Own)
 		s.step("Show")

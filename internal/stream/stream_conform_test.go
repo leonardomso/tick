@@ -33,17 +33,22 @@ func act(action string, params ...any) { trace.Step(user, action, nil, params...
 func randomRun(seed uint64) {
 	const maxItems = 6
 	rng := rand.New(rand.NewPCG(seed, 2))
-	limit, n := 1+rng.IntN(4), rng.IntN(maxItems+1)
+	limit, n := min(1+rng.IntN(4), 1+rng.IntN(4)), max(rng.IntN(maxItems+1), rng.IntN(maxItems+1))
 	var plan [maxItems]string // what each call does
 	for i := range plan {
-		plan[i] = []string{"ok", "ok", "ok", "ok", "ok", "fail", "panic", "exit", "cut"}[rng.IntN(9)]
+		plan[i] = []string{"ok", "ok", "ok", "fail", "panic", "exit", "cut", "cut"}[rng.IntN(8)]
 	}
-	quiet := rng.IntN(2) == 0 // no call goes wrong, so that the reader and the cancel decide the run
+	quiet := rng.IntN(3) == 0 // no call goes wrong, so that the reader and the cancel decide the run
 	if quiet {
 		plan = [maxItems]string{"ok", "ok", "ok", "ok", "ok", "ok"}
 	}
+	if rng.IntN(4) == 0 { // a panic cuts the call before it
+		plan = [maxItems]string{"ok", "ok", "ok", "ok", "ok", "ok"}
+		at := rng.IntN(maxItems - 1)
+		plan[at], plan[at+1] = "cut", "panic"
+	}
 	itemsEnd := []string{"ended", "ended", "ended", "panicked", "exited"}[rng.IntN(5)]
-	leaveAt := rng.IntN(2 * maxItems)
+	leaveAt := rng.IntN(maxItems + 3)
 	var waits [4 * maxItems]int // each place in the run has its own random wait
 	for i := range waits {
 		waits[i] = rng.IntN(60)
@@ -111,7 +116,7 @@ func randomRun(seed uint64) {
 			case <-ctx.Done():
 				act("End", i, "cut")
 				return 0, ctx.Err()
-			case <-time.After(50 * time.Microsecond):
+			case <-time.After(500 * time.Microsecond):
 			}
 		}
 		act("End", i, "ok")
@@ -167,7 +172,7 @@ func panicIndex(p *tick.PanicError) int {
 // TestStreamConforms compares real runs with both models: the scheduler, and
 // what users see.
 func TestStreamConforms(t *testing.T) {
-	for seed := range uint64(60) {
+	for seed := range uint64(100) {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
 			steps := trace.Record(func() { randomRun(seed) })
 			seen := slices.DeleteFunc(slices.Clone(steps), func(e trace.Event) bool { return e.Object != user })

@@ -11,6 +11,7 @@ import (
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/core"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 var (
@@ -63,16 +64,49 @@ type poolWorker struct {
 }
 
 func (w *poolWorker) set(cancel context.CancelCauseFunc) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		w.step(map[bool]string{true: "Register", false: "Unregister"}[cancel != nil])
+	}
 	w.mu.Lock()
 	w.cancel = cancel
 	w.mu.Unlock()
 }
 
 func (w *poolWorker) stop(cause error) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		w.step("Stop")
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.cancel != nil {
 		w.cancel(cause)
+	}
+}
+
+// mustStop reports whether Shutdown has canceled the work of the pool. action is
+// the step of models/pool in which w looks.
+func (w *poolWorker) mustStop(action string) bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
+	ended := w.pool.drain.Ctx.Err() != nil
+	if trace.On {
+		w.step(action, !ended)
+	}
+	return ended
+}
+
+// step records a step of w for models/pool, where a worker is a number from 1.
+func (w *poolWorker) step(action string, params ...any) {
+	for i := range w.pool.workers {
+		if w == &w.pool.workers[i] {
+			trace.Step(w.pool, action, nil, append([]any{i + 1}, params...)...)
+		}
 	}
 }
 
@@ -93,7 +127,15 @@ func New(name string, workers Workers, queue Queue) *Pool {
 		drain:   core.NewDrain(),
 	}
 	p.close = sync.OnceFunc(func() {
+		var done func()
+		if trace.On {
+			done = trace.Order()
+		}
 		close(p.closing)
+		if trace.On {
+			trace.Step(p, "Close", nil)
+			done()
+		}
 		p.leave()
 	})
 	p.gate.Open()
@@ -172,22 +214,30 @@ func (p *Pool) TryGo[T any](ctx context.Context, f func(context.Context) (T, err
 }
 
 func (p *Pool) submit(ctx context.Context, t job, wait bool) error {
-	if ctx.Err() != nil {
-		return core.Canceled(ctx)
+	var step func(action string, params ...any)
+	if trace.On {
+		step = p.stepsOf(ctx, t, wait)
 	}
-	select {
-	case <-p.closing:
-		return ErrClosed
-	default:
-	}
-	if !p.gate.Enter() {
-		return ErrClosed
+	if err := p.enter(ctx, step); err != nil {
+		return err
 	}
 	defer p.leave()
+	var done func()
+	if trace.On {
+		done = trace.Order()
+	}
 	select {
 	case p.queue <- t: // the common case, and cheaper than the select below
+		if trace.On {
+			step("Send")
+			done()
+		}
 		return nil
 	default:
+		if trace.On {
+			step("Full")
+			done()
+		}
 	}
 	if !wait {
 		return ErrFull
@@ -196,17 +246,80 @@ func (p *Pool) submit(ctx context.Context, t job, wait bool) error {
 	case p.queue <- t:
 		return nil
 	case <-ctx.Done():
+		if trace.On {
+			step("GiveUp")
+		}
 		return core.Canceled(ctx)
 	case <-p.closing:
+		if trace.On {
+			step("GiveUp")
+		}
 		return ErrClosed
+	}
+}
+
+// enter lets a caller in, who must then call leave. It returns an error if the
+// task cannot start any more. step is nil in a normal build.
+func (p *Pool) enter(ctx context.Context, step func(action string, params ...any)) error {
+	var done func()
+	if trace.On {
+		done = trace.Order()
+	}
+	ended := ctx.Err() != nil
+	if trace.On {
+		step("CheckCaller", !ended)
+		done()
+	}
+	if ended {
+		return core.Canceled(ctx)
+	}
+	if trace.On {
+		done = trace.Order()
+	}
+	closing := false
+	select {
+	case <-p.closing:
+		closing = true
+	default:
+	}
+	if trace.On {
+		step("CheckClosing", !closing)
+		done()
+	}
+	if closing || !p.gate.Enter() {
+		return ErrClosed
+	}
+	return nil
+}
+
+// stepsOf records the steps of the caller of t for models/pool. The model has a
+// set of names for each kind of task.
+func (p *Pool) stepsOf(ctx context.Context, t job, wait bool) func(action string, params ...any) {
+	kind := "try"
+	if wait {
+		kind = "go"
+	}
+	key := any(t)
+	if ctx.Done() != nil {
+		kind, key = kind+"Ctx", ctx // a test that ends ctx knows this name
+	}
+	name := trace.Name(kind, key)
+	return func(action string, params ...any) {
+		trace.Step(p, action, nil, append([]any{name}, params...)...)
 	}
 }
 
 // leave closes the queue once the pool is closing and no caller can send.
 func (p *Pool) leave() {
-	if p.gate.Leave() {
-		close(p.queue)
+	if !p.gate.Leave() {
+		return
 	}
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		trace.Step(p, "CloseQueue", nil)
+	}
+	close(p.queue)
 }
 
 // Shutdown stops the pool. It refuses new tasks with [ErrClosed], and the tasks
@@ -237,6 +350,11 @@ func (w *poolWorker) Work(struct{}) {
 }
 
 func (w *poolWorker) Ended() {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		w.step("Gone")
+	}
 	if w.pool.live.Add(-1) == 0 {
 		close(w.pool.drain.Idle)
 	}
@@ -256,11 +374,20 @@ func newPoolTask[T any](ctx context.Context, f func(context.Context) (T, error))
 }
 
 func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
-	if t.ctx.Err() != nil {
+	var done func()
+	if trace.On {
+		done = trace.Order()
+	}
+	ended := t.ctx.Err() != nil
+	if trace.On {
+		w.step("CheckTask", !ended)
+		done()
+	}
+	if ended {
 		t.refuse(p, core.Canceled(t.ctx))
 		return
 	}
-	if p.drain.Ctx.Err() != nil {
+	if w.mustStop("CheckDrain") {
 		p.drain.NoteCut(ErrClosed)
 		t.refuse(p, ErrClosed)
 		return
@@ -277,17 +404,41 @@ func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
 		defer cancel(nil)
 		w.set(cancel)
 		defer w.set(nil)
-		if p.drain.Ctx.Err() != nil { // Shutdown may have missed the new cancel
+		if w.mustStop("CheckAgain") { // Shutdown may have missed the new cancel
 			cancel(ErrClosed)
 		}
 	}
+	if trace.On {
+		defer func() { w.step("FunctionEnds", ending(core.ErrorOf(&t.Task))) }()
+	}
 	core.ExecTask(ctx, t.hook, p.name, core.Single, t.f, &t.Task)
+}
+
+// ending is the word of models/pool for the end of a function with err.
+func ending(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, core.ErrGoexit):
+		return "goexit"
+	case errors.Is(err, ErrClosed):
+		return "stopped"
+	}
+	return "failed"
 }
 
 func (t *poolTask[T]) settle(w *poolWorker) {
 	defer t.release() // deferred, since Hook.Panicked may call runtime.Goexit
 	err := core.ErrorOf(&t.Task)
+	var done func()
+	if trace.On {
+		done = trace.Order()
+	}
 	w.pool.drain.NoteCut(err)
+	if trace.On {
+		w.step("Settle", err != nil)
+		done()
+	}
 	// Count before release, which wakes the callers that wait for the task.
 	if err != nil {
 		w.failed.Add(1)

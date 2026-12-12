@@ -66,20 +66,41 @@ func (d *Drain) NoteCut(err error) {
 // cancels the work with the cause closed, calls interrupt, and still waits.
 func (d *Drain) Await(ctx context.Context, owner string, closed error, interrupt func()) error {
 	defer d.cancel(closed) // release the context
+	if trace.On {
+		trace.Step(d, "Await", nil, trace.Name("s", ctx))
+	}
 	select {
 	case <-d.Idle:
 	case <-ctx.Done():
-		d.cancel(closed)
+		d.stop(ctx, closed)
 		interrupt()
 		<-d.Idle
 	}
 	switch {
-	case !d.cut.Load():
+	case !d.wasCut(ctx):
 		return nil
 	case ctx.Err() == nil: // another Shutdown did it
 		return fmt.Errorf("tick: %s was stopped before it was done", owner) //nolint:err113 // there is no cause to match
 	}
 	return fmt.Errorf("tick: %s was stopped before it was done: %w", owner, Canceled(ctx))
+}
+
+func (d *Drain) stop(ctx context.Context, closed error) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		trace.Step(d, "Cancel", nil, trace.Name("s", ctx))
+	}
+	d.cancel(closed)
+}
+
+func (d *Drain) wasCut(ctx context.Context) bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		trace.Step(d, "Return", nil, trace.Name("s", ctx), d.cut.Load())
+	}
+	return d.cut.Load()
 }
 
 // Gate counts the users of something that is closed when the last one leaves.

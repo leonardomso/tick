@@ -200,7 +200,7 @@ func (c *Contest[T]) Result() (T, error) {
 	ran := slices.ContainsFunc(errs, func(err error) bool { return !errors.Is(err, core.ErrNotStarted) })
 	if c.cut { // and not only a parent that ended after all the work
 		all := errors.Join(errs...)
-		if !errors.Is(all, c.parent.Err()) || !errors.Is(all, context.Cause(c.parent)) {
+		if !errors.Is(all, c.parent.Err()) || !core.Matches(all, context.Cause(c.parent)) {
 			errs = slices.Insert(errs, 0, core.Canceled(c.parent))
 		}
 	}

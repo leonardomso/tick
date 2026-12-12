@@ -89,6 +89,7 @@ func run[R any](ctx context.Context, limit int, collect bool, name string, f fun
 		finished = true
 	}()
 	result, err = f(g)
+	core.TryMethods(err) // a panic in them is one of f
 	returned = true
 	return result, err
 }

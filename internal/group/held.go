@@ -1,7 +1,6 @@
 package group
 
 import (
-	"errors"
 	"reflect"
 	"slices"
 
@@ -27,7 +26,7 @@ func without(recorded []error, err error) (rest []error, refusal bool) {
 	}
 	// Some errors do not show what they hold, and only have a method Is.
 	return slices.DeleteFunc(h.rest, func(e error) bool {
-		if !reflect.ValueOf(e).Comparable() || !errors.Is(err, e) {
+		if !core.Matches(err, e) {
 			return false
 		}
 		_, panicked := core.AsPanic(e)

@@ -96,6 +96,9 @@ func Exec[T any](ctx context.Context, hook *Hook, name string, index int, f func
 		started = true
 	}
 	*val, *err = f(ctx)
+	if *err != nil { // tested here, because the call costs 1 ns for each item of Map
+		TryMethods(*err) // a panic in them is one of f
+	}
 	returned = true
 }
 

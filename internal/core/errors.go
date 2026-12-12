@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"reflect"
 	"runtime/debug"
 )
 
@@ -94,7 +95,7 @@ func walkPanics(err error, yield func(*PanicError) bool) bool {
 // because of a panic elsewhere can return that one as its cause.
 func NewPanics(ctx context.Context, err error) iter.Seq[*PanicError] {
 	return func(yield func(*PanicError) bool) {
-		cause := context.Cause(ctx)
+		cause := causeOf(ctx)
 		for p := range panics(err) {
 			if !errors.Is(cause, p) && !yield(p) {
 				return
@@ -120,7 +121,7 @@ func (e *cancelError) Unwrap() []error { return []error{e.err, e.cause} }
 // Canceled describes why ctx ended. The result always matches ctx.Err(), which
 // context.Cause alone does not.
 func Canceled(ctx context.Context) error {
-	err, cause := ctx.Err(), context.Cause(ctx)
+	err, cause := ctx.Err(), causeOf(ctx)
 	if errors.Is(cause, err) {
 		return cause
 	}
@@ -129,11 +130,11 @@ func Canceled(ctx context.Context) error {
 
 // CanceledAs is like Canceled, but keeps what err, an echo of ctx, says.
 func CanceledAs(ctx context.Context, err error) error {
-	ctxErr, cause := ctx.Err(), context.Cause(ctx)
+	ctxErr, cause := ctx.Err(), causeOf(ctx)
 	switch {
 	case !errors.Is(err, ctxErr):
 		return &cancelError{ctxErr, err}
-	case !errors.Is(err, cause):
+	case !Matches(err, cause):
 		return &cancelError{err, cause}
 	}
 	return err
@@ -165,5 +166,36 @@ func NotStarted(name string, reason error) error {
 // Echoes reports whether err only repeats that ctx has ended.
 func Echoes(ctx context.Context, err error) bool {
 	ctxErr := ctx.Err()
-	return ctxErr != nil && (errors.Is(err, ctxErr) || errors.Is(err, context.Cause(ctx)))
+	return ctxErr != nil && (errors.Is(err, ctxErr) || Matches(err, causeOf(ctx)))
+}
+
+// Matches is errors.Is for a target that a user made. errors.Is panics if the
+// target holds a value that cannot be compared, such as a slice in a field of type
+// any. Such a target matches nothing.
+func Matches(err, target error) bool {
+	return reflect.ValueOf(target).Comparable() && errors.Is(err, target)
+}
+
+// TryMethods calls the methods of err that tick needs later, and that a user wrote.
+// Call it where a panic belongs to the function that returned err. Later, such a
+// panic could end the program, or keep a lock.
+func TryMethods(err error) {
+	if err == nil {
+		return
+	}
+	_, _ = AsPanic(err)
+	_ = errors.Is(err, ErrNotStarted)
+}
+
+// causeOf is context.Cause. If the methods of the cause panic, it returns another
+// error with that panic in its text.
+func causeOf(ctx context.Context) (cause error) {
+	cause = context.Cause(ctx)
+	defer func() {
+		if v := recover(); v != nil {
+			cause = fmt.Errorf("tick: the cause of the cancel panicked: %v", v) //nolint:err113 // there is no cause to match
+		}
+	}()
+	TryMethods(cause)
+	return cause
 }

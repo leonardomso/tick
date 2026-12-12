@@ -134,3 +134,22 @@ func TestErrorWhoseMethodPanics(t *testing.T) {
 		check.Is(t, err, check.ErrBoom)
 	})
 }
+
+// fieldError has a type that Go can compare, but its value can hold a slice.
+type fieldError struct{ v any }
+
+func (fieldError) Error() string { return "field" }
+
+func TestCauseThatCannotBeCompared(t *testing.T) {
+	check.Bubble(t, "Race", func(t *testing.T) {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		_, err := tick.Race(ctx, 1, "r", func(ctx context.Context) (int, error) {
+			cancel(fieldError{[]int{1}})
+			return 0, errors.Join(ctx.Err(), context.Cause(ctx))
+		}, check.Value(1))
+		check.Is(t, err, context.Canceled)
+		if _, ok := errors.AsType[fieldError](err); !ok {
+			t.Fatalf("got %v", err)
+		}
+	})
+}

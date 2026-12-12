@@ -155,6 +155,8 @@ func (b *Batcher[T, R]) abandon(ctx context.Context, c *batch[T, R], i int) erro
 	defer b.mu.Unlock()
 	if !c.started {
 		c.canceled = append(c.canceled, i)
+		var none T
+		c.items[i] = none // the batch may wait for a long time
 		c.callers--
 		return core.NotStarted(b.name, core.Canceled(ctx))
 	}

@@ -436,10 +436,12 @@ LongRun ==
 ----------------------------------------------------------------------------
 Busy == {i \in Index : place[i] \in {"taken", "admitted", "stores"}}
 
+\* Mostly one worker is on its way. After Close there can be more, because a worker that
+\* Close woke can start one too.
 TypeOK ==
   /\ V!TypeOK
   /\ 0 <= out /\ out <= taken /\ taken <= pushed /\ pushed <= MaxItems
-  /\ workers \in 0..limit /\ coming \in 0..1 /\ looking \in 0..limit /\ idle \in 0..limit /\ woken \in 0..limit
+  /\ workers \in 0..limit /\ coming \in 0..limit /\ looking \in 0..limit /\ idle \in 0..limit /\ woken \in 0..limit
   /\ rd \in {"next", "refuse", "sleep", "show", "end"}
 
 \* The group has a slot for each worker, so startWorker never waits. The ring has a

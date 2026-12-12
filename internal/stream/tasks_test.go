@@ -389,6 +389,7 @@ func FuzzStreamTasks(f *testing.F) {
 				defer cancel()
 				read := 0
 				for v, err := range start(ctx) {
+					synctest.Wait() // the next item has started, also if the reader now leaves
 					kind := "ok"
 					if p, ok := errors.AsType[*tick.PanicError](err); ok {
 						kind = fmt.Sprint("panic ", p.Value)

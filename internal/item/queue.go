@@ -264,8 +264,8 @@ func (q *Queue[T, R]) wakeReader(i int) {
 // wakeWorker finds a worker for the items that were not taken. If it reports true, the
 // caller must start one, without the lock.
 //
-// Only one worker at a time is on its way. It wakes the next one when it has taken its
-// item. So a few short items do not wake more workers than they need.
+// Only one worker at a time is on its way, except after Close. It wakes the next one when
+// it has taken its item. So a few short items do not wake more workers than they need.
 func (q *Queue[T, R]) wakeWorker() (start bool) {
 	if q.waking || q.taken == q.pushed || q.failed {
 		return false

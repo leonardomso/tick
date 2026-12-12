@@ -5,17 +5,17 @@
 \* ShutdownEnds and CallersEnd, the others only with the invariants.
 \*
 \*   callers (Impatient)  Size  Wait   Limit  Shutdowns  distinct states
-\*   3 (1)                2     TRUE   1      1             574,672  ends, Batch.cfg
+\*   3 (1)                2     TRUE   1      1             581,808  ends, Batch.cfg
 \*   4 (0)                1     TRUE   2      1             727,838
-\*   3 (1)                2     TRUE   2      1           1,419,100  ends
-\*   3 (2)                2     FALSE  1      2           3,157,398  ends
-\*   4 (1)                3     FALSE  2      1           6,695,993
-\*   3 (3)                3     TRUE   2      1          12,987,798
-\*   4 (1)                2     TRUE   1      1          13,285,346  LargeBatchCallers.cfg
-\*   3 (2)                2     TRUE   2      2          37,569,456  LargeBatch.cfg
+\*   3 (1)                2     TRUE   2      1           1,431,711  ends
+\*   3 (2)                2     FALSE  1      2           3,254,160  ends
+\*   4 (1)                3     FALSE  2      1           6,759,045
+\*   3 (3)                3     TRUE   2      1          13,343,982
+\*   4 (1)                2     TRUE   1      1          13,429,586  LargeBatchCallers.cfg
+\*   3 (2)                2     TRUE   2      2          38,277,642  LargeBatch.cfg
 \*
 \* Above that, -simulate with -depth 300 checked random runs: 30,000 for each of
-\* the seeds 1 to 6, for each of these sizes (40,521,073 states, not distinct):
+\* the seeds 1 to 6, for each of these sizes (40,656,487 states, not distinct):
 \*
 \*   8 (3)                3     TRUE   2      3
 \*   8 (8)                2     TRUE   3      2

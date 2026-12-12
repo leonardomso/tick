@@ -9,13 +9,20 @@ import (
 
 // Timeout returns a task that runs f with a context that ends after d. It waits
 // until f returns, so f must watch its context. If f fails because of the
-// timeout, the error matches [context.DeadlineExceeded].
+// timeout, the error matches [context.DeadlineExceeded], also if the context of
+// the caller ends later.
 func Timeout[T any](d time.Duration, f func(context.Context) (T, error)) func(context.Context) (T, error) {
 	return func(parent context.Context) (T, error) {
-		ctx, cancel := context.WithTimeout(parent, d)
+		deadline := time.Now().Add(d)
+		ctx, cancel := context.WithDeadline(parent, deadline)
 		defer cancel()
 		val, err := f(ctx)
-		if err != nil && parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return val, err
+		}
+		// If parent ends after d, that changes nothing. But if its deadline was
+		// earlier, ctx has that one, and this is not our timeout.
+		if ours, _ := ctx.Deadline(); ours.Equal(deadline) {
 			if errors.Is(err, context.DeadlineExceeded) {
 				return val, fmt.Errorf("tick: timed out after %v: %w", d, err)
 			}

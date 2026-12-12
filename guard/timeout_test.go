@@ -37,3 +37,30 @@ func TestTimeout(t *testing.T) {
 		check.NotIs(t, err, context.DeadlineExceeded)
 	})
 }
+
+func TestTimeoutWhenParentEndsToo(t *testing.T) {
+	deaf := func(context.Context) (int, error) { time.Sleep(3 * time.Second); return 0, check.ErrBoom }
+	check.Bubble(t, "a cancel after the timeout does not hide it", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(2*time.Second, cancel)
+		_, err := guard.Timeout(time.Second, deaf)(ctx)
+		check.Is(t, err, context.DeadlineExceeded)
+		check.Is(t, err, check.ErrBoom)
+	})
+	check.Bubble(t, "a later deadline does not hide it", func(t *testing.T) {
+		_, err := guard.Timeout(time.Second, deaf)(ctx0(t, 2*time.Second))
+		check.Is(t, err, context.DeadlineExceeded)
+	})
+	check.Bubble(t, "an earlier deadline is not the timeout", func(t *testing.T) {
+		if _, err := guard.Timeout(2*time.Second, deaf)(ctx0(t, time.Second)); err != check.ErrBoom {
+			t.Fatalf("got %v, want the error itself", err)
+		}
+	})
+	check.Bubble(t, "an earlier cancel is not the timeout", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		if _, err := guard.Timeout(2*time.Second, deaf)(ctx); err != check.ErrBoom {
+			t.Fatalf("got %v, want the error itself", err)
+		}
+	})
+}

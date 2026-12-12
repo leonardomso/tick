@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"sync/atomic"
+
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 // CheckLimit panics if n cannot be a limit.
@@ -82,21 +84,43 @@ func (d *Drain) Await(ctx context.Context, owner string, closed error, interrupt
 // It starts with one user, the owner.
 type Gate struct{ users atomic.Int64 }
 
+const gateUsers = "users" // the variable of models/gate
+
 // Open lets the owner in.
 func (g *Gate) Open() { g.users.Store(1) }
 
 // Enter reports false if the gate has closed.
 func (g *Gate) Enter() bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
 	for {
 		n := g.users.Load()
 		if n == 0 {
+			if trace.On {
+				trace.Step(g, "Refuse", trace.State{gateUsers: 0})
+			}
 			return false
 		}
 		if g.users.CompareAndSwap(n, n+1) {
+			if trace.On {
+				trace.Step(g, "Enter", trace.State{gateUsers: n + 1})
+			}
 			return true
 		}
 	}
 }
 
 // Leave reports true to the last user, who must then close the resource.
-func (g *Gate) Leave() bool { return g.users.Add(-1) == 0 }
+func (g *Gate) Leave() bool {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+	}
+	n := g.users.Add(-1)
+	if trace.On {
+		trace.Step(g, "Leave", trace.State{gateUsers: n})
+	}
+	return n == 0
+}

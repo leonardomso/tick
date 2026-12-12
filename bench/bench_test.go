@@ -34,6 +34,14 @@ func task(context.Context) (none, error)           { work(); return none{}, nil 
 func number(context.Context) (int, error)          { work(); return 1, nil }
 func square(_ context.Context, n int) (int, error) { return n * n, nil }
 
+// spin is about 10us of CPU work.
+func spin(_ context.Context, n int) (int, error) {
+	for range 30_000 {
+		n = n*31 + 7
+	}
+	return n, nil
+}
+
 // One tiny task in a group that stays open.
 
 func BenchmarkOne(b *testing.B) {
@@ -185,12 +193,6 @@ func BenchmarkMap1000(b *testing.B) {
 // be visible here, and all processors should be busy.
 
 func BenchmarkMapHeavy100(b *testing.B) {
-	spin := func(_ context.Context, n int) (int, error) {
-		for range 30_000 {
-			n = n*31 + 7
-		}
-		return n, nil
-	}
 	items := make([]int, 100)
 	b.Run("conc-iter", func(b *testing.B) {
 		b.ReportAllocs()

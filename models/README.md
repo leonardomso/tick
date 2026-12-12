@@ -1,0 +1,44 @@
+# models
+
+These files are models of the schedulers of tick, in the language TLA+. [everystate](https://github.com/mattzcarey/everystate) checks every order of steps in a model. A test checks only the orders that happen while it runs.
+
+Change a model when you change the scheduler that it describes.
+
+## Run them
+
+```sh
+npm install --global everystate@0.4.10
+models/check.sh               # the small sizes, as in CI
+models/check.sh -large        # also the large sizes
+models/check.sh gate          # one folder
+go test -tags ticktrace -run Conforms ./...
+```
+
+You need everystate only for this. Users of tick do not need it.
+
+## The files
+
+| File | Meaning |
+|---|---|
+| `X.tla` | The model. A comment on each action names the Go function that it stands for |
+| `X.cfg` | A small size. It must pass |
+| `LargeX.cfg` | A large size. It must pass, and runs only with `-large` |
+| `BrokenX.cfg` | The model with one mistake on purpose. everystate must find it, which proves that the check works |
+
+## The models
+
+| Folder | Code |
+|---|---|
+| [gate](gate/Gate.tla) | `Gate` in [internal/core](../internal/core/worker.go) |
+
+## Compare the code with a model
+
+A model can be right while the code is wrong. So the tests named `TestXConforms` record real runs, and everystate checks that the model allows each step.
+
+1. Call `trace.Step` in the Go code at each step of the model. Put it inside `if trace.On`, so that a normal build does not contain it.
+2. Record the step under the lock that makes it one step. If the code has no lock, use `trace.Order`.
+3. In a test file with the build tag `ticktrace`, run the code in `trace.Record`. Give the steps to `check.Conforms`.
+
+## What a pass means
+
+It means that the model keeps its promises at the sizes that were checked. It does not prove that the Go code has no bugs.

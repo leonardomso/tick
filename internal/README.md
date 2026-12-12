@@ -12,6 +12,7 @@ These packages hold the code of `tick`, and what the public packages share. Go s
 | `core` | Runs a task, makes its errors, and ends the workers | You start a function of the user, or make an error about a task |
 | `contest` | Runs copies of a task until one succeeds | You need "the first success wins". `Race` and `Hedge` use it |
 | `check` | Helpers for tests | You write a test |
+| `trace` | Records the steps of a scheduler for the [models](../models/README.md) | You change a scheduler |
 
 ## group, stream, race and loop
 

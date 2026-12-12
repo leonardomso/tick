@@ -7,6 +7,8 @@ import (
 	"iter"
 	"reflect"
 	"runtime/debug"
+	"slices"
+	"sync"
 )
 
 var (
@@ -38,6 +40,31 @@ type PanicError struct {
 	Value any
 	// Stack is the stack of the goroutine at the panic.
 	Stack []byte
+
+	reports *reports // who has seen it; nil if a user made the PanicError
+}
+
+// reports remembers the hooks that got a panic. One error can go through several
+// parts of tick that each report it, such as a shared call inside another one. For
+// the hook that is one panic.
+type reports struct {
+	mu    sync.Mutex
+	hooks []*Hook // nil stands for the log
+}
+
+// claim reports whether hook has not got the panic yet. It answers true only once
+// for each hook.
+func (r *reports) claim(hook *Hook) bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if slices.Contains(r.hooks, hook) {
+		return false
+	}
+	r.hooks = append(r.hooks, hook)
+	return true
 }
 
 // Error returns the name of the task and the panic value, without the stack.
@@ -48,7 +75,7 @@ func (e *PanicError) Error() string {
 // newPanicError must be called by the deferred function that recovered value,
 // so that the stack still contains the panic.
 func newPanicError(task string, value any) *PanicError {
-	return &PanicError{Task: task, Value: value, Stack: debug.Stack()}
+	return &PanicError{Task: task, Value: value, Stack: debug.Stack(), reports: &reports{}}
 }
 
 // Unreturned is the error of a call of name that did not return. recovered is

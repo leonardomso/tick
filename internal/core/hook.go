@@ -32,6 +32,8 @@ type Hook struct {
 	//   - a panic that comes too late for the result of a Race, a Hedge or a
 	//     Stream
 	//
+	// It gets each panic once, also if the error goes through several of these.
+	//
 	// If it is nil, tick writes the panic to the log with [slog.Default]. A
 	// panic in a Group does not come here, because Run returns it.
 	Panicked func(ctx context.Context, err *PanicError)
@@ -85,10 +87,15 @@ func (h *Hook) end(ctx context.Context, name string, index int, err *error) {
 }
 
 // report makes a panic visible when nobody is certain to read its error. h can
-// be nil.
+// be nil. A hook gets the same panic only once, and so does the log.
 func (h *Hook) report(ctx context.Context, p *PanicError) {
 	if h == nil || h.Panicked == nil {
-		logPanic(ctx, p)
+		if p.reports.claim(nil) {
+			logPanic(ctx, p)
+		}
+		return
+	}
+	if !p.reports.claim(h) {
 		return
 	}
 	defer func() {

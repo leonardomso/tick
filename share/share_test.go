@@ -598,3 +598,54 @@ func ExampleShare() {
 	fmt.Println(v, err)
 	// Output: user 42 <nil>
 }
+
+// The panic goes through both calls, and it is one panic.
+func TestSharePanicInANestedCall(t *testing.T) {
+	inner := share.New("inner", func(context.Context, string) (int, error) { panic("p") })
+	outer := func(change func(context.Context) context.Context) *share.Share[string, int] {
+		return share.New("outer", func(ctx context.Context, key string) (int, error) { return inner.Do(change(ctx), key) })
+	}
+	same := func(ctx context.Context) context.Context { return ctx }
+	check.Bubble(t, "is reported once to a hook", func(t *testing.T) {
+		var r check.Reports
+		_, err := outer(same).Do(tick.WithHook(t.Context(), r.Hook()), "k")
+		check.PanicError(t, err, "inner", "p")
+		if r.Count() != 1 {
+			t.Errorf("reported %d times, want 1", r.Count())
+		}
+	})
+	check.Bubble(t, "is reported once by many calls that share it", func(t *testing.T) {
+		var r check.Reports
+		slow := share.New("slow", func(context.Context, string) (int, error) { time.Sleep(time.Second); panic("p") })
+		many := share.New("many", func(ctx context.Context, _ int) (int, error) { return slow.Do(ctx, "k") })
+		ctx := tick.WithHook(t.Context(), r.Hook())
+		var wg sync.WaitGroup
+		for key := range 20 {
+			wg.Go(func() {
+				_, err := many.Do(ctx, key)
+				check.PanicError(t, err, "slow", "p")
+			})
+		}
+		wg.Wait()
+		if r.Count() != 1 {
+			t.Errorf("reported %d times, want 1", r.Count())
+		}
+	})
+	check.Bubble(t, "is logged once", func(t *testing.T) {
+		logs := check.CaptureLogs(t)
+		_, err := outer(same).Do(t.Context(), "k")
+		check.PanicError(t, err, "inner", "p")
+		if logs.Count() != 1 {
+			t.Errorf("logged %d times, want 1", logs.Count())
+		}
+	})
+	check.Bubble(t, "is reported to each of two hooks", func(t *testing.T) {
+		var in, out check.Reports
+		hook := in.Hook()
+		_, err := outer(func(ctx context.Context) context.Context { return tick.WithHook(ctx, hook) }).Do(tick.WithHook(t.Context(), out.Hook()), "k")
+		check.PanicError(t, err, "inner", "p")
+		if in.Count() != 1 || out.Count() != 1 {
+			t.Errorf("reported %d and %d times, want 1 and 1", in.Count(), out.Count())
+		}
+	})
+}

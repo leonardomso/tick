@@ -91,6 +91,40 @@ func randomGroup(t *testing.T, seed uint64, limit, calls int, all bool) {
 	})
 }
 
+// addWaits adds the end of the last select of submit, which Go does not record
+// because it waits. A worker got the task, or else the caller gave up. Nobody can
+// see which step of another goroutine came first. So the step goes before the first
+// one that shows it.
+func addWaits(steps []trace.Event) []trace.Event {
+	end := map[any]string{} // of each task that waits
+	started := map[any]bool{}
+	for _, s := range steps {
+		if s.Action == "Start" {
+			started[s.Params[0]] = true
+		}
+	}
+	blocked := map[any]bool{}
+	var all []trace.Event
+	for _, s := range steps {
+		if len(s.Params) > 0 {
+			task := s.Params[0]
+			switch {
+			case s.Action == "Block":
+				blocked[task] = true
+			case s.Action == "Full" && blocked[task] && started[task]:
+				end[task] = "HandOver"
+			case s.Action == "Full" && blocked[task]:
+				end[task] = "GiveUp"
+			case end[task] != "":
+				all = append(all, trace.Event{Action: end[task], Params: []any{task}})
+				delete(end, task)
+			}
+		}
+		all = append(all, s)
+	}
+	return all
+}
+
 func TestGroupConforms(t *testing.T) {
 	configs := []struct {
 		name         string
@@ -116,8 +150,7 @@ func TestGroupConforms(t *testing.T) {
 						<-done
 					})
 				})
-				// A hand-over by the last select of submit is not recorded, because it waits.
-				check.Conforms(t, "group", steps, "-hidden", "1", "-config", c.name, "Group.tla")
+				check.Conforms(t, "group", addWaits(steps), "-config", c.name, "Group.tla")
 			})
 		}
 	}
@@ -128,7 +161,7 @@ func runs() int {
 	if n, err := strconv.Atoi(os.Getenv("TICK_RUNS")); err == nil {
 		return n
 	}
-	return 10
+	return 20
 }
 
 func TestMapConforms(t *testing.T) {

@@ -191,3 +191,38 @@ func TestOldFailureAfterACancel(t *testing.T) {
 		}
 	})
 }
+
+func TestPanicInTwoErrors(t *testing.T) {
+	check.Bubble(t, "is listed once, also if the body returns one of them", func(t *testing.T) {
+		_, err := tick.RunAll(t.Context(), 2, func(g *tick.Group) (int, error) {
+			first := g.Go("first", func(context.Context) (int, error) { time.Sleep(time.Second); panic("first") })
+			return g.Go("both", func(ctx context.Context) (int, error) {
+				_, err := first.Wait()
+				_, nested := tick.Run(context.WithoutCancel(ctx), 1, func(*tick.Group) (int, error) { panic("second") })
+				return 0, errors.Join(err, nested)
+			}).Wait()
+		})
+		for _, p := range []string{"panicked: first", "panicked: second"} {
+			if n := strings.Count(err.Error(), p); n != 1 {
+				t.Errorf("%q is %d times in %q", p, n, err)
+			}
+		}
+	})
+}
+
+func TestPanicAsReasonOfARefusal(t *testing.T) {
+	check.Bubble(t, "is listed once", func(t *testing.T) {
+		_, err := tick.RunAll(t.Context(), 1, func(g *tick.Group) (int, error) {
+			_, failure := g.Go("bad", check.Failure(check.ErrBoom)).Wait()
+			_, _ = g.Go("panics", check.Panicking("p")).Wait()
+			_, refusal := g.Go("late", check.Value(1)).Wait()
+			check.Is(t, refusal, tick.ErrNotStarted)
+			return 0, errors.Join(failure, refusal)
+		})
+		for _, text := range []string{"boom", "panicked: p"} {
+			if n := strings.Count(err.Error(), text); n != 1 {
+				t.Errorf("%q is %d times in %q", text, n, err)
+			}
+		}
+	})
+}

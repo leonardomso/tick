@@ -19,7 +19,7 @@ One run of a function on behalf of one or more callers. Several callers can shar
 _Avoid_: Request, invocation, execution
 
 **Result**:
-How the work for one item ended: its value, or its error.
+How the work for one item or one task ended: its value, or its error.
 _Avoid_: Outcome, response, output
 
 **Copy**:
@@ -75,7 +75,7 @@ _Avoid_: Close, stop
 ### Limits
 
 **Limit**:
-The largest number of tasks that run at the same time.
+The largest number of tasks that run at the same time. "No limit" means that all tasks can run at once.
 _Avoid_: Concurrency, parallelism, size
 
 **Slot**:

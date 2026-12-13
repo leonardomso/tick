@@ -29,7 +29,7 @@ One error can match more than one of these tests. Do them in this order:
 | `errors.Is(err, context.Canceled)` or `context.DeadlineExceeded` | The work was cut | Be careful: the work can have had an effect |
 | None of these | The task failed | Handle the error of your task. tick did not change it |
 
-**Functions that run several tasks are different.** These are `Run`, `RunAll`, `Collect`, `MapAll`, `Stream`, `StreamUnordered` and `StreamTasks`. For them, `ErrNotStarted` means that at least one task never ran. Other tasks may have run. Try again only if all the tasks are safe to repeat.
+**Functions that run several tasks are different.** These are `Run`, `RunAll`, `Collect`, `CollectAll`, `MapAll`, `Stream`, `StreamUnordered` and `StreamTasks`. For them, `ErrNotStarted` means that at least one task never ran. Other tasks may have run. Try again only if all the tasks are safe to repeat.
 
 `ErrNotStarted` comes with its reason, and the error matches both. The reason is `pool.ErrFull`, `pool.ErrClosed`, `batch.ErrClosed`, `guard.ErrBreakerOpen`, `share.ErrCycle`, or the error of the context.
 
@@ -52,7 +52,7 @@ One panic can be reported twice. For example, a pool task waits for a batch, and
 
 | Your function runs in | Its context |
 |---|---|
-| `Run`, `Collect`, `Map`, `ForEach`, `MapAll`, `Stream`, `StreamUnordered`, `StreamTasks`, `Race`, `Loop`, `Every`, `Try`, a wrapper | Comes from yours. It ends when yours ends, and has your values |
+| `Run`, `Collect`, `CollectAll`, `Map`, `ForEach`, `ForEachIndex`, `MapAll`, `Stream`, `StreamUnordered`, `StreamTasks`, `Race`, `Loop`, `Every`, `Try`, a wrapper | Comes from yours. It ends when yours ends, and has your values |
 | `Pool` | The same. For work that must continue after the request, pass `context.WithoutCancel(ctx)` |
 | `Batcher`, `Share` | A new one, without your values. One call serves several callers. It has only the `Hook` of the first caller |
 | `Group.Cleanup` | Has your values, but never ends. Set a timeout inside |
@@ -71,6 +71,16 @@ In a `Batcher` or a `Share`, put the data that your function needs into the item
 
 The service is correct when you send the signal and `Run` returns nil within that time.
 
+## Choose a limit
+
+| The tasks | The limit |
+|---|---|
+| Compute | `tick.PerCPU()`. More tasks than CPUs only wait for each other |
+| Wait for a service or a disk | A number that the other side can handle. It can be far above the number of CPUs |
+| Are few, or something else limits them | `tick.NoLimit`. Each running task has a goroutine, so do not use it for a list of any length |
+
+`Stream` and `StreamTasks` panic with `NoLimit`. Their limit also bounds the results that wait for the reader.
+
 ## Get a result or an error for each item
 
 `Map` stops at the first failure. `MapAll` continues, and returns one `Result` for each item:
@@ -88,5 +98,7 @@ for i, r := range results {
 ```
 
 `err` has all the errors. A panic still cancels the other items, because it is a bug.
+
+If you do not know the number of tasks at the start, use `CollectAll`. It returns one `Result` for each call of `Go`, also if its function fails.
 
 In a `Batcher`, one error fails all the callers of the batch. To fail one item, put an error field in the result type.

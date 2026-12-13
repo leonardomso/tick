@@ -36,6 +36,8 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Second round of features | `Race`, `Hedge`, `Share`, `Breaker`, `Stream`, `Every`, `Pool.Stats`, `RateLimiter` |
 | Third round of features | `ForEach`, `MapAll`, `Collect`, `StreamTasks`, `Try` |
 | A failure in `StreamUnordered` | The first failure in time is the last value. It cancels the other calls and ends the stream |
+| Fourth round of features | `CollectAll`, `ForEachIndex`, `PerCPU`, `NoLimit` |
+| `NoLimit` in a stream | Panics. The limit of a stream also bounds the results that wait for the reader |
 | The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
 | `Try` | Always calls the function, also if the context has ended |
 | Speed | At least as fast as conc for the same work, and without more allocations. The contract comes first. [benchmarks.md](benchmarks.md) has the cases where tick is slower |
@@ -65,7 +67,11 @@ The owner can change these.
 | A result of `StreamUnordered` is ready after the first failure | The reader does not get it. A panic goes to the hook | The first failure is the last value, so nothing can follow it. The reader gets the error at once |
 | The end of the context cuts an item of `StreamUnordered` | Counts as a failure. Later results are lost, also those of calls that ignored the cancel | One rule for each failure. `Stream` gives such results if they come before the cut item in order |
 | An item of a `MapAll` fails | The other items continue. A panic cancels them | An error is expected, and a panic is a bug |
-| The value of an item of `MapAll` that failed | Kept beside the error | The function can return a part of the result |
+| A task of a `CollectAll` fails | The other tasks continue. An error of its function cancels no task either. A panic cancels them | As in `MapAll` |
+| The results of a `CollectAll` whose function panicked | Returned beside the error | The caller can always see how each task ended |
+| A negative number for `ForEachIndex` | Panics | It is always a bug of the caller |
+| The value of `NoLimit` | The largest `int` | Then "fewer than the limit" is always true, without a special case. No code may add to a limit |
+| The value of an item of `MapAll` or a task of `CollectAll` that failed | Kept beside the error | The function can return a part of the result |
 | A task of a `StreamTasks` fails | The context of its function ends, and not that of the other tasks | The function must stop, but earlier tasks must finish |
 | A `Go` of `StreamTasks` that still waits when the function returns | Counts. A later `Go` panics | The call came in time |
 | A copy of a `Hedge` fails | No new copy starts | This is the job of `Retry` |
@@ -90,7 +96,7 @@ The owner can change these.
 
 **`Group` and `RestartPolicy` are types of `tick`,** made from a type of `internal` with the same fields. A conversion between the two costs nothing. So `go doc` shows their methods and fields, and the methods that only tick may use stay hidden.
 
-**Some types have two comments.** `Task`, `Hook`, `TaskInfo`, `PanicError` and `Backoff` are in `internal/core`, because other packages need parts of them that users must not see. `tick` gives them to users as aliases. Go does not show the fields and methods of such an alias. So the comments in tick.go list them. Change both comments together.
+**Some types have two comments.** `Task`, `Result`, `Hook`, `TaskInfo`, `PanicError` and `Backoff` are in `internal/core`, because other packages need parts of them that users must not see. `tick` gives them to users as aliases. Go does not show the fields and methods of such an alias. So the comments in tick.go list them. Change both comments together.
 
 ## How it works
 
@@ -100,13 +106,17 @@ Each part has its package in `internal`. Names such as `Exec` and `Drain` are in
 
 `Go` gives a task a slot and puts it in a list. If no slot is free, it waits. A worker that ends a task does three things under one lock: it gives back the slot, admits the first caller that waits, and takes the next task.
 
-A worker that takes a task while others remain first calls the next worker. So every ready task gets a worker, even if no other task ends. The last one to leave closes the group. After the body has returned, workers end and do not wait for more tasks.
+A worker that takes a task while others remain first calls the next worker. So every ready task gets a worker, even if no other task ends. The last one to leave closes the group.
+
+A `Go` at a full group first yields, because a tiny task can end at once. If all CPUs run tasks, that caller gets no CPU soon. So a worker yields to it while a few tasks are still ready. If not, the CPUs would run out of work.
+
+After the body has returned, workers end and do not wait for more tasks.
 
 **Task.** `Exec` is the only place that calls a function of the user for a task. It changes a panic into an error, calls the hook, and stores the result in a deferred function. It must be deferred because `Goexit` never returns. For the same reason, the callers of `Exec` also finish their work in a deferred function.
 
 `Group.Spawn` starts code of tick, such as a worker of `Map`. That code protects the functions that it calls itself.
 
-**Items.** `Map`, `ForEach` and `MapAll` share the code of `internal/item`. The workers take items with one atomic index. One deferred function protects all the calls of a worker, because one for each call costs more than a short call. If the first item of a worker is slow, `Map` starts one worker for each CPU at once.
+**Items.** `Map`, `MapAll`, `ForEach` and `ForEachIndex` share the code of `internal/item`. The workers take items with one atomic index. One deferred function protects all the calls of a worker, because one for each call costs more than a short call. If the first item of a worker is slow, `Map` starts one worker for each CPU at once. After its first item, a worker uses a loop that fits the kind of function. Only a hook needs the general loop for all items.
 
 **Stream.** The producer puts the items in a `Queue` of `internal/item`. The workers are tasks of a group, and an item has no task of its own. The reader takes the results from a ring, in order.
 

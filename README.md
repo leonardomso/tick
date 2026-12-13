@@ -51,9 +51,11 @@ The `go` statement starts a goroutine and gives you nothing back. You must then 
 | Some tasks, and you need all the results | `tick.Run` |
 | Some tasks, and you need all the errors | `tick.RunAll` |
 | Tasks with the same type of result, and you do not know how many | `tick.Collect` |
+| The same, and each task can fail alone | `tick.CollectAll` |
 | One function to call for each item of a slice | `tick.Map` |
 | The same, but the function has no result | `tick.ForEach` |
-| The same, and each item can fail alone | `tick.MapAll` |
+| A function to call for each index, for example to change a slice | `tick.ForEachIndex` |
+| One function for each item, and each item can fail alone | `tick.MapAll` |
 | A sequence that is very long, slow or endless | `tick.Stream` |
 | The same, and you want each result as soon as it is ready, in any order | `tick.StreamUnordered` |
 | Different tasks, and you want each result as soon as possible, in order | `tick.StreamTasks` |
@@ -70,7 +72,7 @@ lengths, err := tick.Map(context.Background(), 4, "length", []string{"one", "thr
 	func(_ context.Context, s string) (int, error) { return len(s), nil })
 ```
 
-`Map` runs at most 4 calls at the same time. The results have the same order as the items. The first failure cancels the other calls.
+`Map` runs at most 4 calls at the same time. For work that computes, use `tick.PerCPU()` as the limit. Use `tick.NoLimit` only if something else limits the number of tasks. The results have the same order as the items. The first failure cancels the other calls.
 
 Use `Stream` if the items do not fit in a slice. It reads the next item only when there is room for the result, so it uses a fixed amount of memory.
 
@@ -88,6 +90,17 @@ for city, err := range tick.StreamUnordered(context.Background(), 2, "ping", sli
 
 The first failure in time ends this stream. The reader does not get the results that come after it.
 
+To write into your own slice, use the index:
+
+```go
+squares := make([]int, 4)
+err := tick.ForEachIndex(context.Background(), tick.PerCPU(), "square", len(squares),
+	func(_ context.Context, i int) error {
+		squares[i] = i * i // each index goes to one call, so this needs no lock
+		return nil
+	})
+```
+
 ### Start tasks while you find them
 
 ```go
@@ -99,7 +112,7 @@ sizes, err := tick.Collect(context.Background(), 4, func(_ context.Context, c *t
 })
 ```
 
-`Collect` waits for all the tasks. The results have the order of the calls of `Go`.
+`Collect` waits for all the tasks. The results have the order of the calls of `Go`. The first failure cancels the others. With `CollectAll`, an error cancels nothing, and each task has its own result or error.
 
 ### Use the first answer
 

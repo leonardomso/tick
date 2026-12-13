@@ -98,8 +98,8 @@ func TestHookEndsBadlyAtEveryCall(t *testing.T) {
 	}
 }
 
-func startAll(n int, f func(context.Context, int) (int, error)) func(*tick.Group) (int, error) {
-	return func(g *tick.Group) (int, error) {
+func startAll(n int, f func(context.Context, int) (int, error)) func(context.Context, *tick.Group) (int, error) {
+	return func(_ context.Context, g *tick.Group) (int, error) {
 		for i := range n {
 			g.Go("t", func(ctx context.Context) (int, error) { return f(ctx, i) })
 		}
@@ -113,7 +113,7 @@ func TestTaskEndsBadlyInAFullGroup(t *testing.T) {
 	for end, e := range badEnds() {
 		check.Bubble(t, end, func(t *testing.T) {
 			var ended atomic.Int64
-			_, err := tick.Run(t.Context(), 3, func(g *tick.Group) (int, error) {
+			_, err := tick.Run(t.Context(), 3, func(_ context.Context, g *tick.Group) (int, error) {
 				for range 2 {
 					g.Go("wait", func(ctx context.Context) (int, error) {
 						defer ended.Add(1)
@@ -153,7 +153,7 @@ func TestEveryPlaceEndsBadly(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					_, err = tick.Run(t.Context(), 2, func(g *tick.Group) (int, error) {
+					_, err = tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (int, error) {
 						at := func(here string) {
 							if place == here {
 								e.f()
@@ -192,7 +192,7 @@ func TestEveryPlaceEndsBadly(t *testing.T) {
 func TestCleanupStartsWork(t *testing.T) {
 	check.Bubble(t, "a task is a misuse, and the other cleanups run", func(t *testing.T) {
 		ran := false
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			g.Cleanup("other", func(context.Context) error { ran = true; return nil })
 			g.Cleanup("starts", func(context.Context) error {
 				g.Go("late", func(context.Context) (int, error) { t.Error("ran"); return 0, nil })
@@ -205,7 +205,7 @@ func TestCleanupStartsWork(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "a loop is a misuse too", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			g.Cleanup("starts", func(context.Context) error {
 				tick.Loop(g, "late", tick.RestartPolicy{}, func(context.Context) error { t.Error("ran"); return tick.ErrStop })
 				return nil
@@ -218,7 +218,7 @@ func TestCleanupStartsWork(t *testing.T) {
 	})
 	check.Bubble(t, "another cleanup runs next", func(t *testing.T) {
 		var order []int
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			g.Cleanup("1", func(context.Context) error { order = append(order, 1); return nil })
 			g.Cleanup("2", func(context.Context) error {
 				order = append(order, 2)
@@ -236,7 +236,7 @@ func TestCleanupStartsWork(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		var got []int
-		_, _ = tick.Run(ctx, 1, func(g *tick.Group) (int, error) {
+		_, _ = tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) {
 			g.Cleanup("nested", func(ctx context.Context) error {
 				var err error
 				got, err = tick.Map(ctx, 2, "m", []int{1, 2, 3}, func(_ context.Context, n int) (int, error) { return n, nil })
@@ -253,7 +253,7 @@ func TestCleanupStartsWork(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, _ = tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+			_, _ = tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 				for range 5 {
 					g.Cleanup("exit", func(context.Context) error { ran++; runtime.Goexit(); return nil })
 				}
@@ -276,7 +276,7 @@ func TestFullGroupWaitsForItself(t *testing.T) {
 			defer cancel()
 			start := time.Now()
 			var ran atomic.Int64
-			_, err := tick.Run(ctx, limit, func(g *tick.Group) (int, error) {
+			_, err := tick.Run(ctx, limit, func(_ context.Context, g *tick.Group) (int, error) {
 				var next func(context.Context) (int, error)
 				next = func(context.Context) (int, error) { ran.Add(1); return g.Go("next", next).Wait() }
 				return next(ctx)
@@ -293,7 +293,7 @@ func TestFullGroupWaitsForItself(t *testing.T) {
 func TestExtremeLimits(t *testing.T) {
 	check.Bubble(t, "a huge limit starts only the workers that it needs", func(t *testing.T) {
 		const tasks = 20_000
-		_, err := tick.Run(t.Context(), math.MaxInt, func(g *tick.Group) (int, error) {
+		_, err := tick.Run(t.Context(), math.MaxInt, func(_ context.Context, g *tick.Group) (int, error) {
 			for range tasks {
 				g.Go("t", check.After(time.Second))
 			}
@@ -328,9 +328,9 @@ func TestNilFunctions(t *testing.T) {
 		isPanic(t, err, "Run")
 		_, err = tick.RunAll[int](t.Context(), 1, nil)
 		isPanic(t, err, "RunAll")
-		_, err = tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) { return g.Go[int]("t", nil).Wait() })
+		_, err = tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) { return g.Go[int]("t", nil).Wait() })
 		isPanic(t, err, "t")
-		_, err = tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) { g.Cleanup("c", nil); return 0, nil })
+		_, err = tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) { g.Cleanup("c", nil); return 0, nil })
 		isPanic(t, err, "c")
 		_, err = tick.Map[int, int](t.Context(), 1, "m", []int{1}, nil)
 		isPanic(t, err, "m[0]")
@@ -377,7 +377,7 @@ func TestZeroSizeTypes(t *testing.T) {
 		check.Is(t, err, check.ErrBoom)
 	})
 	check.Bubble(t, "Go", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (empty, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (empty, error) {
 			for range 100 {
 				a, b := g.Go("a", check.Value(empty{})), g.Go("b", check.Value([0]int{}))
 				if _, err := a.Wait(); err != nil {
@@ -437,11 +437,11 @@ func TestStrangeErrors(t *testing.T) {
 		"no value in a join":           errors.Join(nil, check.ErrBoom),
 	} {
 		check.Bubble(t, name, func(t *testing.T) {
-			_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) { return g.Go("t", check.Failure(want)).Wait() })
+			_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) { return g.Go("t", check.Failure(want)).Wait() })
 			if err != want {
 				t.Errorf("Run returned %v", err)
 			}
-			_, err = tick.RunAll(t.Context(), 1, func(g *tick.Group) (int, error) { return g.Go("t", check.Failure(want)).Wait() })
+			_, err = tick.RunAll(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) { return g.Go("t", check.Failure(want)).Wait() })
 			if err != want {
 				t.Errorf("RunAll returned %v", err)
 			}
@@ -458,7 +458,7 @@ func TestGoFromManyGoroutines(t *testing.T) {
 	check.Bubble(t, "each task has one end", func(t *testing.T) {
 		for failAt := range int64(20) {
 			var ran, refused, calls atomic.Int64
-			_, err := tick.Run(t.Context(), 4, func(g *tick.Group) (int, error) {
+			_, err := tick.Run(t.Context(), 4, func(_ context.Context, g *tick.Group) (int, error) {
 				return g.Go("outer", func(context.Context) (int, error) {
 					var callers sync.WaitGroup
 					for range 8 {
@@ -497,7 +497,10 @@ func TestGoFromManyGoroutines(t *testing.T) {
 func TestTaskAfterRun(t *testing.T) {
 	check.Bubble(t, "keeps its result for every reader", func(t *testing.T) {
 		var task *tick.Task[int]
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) { task = g.Go("t", check.After(time.Second)); return 0, nil })
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
+			task = g.Go("t", check.After(time.Second))
+			return 0, nil
+		})
 		check.Nil(t, err)
 		ended, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -519,7 +522,7 @@ func TestLimitWithManyCallers(t *testing.T) {
 	for i := range 20_000 {
 		limit := int64(1 + i%2)
 		var running atomic.Int64
-		_, err := tick.Run(t.Context(), tick.Limit(limit), func(g *tick.Group) (int, error) {
+		_, err := tick.Run(t.Context(), tick.Limit(limit), func(_ context.Context, g *tick.Group) (int, error) {
 			var ready, callers sync.WaitGroup
 			var release atomic.Bool
 			for range 4 {
@@ -556,7 +559,7 @@ func TestEachTaskGetsAWorker(t *testing.T) {
 	const tasks = 300
 	for _, warm := range []int{0, 50} { // after tiny tasks, the group calls fewer workers at once
 		check.Bubble(t, fmt.Sprint("after ", warm, " tiny tasks"), func(t *testing.T) {
-			_, err := tick.Run(t.Context(), tasks, func(g *tick.Group) (int, error) {
+			_, err := tick.Run(t.Context(), tasks, func(_ context.Context, g *tick.Group) (int, error) {
 				for range warm {
 					g.Go("tiny", check.Value(1))
 				}

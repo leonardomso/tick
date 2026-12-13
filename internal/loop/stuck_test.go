@@ -15,7 +15,7 @@ func TestStuck(t *testing.T) {
 		ctx, cancel := context.WithCancel(tick.WithHook(t.Context(), stuck.Hook()))
 		time.AfterFunc(time.Second, cancel)
 		slow := func(context.Context) error { time.Sleep(time.Minute); return nil }
-		_, err := tick.Run(ctx, 4, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 4, func(_ context.Context, g *tick.Group) (check.None, error) {
 			tick.Loop(g, "loop", tick.RestartPolicy{}, slow)
 			tick.Every(g, "every", time.Hour, tick.RestartPolicy{}, slow)
 			tick.Every(g, "waits", time.Hour, tick.RestartPolicy{}, func(context.Context) error { return nil })

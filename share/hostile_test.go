@@ -48,7 +48,7 @@ func TestShareLastLeaverGetsAll(t *testing.T) {
 	check.Bubble(t, "but not the panic that canceled it as a new one", func(t *testing.T) {
 		var r check.Reports
 		s := share.New("s", func(ctx context.Context, _ int) (int, error) { <-ctx.Done(); return 0, context.Cause(ctx) })
-		_, err := tick.Run(tick.WithHook(t.Context(), r.Hook()), 2, func(g *tick.Group) (int, error) {
+		_, err := tick.Run(tick.WithHook(t.Context(), r.Hook()), 2, func(_ context.Context, g *tick.Group) (int, error) {
 			g.Go("waits", func(ctx context.Context) (int, error) { return s.Do(ctx, 1) })
 			g.Go("panics", func(context.Context) (int, error) { time.Sleep(time.Second); panic("p") })
 			return 0, nil

@@ -79,7 +79,7 @@ func BenchmarkOne(b *testing.B) {
 	})
 	b.Run("tick-group", func(b *testing.B) {
 		b.ReportAllocs()
-		_, _ = tick.Run(b.Context(), limit, func(g *tick.Group) (none, error) {
+		_, _ = tick.Run(b.Context(), limit, func(_ context.Context, g *tick.Group) (none, error) {
 			for b.Loop() {
 				g.Go("work", task)
 			}
@@ -147,7 +147,7 @@ func BenchmarkEight(b *testing.B) {
 	b.Run("tick-group", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			_, _ = tick.Run(b.Context(), 4, func(g *tick.Group) (none, error) {
+			_, _ = tick.Run(b.Context(), 4, func(_ context.Context, g *tick.Group) (none, error) {
 				for range 8 {
 					g.Go("work", task)
 				}

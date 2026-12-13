@@ -308,7 +308,7 @@ func TestBreakerPanic(t *testing.T) {
 	check.Bubble(t, "a returned PanicError counts whatever FailIf says", func(t *testing.T) {
 		b := guard.NewBreaker(never)
 		inner := guard.Timeout(time.Hour, check.Panicking("kaput"))
-		_, err := tick.Run(context.Background(), 1, func(g *tick.Group) (int, error) {
+		_, err := tick.Run(context.Background(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			return g.Go("inner", inner).Wait()
 		})
 		check.PanicError(t, err, "inner", "kaput")

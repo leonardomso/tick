@@ -178,7 +178,7 @@ writeReport := func(context.Context) (string, error) {
 	return "12 orders", nil
 }
 
-report, err := tick.Run(ctx, 2, func(g *tick.Group) (string, error) {
+work := func(_ context.Context, g *tick.Group) (string, error) {
 	tick.Every(g, "keep-lock", time.Second, tick.RestartPolicy{}, keepLock)
 
 	report, err := g.Go("write-report", writeReport).Wait()
@@ -188,7 +188,9 @@ report, err := tick.Run(ctx, 2, func(g *tick.Group) (string, error) {
 
 	stop() // the report is complete, so keep-lock can end
 	return report, nil
-})
+}
+
+report, err := tick.Run(ctx, 2, work)
 ```
 
 - **The main task succeeds**: `stop` ends the side task, and `Run` returns the report without an error.

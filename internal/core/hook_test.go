@@ -41,7 +41,7 @@ func TestHook(t *testing.T) {
 				ends[task.Name] = err
 			},
 		}
-		_, err := tick.RunAll(tick.WithHook(t.Context(), hook), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.RunAll(tick.WithHook(t.Context(), hook), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			v, err := g.Go("ok", func(ctx context.Context) (any, error) { return ctx.Value(key{}), nil }).Wait()
 			if v != "ok" || err != nil {
 				t.Errorf("got %v, %v", v, err)
@@ -49,7 +49,7 @@ func TestHook(t *testing.T) {
 			g.Go("bad", check.Failure(check.ErrBoom))
 			// A nested group inherits the hook.
 			g.Go("outer", func(ctx context.Context) (int, error) {
-				return tick.Run(ctx, 1, func(g *tick.Group) (int, error) { return g.Go("inner", check.Value(1)).Wait() })
+				return tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) { return g.Go("inner", check.Value(1)).Wait() })
 			})
 			g.Go("exit", func(context.Context) (check.None, error) { runtime.Goexit(); return check.None{}, nil })
 			g.Go("panic", check.Panicking("p"))
@@ -79,14 +79,16 @@ func TestHook(t *testing.T) {
 			{TaskStart: func(context.Context, tick.TaskInfo) context.Context { panic("h") }},
 			{TaskEnd: func(context.Context, tick.TaskInfo, error) { panic("h") }},
 		} {
-			_, err := tick.Run(tick.WithHook(t.Context(), hook), 1, func(g *tick.Group) (int, error) { return g.Go("t", check.Value(1)).Wait() })
+			_, err := tick.Run(tick.WithHook(t.Context(), hook), 1, func(_ context.Context, g *tick.Group) (int, error) {
+				return g.Go("t", check.Value(1)).Wait()
+			})
 			check.PanicError(t, err, "t", "h")
 		}
 	})
 
 	check.Bubble(t, "nil removes it", func(t *testing.T) {
 		ctx := tick.WithHook(t.Context(), &tick.Hook{TaskEnd: func(context.Context, tick.TaskInfo, error) { t.Error("called") }})
-		_, err := tick.Run(tick.WithHook(ctx, nil), 1, func(g *tick.Group) (int, error) { return g.Go("t", check.Value(1)).Wait() })
+		_, err := tick.Run(tick.WithHook(ctx, nil), 1, func(_ context.Context, g *tick.Group) (int, error) { return g.Go("t", check.Value(1)).Wait() })
 		check.Nil(t, err)
 	})
 }
@@ -104,7 +106,7 @@ func TestGoexitWithPanicInTaskEnd(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "Loop returns both", func(t *testing.T) {
-		_, err := tick.RunAll(ctxWith(t), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.RunAll(ctxWith(t), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			tick.Loop(g, "l", tick.RestartPolicy{MaxPanics: 5}, func(context.Context) error { runtime.Goexit(); return nil })
 			return check.None{}, nil
 		})

@@ -122,7 +122,7 @@ The context of a request ends when the request ends. If you give it to a task, t
 So in a request handler, pass `context.WithoutCancel(r.Context())`. The task then keeps the values of the request, but it does not end with the request:
 
 ```go
-saveVisit := func(ctx context.Context) (struct{}, error) {
+saveVisit := func(ctx context.Context) (tick.None, error) {
 	return writer.Do(ctx, r.URL.Path)
 }
 

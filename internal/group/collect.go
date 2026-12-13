@@ -24,9 +24,9 @@ func CollectAll[T any](ctx context.Context, limit int, f func(context.Context, *
 
 func collect[T any](ctx context.Context, limit int, all bool, name string, f func(context.Context, *Collector[T]) error) (*Collector[T], error) {
 	c := &Collector[T]{}
-	_, err := run(ctx, limit, all, name, func(g *Group) (struct{}, error) {
+	_, err := run(ctx, limit, all, name, func(ctx context.Context, g *Group) (struct{}, error) {
 		c.group = g
-		return struct{}{}, f(g.Context(), c)
+		return struct{}{}, f(ctx, c)
 	})
 	return c, err
 }

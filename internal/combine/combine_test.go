@@ -28,7 +28,7 @@ func TestPanicAsCause(t *testing.T) {
 		var r check.Reports
 		p := pool.New("p", 1, 1)
 		defer check.Shutdown(t, p)
-		_, err := tick.Run(tick.WithHook(t.Context(), r.Hook()), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(tick.WithHook(t.Context(), r.Hook()), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("outer", func(ctx context.Context) (check.None, error) {
 				p.Go(ctx, stop)
 				synctest.Wait()
@@ -44,9 +44,9 @@ func TestPanicAsCause(t *testing.T) {
 	})
 
 	check.Bubble(t, "is a cancel for a nested group", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("outer", func(ctx context.Context) (check.None, error) {
-				_, err := tick.RunAll(ctx, 2, func(g *tick.Group) (check.None, error) {
+				_, err := tick.RunAll(ctx, 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 					g.Go("a", stop)
 					g.Go("b", stop)
 					return check.None{}, nil
@@ -105,7 +105,7 @@ func TestPanicInTaskAndTaskEnd(t *testing.T) {
 
 // twoPanics returns an error with two panics in it, as a nested group does.
 func twoPanics(ctx context.Context) (int, error) {
-	return tick.Run(ctx, 1, func(g *tick.Group) (int, error) {
+	return tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) {
 		g.Cleanup("close", func(context.Context) error { panic("second") })
 		panic("first")
 	})
@@ -276,7 +276,7 @@ func TestHookGoexit(t *testing.T) {
 	check.Bubble(t, "in TaskEnd fails an Every", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(tick.WithHook(t.Context(), onEnd(2, runtime.Goexit)), time.Hour)
 		defer cancel()
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			tick.Every(g, "e", time.Second, tick.RestartPolicy{}, func(context.Context) error { return nil })
 			return check.None{}, nil
 		})
@@ -309,7 +309,7 @@ func TestHookGoexit(t *testing.T) {
 	check.Bubble(t, "a panic in TaskEnd does not undo ErrStop", func(t *testing.T) {
 		calls := 0
 		ctx := tick.WithHook(t.Context(), onEnd(1, func() { panic("end") }))
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			tick.Loop(g, "l", tick.RestartPolicy{MaxPanics: 1}, func(context.Context) error { calls++; return tick.ErrStop })
 			return check.None{}, nil
 		})

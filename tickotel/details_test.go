@@ -66,11 +66,11 @@ func TestHookDetails(t *testing.T) {
 	ctx, request := tp.Tracer("test").Start(tick.WithHook(t.Context(), hook), "request")
 
 	cctx, cancel := context.WithCancel(ctx)
-	_, _ = tick.RunAll(cctx, 3, func(g *tick.Group) (int, error) {
+	_, _ = tick.RunAll(cctx, 3, func(_ context.Context, g *tick.Group) (int, error) {
 		g.Go("canceled", func(ctx context.Context) (int, error) { cancel(); <-ctx.Done(); return 0, ctx.Err() })
 		return 0, nil
 	})
-	_, _ = tick.RunAll(ctx, 3, func(g *tick.Group) (int, error) {
+	_, _ = tick.RunAll(ctx, 3, func(_ context.Context, g *tick.Group) (int, error) {
 		g.Go("slow", func(context.Context) (int, error) { time.Sleep(30 * time.Millisecond); return 1, nil })
 		g.Go("bad", func(context.Context) (int, error) { return 0, errors.New("boom") })
 		return 0, nil

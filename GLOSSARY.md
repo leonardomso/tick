@@ -27,7 +27,7 @@ One of several runs of the same work, of which only the first success counts.
 _Avoid_: Replica, duplicate, clone
 
 **Wrapper**:
-Something that takes a task and returns a task, with one protection added.
+Something that takes a function and returns a function of the same form, with one protection added. Neither of them has started, so neither is a task.
 _Avoid_: Middleware, decorator, interceptor
 
 ### Ownership
@@ -41,7 +41,7 @@ Tasks that start together, end together, and succeed or fail as one.
 _Avoid_: Scope, nursery, wait group
 
 **Body**:
-The function that starts the tasks of a group.
+The function that starts the tasks of a group. It belongs to the group, so a cancel of the group also asks the body to stop.
 _Avoid_: Main task, root
 
 **Producer**:

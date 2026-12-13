@@ -113,7 +113,7 @@ func TestTimeoutStuck(t *testing.T) {
 		stuck := check.NewStuck()
 		ctx, cancel := context.WithCancel(tick.WithHook(t.Context(), stuck.Hook()))
 		time.AfterFunc(20*time.Second, cancel)
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("load", guard.Timeout(time.Second, check.After(time.Minute)))
 			return check.None{}, nil
 		})

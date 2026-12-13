@@ -29,7 +29,10 @@ func starters() map[string]starter {
 }
 
 func repeat(ctx context.Context, start starter, policy tick.RestartPolicy, f func(context.Context) error) error {
-	_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) { start(g, policy, f); return check.None{}, nil })
+	_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
+		start(g, policy, f)
+		return check.None{}, nil
+	})
 	return err
 }
 
@@ -144,7 +147,7 @@ func TestTaskEndPanicsAfterAnEcho(t *testing.T) {
 					panic("end")
 				}
 			}}
-			_, err := tick.Run(tick.WithHook(t.Context(), hook), 2, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(tick.WithHook(t.Context(), hook), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 				start(g, tick.RestartPolicy{}, func(context.Context) error { return check.ErrBoom })
 				g.Go("bad", func(context.Context) (int, error) { time.Sleep(time.Second); return 0, check.ErrBoom })
 				return check.None{}, nil
@@ -220,7 +223,7 @@ func TestLoopExtremePolicies(t *testing.T) {
 func TestLoopInItsGroup(t *testing.T) {
 	for name, start := range starters() {
 		check.Bubble(t, name+" ends when a task fails", func(t *testing.T) {
-			_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 				start(g, tick.RestartPolicy{}, func(ctx context.Context) error {
 					select {
 					case <-ctx.Done():
@@ -240,7 +243,7 @@ func TestLoopInItsGroup(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			var inner atomic.Int64
-			_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 				start(g, tick.RestartPolicy{}, func(context.Context) error {
 					_, err := g.Go("inner", func(context.Context) (int, error) { inner.Add(1); return 0, nil }).Wait()
 					return err
@@ -267,7 +270,7 @@ func TestLoopAndATaskThatACancelReachesFirst(t *testing.T) {
 		check.Bubble(t, name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			_, err := tick.Run(ctx, 2, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(ctx, 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 				start(g, tick.RestartPolicy{}, func(context.Context) error { t.Error("called"); return nil })
 				g.Go("t", check.Value(1))
 				return check.None{}, nil
@@ -283,7 +286,7 @@ func TestLoopCanceledWhileItWaitsForASlot(t *testing.T) {
 		check.Bubble(t, name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			time.AfterFunc(time.Second, cancel)
-			_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 				g.Go("t", check.After(2*time.Second))
 				start(g, tick.RestartPolicy{}, func(context.Context) error { t.Error("called"); return nil })
 				return check.None{}, nil
@@ -299,7 +302,7 @@ func TestLoopCanceledBeforeItsWorkerRuns(t *testing.T) {
 	for name, start := range starters() {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
-			_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 				start(g, tick.RestartPolicy{}, func(context.Context) error { t.Error("called"); return nil })
 				cancel()
 				return check.None{}, nil

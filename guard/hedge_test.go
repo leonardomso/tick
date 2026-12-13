@@ -350,7 +350,7 @@ func TestHedgeGoexitWithPanic(t *testing.T) {
 	check.Bubble(t, "reports the panic of the other copy", func(t *testing.T) {
 		var r check.Reports
 		var calls atomic.Int64
-		_, err := tick.Run(tick.WithHook(t.Context(), r.Hook()), 1, func(g *tick.Group) (int, error) {
+		_, err := tick.Run(tick.WithHook(t.Context(), r.Hook()), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			return g.Go("h", guard.Hedge(time.Second, 2, func(ctx context.Context) (int, error) {
 				if calls.Add(1) == 2 {
 					panic("p")

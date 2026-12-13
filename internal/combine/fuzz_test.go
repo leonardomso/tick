@@ -92,7 +92,7 @@ func (b *tree) node(depth int) work {
 		}
 		waits, cleanup := b.below(2) == 1, b.below(4)
 		return func(ctx context.Context) (int, error) {
-			return run(ctx, limit, func(g *tick.Group) (int, error) { return b.body(g, children, waits, cleanup) })
+			return run(ctx, limit, func(_ context.Context, g *tick.Group) (int, error) { return b.body(g, children, waits, cleanup) })
 		}
 	case 4:
 		return func(ctx context.Context) (int, error) {
@@ -114,7 +114,7 @@ func (b *tree) node(depth int) work {
 	}
 	budget := b.below(3)
 	return func(ctx context.Context) (int, error) {
-		return tick.Run(ctx, limit, func(g *tick.Group) (int, error) {
+		return tick.Run(ctx, limit, func(_ context.Context, g *tick.Group) (int, error) {
 			n := 0
 			tick.Every(g, "every", time.Second, tick.RestartPolicy{MaxPanics: budget}, func(ctx context.Context) error {
 				if n++; n > len(children) {
@@ -170,7 +170,7 @@ func FuzzNested(f *testing.F) {
 			defer cancel()
 			start := time.Now()
 			// The task turns a Goexit of root into an error.
-			_, err := tick.Run(ctx, 1, func(g *tick.Group) (int, error) { return g.Go("root", root).Wait() })
+			_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) { return g.Go("root", root).Wait() })
 			if took := time.Since(start); took > deadline+time.Minute {
 				t.Errorf("took %v after the end of the context", took-deadline)
 			}

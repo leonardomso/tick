@@ -69,7 +69,7 @@ func randomGroup(t *testing.T, seed uint64, limit, calls int, all bool) {
 	if all {
 		run = tick.RunAll[int]
 	}
-	_, _ = run(ctx, tick.Limit(limit), func(g *tick.Group) (int, error) {
+	_, _ = run(ctx, tick.Limit(limit), func(_ context.Context, g *tick.Group) (int, error) {
 		for calls > 0 {
 			calls--
 			inner := min(calls, r.IntN(5)/2)

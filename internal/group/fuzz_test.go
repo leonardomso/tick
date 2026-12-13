@@ -326,7 +326,7 @@ func (p *program) execute(t *testing.T) (started []time.Duration, errs []error, 
 	}
 	begin := time.Now()
 	handles := make([]*tick.Task[int], len(p.tasks))
-	_, err = run(ctx, tick.Limit(p.limit), func(g *tick.Group) (int, error) {
+	_, err = run(ctx, tick.Limit(p.limit), func(_ context.Context, g *tick.Group) (int, error) {
 		for i, how := range p.cleanups {
 			g.Cleanup("c", func(context.Context) error { _, failure := finish(how, 100+i); return failure })
 		}
@@ -740,7 +740,7 @@ func fuzzOrders(t *testing.T, s *script) {
 			}
 		}
 	}
-	_, err := run(ctx, tick.Limit(limit), func(g *tick.Group) (int, error) {
+	_, err := run(ctx, tick.Limit(limit), func(_ context.Context, g *tick.Group) (int, error) {
 		for range s.below(6) {
 			start(g, 0)()
 		}

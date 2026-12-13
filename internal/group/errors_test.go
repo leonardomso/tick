@@ -59,7 +59,7 @@ func TestRunAllReturnsEachErrorOnce(t *testing.T) {
 	} {
 		for _, others := range []int{0, 100} { // tick searches in a long list in another way
 			check.Bubble(t, fmt.Sprintf("%s, and %d others", tc.name, others), func(t *testing.T) {
-				_, err := tick.RunAll(t.Context(), 4, func(g *tick.Group) (int, error) {
+				_, err := tick.RunAll(t.Context(), 4, func(_ context.Context, g *tick.Group) (int, error) {
 					var tasks []*tick.Task[int]
 					for i, e := range tc.tasks {
 						if i > 0 {
@@ -100,7 +100,7 @@ func marks(err error) string {
 func TestBodyReturnsTheErrorsWithACancel(t *testing.T) {
 	check.Bubble(t, "lists each one once", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
-		_, err := tick.RunAll(ctx, 2, func(g *tick.Group) (int, error) {
+		_, err := tick.RunAll(ctx, 2, func(_ context.Context, g *tick.Group) (int, error) {
 			_, err := g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			cancel()
 			return 0, errors.Join(err, ctx.Err())
@@ -119,11 +119,11 @@ func TestPanicInTheErrorOfTheBodyCancels(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 		defer cancel()
 		start := time.Now()
-		_, err := tick.RunAll(ctx, 2, func(g *tick.Group) (int, error) {
+		_, err := tick.RunAll(ctx, 2, func(_ context.Context, g *tick.Group) (int, error) {
 			_, failure := g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			g.Go("wait", check.UntilCanceled)
 			synctest.Wait()
-			_, nested := tick.Run(ctx, 1, func(*tick.Group) (int, error) { panic("p") })
+			_, nested := tick.Run(ctx, 1, func(context.Context, *tick.Group) (int, error) { panic("p") })
 			return 0, errors.Join(failure, nested)
 		})
 		check.Elapsed(t, start, 0)
@@ -136,7 +136,7 @@ func TestPanicInTheErrorOfTheBodyCancels(t *testing.T) {
 func TestBodyWrapsARefusal(t *testing.T) {
 	check.Bubble(t, "Run keeps what the body added", func(t *testing.T) {
 		refused := fmt.Errorf("pool is full: %w", tick.ErrNotStarted)
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			_, err := g.Go("bad", check.Failure(refused)).Wait()
 			return 0, fmt.Errorf("load user: %w", err)
 		})
@@ -176,7 +176,7 @@ func TestCleanupsDoNotNest(t *testing.T) {
 		depths = append(depths, runtime.Callers(0, make([]uintptr, 1000)))
 		return nil
 	}
-	_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+	_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 		for range 100 {
 			g.Cleanup("c", depth)
 		}
@@ -191,7 +191,7 @@ func TestCleanupsDoNotNest(t *testing.T) {
 func TestOldFailureAfterACancel(t *testing.T) {
 	check.Bubble(t, "does not say that the cancel cut work", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
-		_, err := tick.RunAll(ctx, 1, func(g *tick.Group) (int, error) {
+		_, err := tick.RunAll(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) {
 			_, err := g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			cancel() // all the work is done
 			return 0, err
@@ -204,11 +204,11 @@ func TestOldFailureAfterACancel(t *testing.T) {
 
 func TestPanicInTwoErrors(t *testing.T) {
 	check.Bubble(t, "is listed once, also if the body returns one of them", func(t *testing.T) {
-		_, err := tick.RunAll(t.Context(), 2, func(g *tick.Group) (int, error) {
+		_, err := tick.RunAll(t.Context(), 2, func(_ context.Context, g *tick.Group) (int, error) {
 			first := g.Go("first", func(context.Context) (int, error) { time.Sleep(time.Second); panic("first") })
 			return g.Go("both", func(ctx context.Context) (int, error) {
 				_, err := first.Wait()
-				_, nested := tick.Run(context.WithoutCancel(ctx), 1, func(*tick.Group) (int, error) { panic("second") })
+				_, nested := tick.Run(context.WithoutCancel(ctx), 1, func(context.Context, *tick.Group) (int, error) { panic("second") })
 				return 0, errors.Join(err, nested)
 			}).Wait()
 		})
@@ -222,7 +222,7 @@ func TestPanicInTwoErrors(t *testing.T) {
 
 func TestPanicAsReasonOfARefusal(t *testing.T) {
 	check.Bubble(t, "is listed once", func(t *testing.T) {
-		_, err := tick.RunAll(t.Context(), 1, func(g *tick.Group) (int, error) {
+		_, err := tick.RunAll(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			_, failure := g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			_, _ = g.Go("panics", check.Panicking("p")).Wait()
 			_, refusal := g.Go("late", check.Value(1)).Wait()
@@ -240,7 +240,7 @@ func TestPanicAsReasonOfARefusal(t *testing.T) {
 // A nested RunAll that is canceled returns its failures together with the cancel.
 func TestRunAllKeepsAFailureThatIsJoinedWithACancel(t *testing.T) {
 	nested := func(ctx context.Context) (int, error) {
-		return tick.RunAll(ctx, 3, func(g *tick.Group) (int, error) {
+		return tick.RunAll(ctx, 3, func(_ context.Context, g *tick.Group) (int, error) {
 			g.Go("a", check.Failure(errors.New("[a]")))
 			g.Go("b", check.Failure(errors.New("[b]")))
 			return g.Go("wait", check.UntilCanceled).Wait()
@@ -275,7 +275,7 @@ func TestRunAllKeepsAFailureThatIsJoinedWithACancel(t *testing.T) {
 				check.Bubble(t, fmt.Sprintf("%s, canceled by %s, returned by the body: %v", tc.name, cause, returned), func(t *testing.T) {
 					ctx, cancel := context.WithCancel(t.Context())
 					defer cancel()
-					_, err := tick.RunAll(ctx, 2, func(g *tick.Group) (int, error) {
+					_, err := tick.RunAll(ctx, 2, func(_ context.Context, g *tick.Group) (int, error) {
 						task := g.Go("nested", tc.f)
 						synctest.Wait()
 						if cause == "the parent" {
@@ -308,11 +308,11 @@ func TestRunAllKeepsAFailureThatIsJoinedWithACancel(t *testing.T) {
 // After a panic, the body returns an old failure, a refusal and a new panic.
 func TestNewPanicBesideARefusal(t *testing.T) {
 	check.Bubble(t, "is in the error", func(t *testing.T) {
-		_, err := tick.RunAll(t.Context(), 1, func(g *tick.Group) (int, error) {
+		_, err := tick.RunAll(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			_, failure := g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			_, _ = g.Go("panics", check.Panicking("p")).Wait()
 			_, refusal := g.Go("late", check.Value(1)).Wait()
-			_, nested := tick.Run(context.Background(), 1, func(*tick.Group) (int, error) { panic("new") })
+			_, nested := tick.Run(context.Background(), 1, func(context.Context, *tick.Group) (int, error) { panic("new") })
 			return 0, fmt.Errorf("body: %w", errors.Join(failure, refusal, nested))
 		})
 		if !strings.Contains(err.Error(), "panicked: new") {
@@ -327,7 +327,7 @@ func TestBodyJoinsManyFailures(t *testing.T) {
 	for name, order := range map[string]func([]error){"in order": func([]error) {}, "backwards": slices.Reverse[[]error]} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
-			_, err := tick.RunAll(t.Context(), 4, func(g *tick.Group) (int, error) {
+			_, err := tick.RunAll(t.Context(), 4, func(_ context.Context, g *tick.Group) (int, error) {
 				tasks := make([]*tick.Task[int], n)
 				for i := range tasks {
 					tasks[i] = g.Go("t", check.Failure(fmt.Errorf("[%d]", i)))

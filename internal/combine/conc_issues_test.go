@@ -27,7 +27,7 @@ func TestIssuesOfConc(t *testing.T) {
 		var all sync.WaitGroup
 		meet := func(context.Context) (check.None, error) { all.Done(); all.Wait(); return check.None{}, nil }
 		all.Add(n)
-		_, err := tick.Run(t.Context(), tick.NoLimit, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), tick.NoLimit, func(_ context.Context, g *tick.Group) (check.None, error) {
 			for range n {
 				g.Go("meet", meet)
 			}
@@ -49,7 +49,7 @@ func TestIssuesOfConc(t *testing.T) {
 				t.Errorf("%s: %T is not a list of %d errors", name, err, n)
 			}
 		}
-		_, err := tick.RunAll(t.Context(), 4, func(g *tick.Group) (check.None, error) {
+		_, err := tick.RunAll(t.Context(), 4, func(_ context.Context, g *tick.Group) (check.None, error) {
 			for range n {
 				g.Go("t", fail)
 			}
@@ -140,7 +140,7 @@ func TestSideTask(t *testing.T) {
 		start := time.Now()
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
-		got, err := tick.Run(ctx, 2, func(g *tick.Group) (string, error) {
+		got, err := tick.Run(ctx, 2, func(_ context.Context, g *tick.Group) (string, error) {
 			tick.Every(g, "heartbeat", time.Second, tick.RestartPolicy{}, func(context.Context) error {
 				if time.Since(start) >= 2*time.Second {
 					return beat

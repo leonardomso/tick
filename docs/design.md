@@ -35,6 +35,7 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Lint | Every linter is on, except those that .golangci.yml turns off with a reason. GitHub runs it |
 | Second round of features | `Race`, `Hedge`, `Share`, `Breaker`, `Stream`, `Every`, `Pool.Stats`, `RateLimiter` |
 | Third round of features | `ForEach`, `MapAll`, `Collect`, `StreamTasks`, `Try` |
+| A failure in `StreamUnordered` | The first failure in time is the last value. It cancels the other calls and ends the stream |
 | The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
 | `Try` | Always calls the function, also if the context has ended |
 | Speed | At least as fast as conc for the same work, and without more allocations. The contract comes first. [benchmarks.md](benchmarks.md) has the cases where tick is slower |
@@ -61,6 +62,8 @@ The owner can change these.
 | `Share` | Has no `Limit` and no `Shutdown` | Each call has a caller that waits, so there are never more calls than callers |
 | Calls of a `Share` that wait for each other | The last one gets `share.ErrCycle` | If not, they would wait without end |
 | An item of a `Stream` fails while an earlier item runs | The earlier item finishes first | The reader sees the same result each time |
+| A result of `StreamUnordered` is ready after the first failure | The reader does not get it. A panic goes to the hook | The first failure is the last value, so nothing can follow it. The reader gets the error at once |
+| The end of the context cuts an item of `StreamUnordered` | Counts as a failure. Later results are lost, also those of calls that ignored the cancel | One rule for each failure. `Stream` gives such results if they come before the cut item in order |
 | An item of a `MapAll` fails | The other items continue. A panic cancels them | An error is expected, and a panic is a bug |
 | The value of an item of `MapAll` that failed | Kept beside the error | The function can return a part of the result |
 | A task of a `StreamTasks` fails | The context of its function ends, and not that of the other tasks | The function must stop, but earlier tasks must finish |
@@ -112,6 +115,11 @@ A worker that takes a task while others remain first calls the next worker. So e
 - A worker that takes an item wakes the next worker if more items wait. So a few short items do not wake many workers.
 - If the context ends, the reader refuses the items that no worker has taken. After a failure, no item in the queue starts.
 - A call can fail with an error that matches `context.Canceled`, although nothing was canceled. The stream records this when the call ends. So a later cancel or panic does not replace that error.
+
+**StreamUnordered.** It is the same code, with `ByEnd` in the queue. A result takes the next place without a result, and not the place of its item. That place is always free, because a worker has already taken the item that was there.
+
+- The group cancels its tasks on each failure, as that of `Run` does. The queue stores the failure and cancels the group in one step, so no result can come in between.
+- If `items` fails, the queue closes after the results that are ready at that moment.
 
 **Race and Hedge.** `contest.Contest` starts the copies, finds the winner and waits for all copies. `Race` gives it a limit, and `Hedge` a delay. The first copy of `Hedge` runs on the goroutine of the caller. If it calls `Goexit`, the deferred `Close` ends the contest.
 

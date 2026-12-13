@@ -9,6 +9,7 @@
 //   - [Map] calls one function for each item of a slice
 //   - [ForEach] does the same without results, and [MapAll] keeps each error
 //   - [Stream] does the same for a sequence of any length, in order
+//   - [StreamUnordered] gives each result as soon as it is ready
 //   - [StreamTasks] gives the results of different tasks one by one, in order
 //   - [Race] returns the first success of several tasks
 //   - [Try] calls one function, and returns a panic as an error

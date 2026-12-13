@@ -29,8 +29,8 @@ type Hook struct {
 	//
 	//   - a panic after which a Loop or an Every continues
 	//   - each panic in a Pool, a Batcher or a Share
-	//   - a panic that comes too late for the result of a Race, a Hedge or a
-	//     Stream
+	//   - a panic that comes too late for the result of a Race, a Hedge, a Stream,
+	//     a StreamUnordered or a StreamTasks
 	//
 	// It gets each panic once, also if the error goes through several of these.
 	//

@@ -55,6 +55,7 @@ The `go` statement starts a goroutine and gives you nothing back. You must then 
 | The same, but the function has no result | `tick.ForEach` |
 | The same, and each item can fail alone | `tick.MapAll` |
 | A sequence that is very long, slow or endless | `tick.Stream` |
+| The same, and you want each result as soon as it is ready, in any order | `tick.StreamUnordered` |
 | Different tasks, and you want each result as soon as possible, in order | `tick.StreamTasks` |
 | More than one way to get the same answer | `tick.Race` |
 | Work to do again and again | `tick.Loop` |
@@ -72,6 +73,20 @@ lengths, err := tick.Map(context.Background(), 4, "length", []string{"one", "thr
 `Map` runs at most 4 calls at the same time. The results have the same order as the items. The first failure cancels the other calls.
 
 Use `Stream` if the items do not fit in a slice. It reads the next item only when there is room for the result, so it uses a fixed amount of memory.
+
+Use `StreamUnordered` if one slow item must not hold back the results of the others:
+
+```go
+for city, err := range tick.StreamUnordered(context.Background(), 2, "ping", slices.Values(cities), ping) {
+	if err != nil {
+		fmt.Println("failed:", err)
+		break
+	}
+	fmt.Println(city)
+}
+```
+
+The first failure in time ends this stream. The reader does not get the results that come after it.
 
 ### Start tasks while you find them
 

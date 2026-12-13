@@ -15,13 +15,17 @@ const firstPlaces = 16
 // Queue runs a function for items that come one by one, and gives the results in
 // order. It has three users:
 //
-//   - The producer calls Room, Push and at the end Close. With several producers, only
-//     one of them may be in Room or Push at a time.
+//   - The producer calls Room, Push and at the end Close or Fail. With several
+//     producers, only one of them may be in Room or Push at a time.
 //   - The workers are tasks of the group. The queue starts them.
 //   - The reader calls Next.
 //
 // The items are in a ring. Each one keeps its place from Push until the reader has its
 // result. At most limit places are in use.
+//
+// With ByEnd, a result takes the next place that has none, and not that of its item. This
+// place is free, because a worker has taken the item that was there. So the reader gets
+// the results in the order in which the calls end, and the rest of the queue is the same.
 type Queue[T, R any] struct {
 	group  *group.Group
 	parent context.Context // of the group
@@ -50,11 +54,17 @@ type Queue[T, R any] struct {
 
 	producerWaits bool
 	readerWaits   bool
+	waking        bool // a worker is on its way to look for an item
+
+	// ByEnd gives the results in the order in which the calls end. Set it before the
+	// first Push. The group must cancel its tasks on a failure.
+	ByEnd bool
+	cut   bool // with ByEnd: the producer failed, so no result is stored anymore
 
 	items   sync.Cond // an idle worker waits here
 	idle    int       // workers that wait
 	workers int       // workers that were started
-	waking  bool      // a worker is on its way to look for an item
+	ended   int       // with ByEnd: the results so far; read <= ended <= taken
 }
 
 // place is one item, and later its result.
@@ -169,12 +179,28 @@ func (q *Queue[T, R]) grow() {
 func (q *Queue[T, R]) Close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.close(q.pushed)
+}
+
+// Fail is Close for a producer that failed, in a queue with ByEnd. The reader gets only
+// the results from before that. The group gets err in the same step, so that no call can
+// end in between.
+func (q *Queue[T, R]) Fail(err error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.fail(err)
+	q.cut = true
+	q.close(q.read)
+}
+
+// close wakes the reader if it waits for result i, which does not come.
+func (q *Queue[T, R]) close(i int) {
 	q.closed = true
 	if trace.On {
 		q.step("Close")
 	}
 	q.items.Broadcast()
-	q.wakeReader(q.pushed)
+	q.wakeReader(i)
 }
 
 // fail records the error of a call in one step with the end of the queue. A panic also
@@ -189,8 +215,8 @@ func (q *Queue[T, R]) fail(err error) {
 	q.group.Fail(err)
 }
 
-// Next waits for the next result in order. It reports false if the queue is closed and
-// has no more results. It gives a result that is ready even while the producer waits.
+// Next waits for the next result. It reports false if the queue is closed and has no
+// more results. It gives a result that is ready even while the producer waits.
 func (q *Queue[T, R]) Next() (Outcome[R], bool) {
 	ctx := q.group.Context()
 	q.mu.Lock()
@@ -203,7 +229,7 @@ func (q *Queue[T, R]) Next() (Outcome[R], bool) {
 		if q.read < q.pushed && q.at(q.read).done {
 			return q.get(), true
 		}
-		if q.read == q.pushed && q.closed {
+		if q.closed && (q.read == q.pushed || q.cut) {
 			if trace.On {
 				q.step("GotEnd")
 			}
@@ -244,9 +270,11 @@ func (q *Queue[T, R]) get() Outcome[R] {
 }
 
 // refuse ends the items that no worker has taken, because the context has ended. The
-// worker for them can be missing, since the group starts none after a cancel.
+// worker for them can be missing, since the group starts none after a cancel. No worker
+// has an item then, so with ByEnd too, the place of each item is the next one. After Fail,
+// the reader gets the error of the producer and not these.
 func (q *Queue[T, R]) refuse() {
-	for ; q.taken < q.pushed; q.taken++ {
+	for ; q.taken < q.pushed && !q.cut; q.taken++ {
 		p := q.at(q.taken)
 		p.Err = core.NotStarted(core.Label(q.label(p.item, q.taken)), core.Canceled(q.group.Context()))
 		p.done = true
@@ -395,8 +423,15 @@ func (q *Queue[T, R]) store(c *call[T, R]) {
 	if trace.On {
 		q.step("Store", c.index)
 	}
-	p := q.at(c.index)
-	p.Outcome, p.done = c.out, true
-	q.wakeReader(c.index)
+	if !q.cut {
+		i := c.index
+		if q.ByEnd {
+			i = q.ended
+			q.ended++
+		}
+		p := q.at(i)
+		p.Outcome, p.done = c.out, true
+		q.wakeReader(i)
+	}
 	*c = call[T, R]{} // do not keep it
 }

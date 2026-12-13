@@ -29,7 +29,7 @@ One error can match more than one of these tests. Do them in this order:
 | `errors.Is(err, context.Canceled)` or `context.DeadlineExceeded` | The work was cut | Be careful: the work can have had an effect |
 | None of these | The task failed | Handle the error of your task. tick did not change it |
 
-**Functions that run several tasks are different.** These are `Run`, `RunAll`, `Collect`, `MapAll`, `Stream` and `StreamTasks`. For them, `ErrNotStarted` means that at least one task never ran. Other tasks may have run. Try again only if all the tasks are safe to repeat.
+**Functions that run several tasks are different.** These are `Run`, `RunAll`, `Collect`, `MapAll`, `Stream`, `StreamUnordered` and `StreamTasks`. For them, `ErrNotStarted` means that at least one task never ran. Other tasks may have run. Try again only if all the tasks are safe to repeat.
 
 `ErrNotStarted` comes with its reason, and the error matches both. The reason is `pool.ErrFull`, `pool.ErrClosed`, `batch.ErrClosed`, `guard.ErrBreakerOpen`, `share.ErrCycle`, or the error of the context.
 
@@ -44,7 +44,7 @@ The second way is for these panics:
 
 - each panic in a `Pool`, a `Batcher` or a `Share`
 - a panic after which a `Loop` or an `Every` continues
-- a panic that comes too late for the result of a `Race`, a `Hedge`, a `Stream` or a `StreamTasks`
+- a panic that comes too late for the result of a `Race`, a `Hedge`, a `Stream`, a `StreamUnordered` or a `StreamTasks`
 
 One panic can be reported twice. For example, a pool task waits for a batch, and the batch panics. Then the batch and the pool each report it.
 
@@ -52,7 +52,7 @@ One panic can be reported twice. For example, a pool task waits for a batch, and
 
 | Your function runs in | Its context |
 |---|---|
-| `Run`, `Collect`, `Map`, `ForEach`, `MapAll`, `Stream`, `StreamTasks`, `Race`, `Loop`, `Every`, `Try`, a wrapper | Comes from yours. It ends when yours ends, and has your values |
+| `Run`, `Collect`, `Map`, `ForEach`, `MapAll`, `Stream`, `StreamUnordered`, `StreamTasks`, `Race`, `Loop`, `Every`, `Try`, a wrapper | Comes from yours. It ends when yours ends, and has your values |
 | `Pool` | The same. For work that must continue after the request, pass `context.WithoutCancel(ctx)` |
 | `Batcher`, `Share` | A new one, without your values. One call serves several callers. It has only the `Hook` of the first caller |
 | `Group.Cleanup` | Has your values, but never ends. Set a timeout inside |

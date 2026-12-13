@@ -50,7 +50,7 @@ type Task[T any] = core.Task[T]
 //   - a panic after which a [Loop] or an [Every] continues
 //   - each panic in a pool.Pool, a batch.Batcher or a share.Share
 //   - a panic that comes too late for the result of a [Race], a guard.Hedge, a
-//     [Stream] or a [StreamTasks]
+//     [Stream], a [StreamUnordered] or a [StreamTasks]
 //
 // If Panicked is nil, tick writes the panic to the log with [log/slog.Default].
 // A panic in a [Group] does not come here, because [Run] returns it.
@@ -311,6 +311,51 @@ func Try[T any](ctx context.Context, name string, f func(context.Context) (T, er
 // you call it and not later in the range.
 func Stream[T, R any](ctx context.Context, limit Limit, name string, items iter.Seq[T], f func(context.Context, T) (R, error)) iter.Seq2[R, error] {
 	return stream.New(ctx, int(limit), name, items, f)
+}
+
+// StreamUnordered is like [Stream], but yields each result as soon as it is ready. The
+// results have the order in which the calls end. So one slow item does not hold back
+// the others. While other places are free, StreamUnordered takes more items.
+//
+// Nothing starts before the range begins, and each range starts again. The limit of
+// unread results is that of Stream.
+//
+// # Failures
+//
+// The first failure in time is the last value of the stream. The reader gets the
+// results that were ready before it, then the zero value with the error, and then
+// nothing. Each of these is a failure:
+//
+//   - f returns an error, panics or calls [runtime.Goexit]
+//   - items panics or calls runtime.Goexit
+//   - the end of ctx cuts a call, or keeps an item from starting
+//
+// The failure cancels the other calls at once, and no more items start. A call that
+// ends after it has no effect on the stream. The reader does not get its result, also
+// if the call succeeded, and its error is lost. But a panic goes to the [Hook].
+//
+// So what the reader sees depends on timing. Use Stream if it must not.
+//
+// A result does not say which item it belongs to. If you need that, let f return the
+// item too, and add it to each error. Only a [PanicError] has the name name[i], where i
+// is the index in items.
+//
+// # The end
+//
+// When you leave the loop, StreamUnordered cancels the calls. It waits for them and for
+// items, and then the range returns. It does the same after a failure. items does not
+// see that cancel, so the range waits longer if items blocks.
+//
+// If ctx ends and cuts work, the last error matches ctx.Err() and [context.Cause]. If
+// items has no more items and all the calls succeed, the work is complete. Then there
+// is no error.
+//
+// The hook sees each item under name. StreamUnordered panics if limit is below 1, when
+// you call it and not later in the range.
+func StreamUnordered[T, R any](
+	ctx context.Context, limit Limit, name string, items iter.Seq[T], f func(context.Context, T) (R, error),
+) iter.Seq2[R, error] {
+	return stream.Unordered(ctx, int(limit), name, items, f)
 }
 
 // Pusher starts the tasks of a [StreamTasks]. The zero value is not usable. Its

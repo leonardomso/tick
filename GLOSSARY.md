@@ -49,7 +49,7 @@ What takes the items of a stream from their source, one by one.
 _Avoid_: Feeder, source, publisher
 
 **Reader**:
-The code that ranges over a stream and takes its results in order.
+The code that ranges over a stream and takes its results one by one.
 _Avoid_: Consumer, subscriber
 
 **Cleanup**:

@@ -2,6 +2,7 @@ package item_test
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"testing"
 	"testing/synctest"
@@ -60,6 +61,45 @@ func TestQueueRefusesLateItems(t *testing.T) {
 		check.Is(t, out.Err, tick.ErrNotStarted)
 		q.Close()
 		_ = g.Finish(nil)
+	})
+}
+
+// The producer can fail just after it has pushed an item that the context cut. That item
+// is then the first failure.
+func TestQueueByEndGivesTheFirstFailure(t *testing.T) {
+	check.Bubble(t, "Push and Fail after the end of the context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		g := group.New(ctx, 2, false)
+		label := func(_, index int) (string, int) { return "q", index }
+		q := item.NewQueue(ctx, g, 2, label, func(_ context.Context, n int) (int, error) { t.Error("ran"); return n, nil })
+		q.ByEnd = true
+		cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if out, ok := q.Next(); !ok || !errors.Is(out.Err, tick.ErrNotStarted) {
+				t.Errorf("got %v, %v, want the item that was cut", out, ok)
+			}
+		}()
+		synctest.Wait() // the reader waits
+		q.Push(0)
+		q.Fail(check.ErrBoom)
+		<-done
+		check.Is(t, g.Finish(nil), check.ErrBoom)
+	})
+	check.Bubble(t, "Fail after an item that no worker takes", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		g := group.New(ctx, 1, false)
+		label := func(int, int) (string, int) { return "q", core.Single }
+		q := item.NewQueue(ctx, g, 1, label, func(_ context.Context, n int) (int, error) { t.Error("ran"); return n, nil })
+		q.ByEnd = true
+		cancel()
+		q.Push(0)
+		q.Fail(check.ErrBoom)
+		if out, ok := q.Next(); ok {
+			t.Errorf("got %v, want the end, because the failure came first", out)
+		}
+		check.Is(t, g.Finish(nil), check.ErrBoom)
 	})
 }
 

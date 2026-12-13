@@ -15,7 +15,7 @@ func Tasks[T any](ctx context.Context, limit int, f func(context.Context, *Pushe
 	label := func(t task[T], _ int) (string, int) { return t.name, core.Single }
 	call := func(ctx context.Context, t task[T]) (T, error) { return t.f(ctx) }
 	return func(yield func(T, error) bool) {
-		s := begin(ctx, limit, label, call)
+		s := begin(ctx, limit, false, label, call)
 		defer s.leave()
 		p := &Pusher[T]{stream: s, turn: make(chan struct{}, 1)}
 		p.ctx, p.cancel = context.WithCancelCause(s.group.Context())

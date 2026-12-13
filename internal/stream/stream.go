@@ -1,5 +1,5 @@
 // Package stream runs a function for each item of a sequence, and gives the results
-// in order.
+// one by one.
 package stream
 
 import (
@@ -21,37 +21,59 @@ var errStreamEnded = errors.New("tick: stream ended")
 func New[T, R any](ctx context.Context, limit int, name string, items iter.Seq[T], f func(context.Context, T) (R, error)) iter.Seq2[R, error] {
 	core.CheckLimit(limit)
 	label := func(_ T, index int) (string, int) { return name, index }
-	return func(yield func(R, error) bool) {
-		s := begin(ctx, limit, label, f)
-		defer s.leave()
-		go s.produce(name, items)
-		s.yieldAll(yield)
-	}
+	return func(yield func(R, error) bool) { begin(ctx, limit, false, label, f).run(name, items, yield) }
+}
+
+// Unordered is tick.StreamUnordered.
+func Unordered[T, R any](ctx context.Context, limit int, name string, items iter.Seq[T], f func(context.Context, T) (R, error)) iter.Seq2[R, error] {
+	core.CheckLimit(limit)
+	label := func(_ T, index int) (string, int) { return name, index }
+	return func(yield func(R, error) bool) { begin(ctx, limit, true, label, f).run(name, items, yield) }
 }
 
 // stream is one range over a stream. The producer puts items in the queue. The reader,
-// which is the goroutine that ranges, takes the results out of it in the same order.
+// which is the goroutine that ranges, takes the results out of it. They have the order of
+// the items, or with byEnd that in which the calls end.
 type stream[T, R any] struct {
 	parent context.Context
-	group  *group.Group // its context ends with parent, with a panic, or when the reader leaves
+	group  *group.Group // its context ends with parent, with a panic (with byEnd, any failure), or when the reader leaves
 	queue  *item.Queue[T, R]
 	end    error // how the producer ended; read it once queue is closed
 	ownEnd bool  // see item.Outcome.Own
+	byEnd  bool  // the results have the order in which the calls end
 	shown  error // the error that the reader yielded
 }
 
 // begin returns a stream whose group waits for the producer. The producer calls finish.
-func begin[T, R any](ctx context.Context, limit int, label func(T, int) (string, int), f func(context.Context, T) (R, error)) *stream[T, R] {
-	g := group.New(ctx, limit, true) // as in RunAll, a failure cancels nothing, and a panic everything
+func begin[T, R any](
+	ctx context.Context, limit int, byEnd bool, label func(T, int) (string, int), f func(context.Context, T) (R, error),
+) *stream[T, R] {
+	g := group.New(ctx, limit, !byEnd) // without byEnd, as in RunAll: a failure cancels nothing, and a panic everything
 	g.Enter()
-	return &stream[T, R]{parent: ctx, group: g, queue: item.NewQueue(ctx, g, limit, label, f)}
+	q := item.NewQueue(ctx, g, limit, label, f)
+	q.ByEnd = byEnd
+	return &stream[T, R]{parent: ctx, byEnd: byEnd, group: g, queue: q}
+}
+
+// run is one range over items.
+func (s *stream[T, R]) run(name string, items iter.Seq[T], yield func(R, error) bool) {
+	defer s.leave()
+	go s.produce(name, items)
+	s.yieldAll(yield)
 }
 
 // finish ends the producer. Its error, if any, comes after all the results. If it is a
 // panic, the group must already have it, so that the reader sees the cancel.
+//
+// With byEnd, the error comes after the results that are ready now, and the group gets it
+// here.
 func (s *stream[T, R]) finish(err error) {
 	s.end = err
-	s.queue.Close()
+	if s.byEnd && err != nil {
+		s.queue.Fail(err)
+	} else {
+		s.queue.Close()
+	}
 	s.group.Leave()
 }
 
@@ -64,7 +86,9 @@ func (s *stream[T, R]) produce(name string, items iter.Seq[T]) {
 	defer func() {
 		if !returned {
 			end = core.Unreturned(core.Label(name, issued), recover())
-			s.group.Fail(end)
+			if !s.byEnd {
+				s.group.Fail(end)
+			}
 		}
 		s.finish(end)
 	}()
@@ -146,6 +170,13 @@ func (s *stream[T, R]) yieldAll(yield func(R, error) bool) {
 // panic or the cancel behind it. own says that a call failed before any cancel, so its
 // error is not such a repeat, also if it looks like one.
 func (s *stream[T, R]) explain(err error, own bool) error {
+	if s.byEnd {
+		// No failure came before this one. So it can only repeat the end of the parent.
+		if !own && core.MeaningOf(s.parent, err) == core.Echo {
+			return core.CanceledAs(s.parent, err)
+		}
+		return err
+	}
 	ctx := s.group.Context()
 	if own || core.MeaningOf(ctx, err) != core.Echo {
 		return err

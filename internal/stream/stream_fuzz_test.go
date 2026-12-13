@@ -47,6 +47,7 @@ type script struct {
 	leaveBy  int // endOK (break), endPanic or endGoexit
 	cancelAt time.Duration
 	exact    bool // no two events have the same time
+	byEnd    bool // the stream is a StreamUnordered
 }
 
 type scriptItem struct {
@@ -103,6 +104,7 @@ func newScript(data []byte) script {
 // outcome is what one can see of a range.
 type outcome struct {
 	results  []time.Duration // when the reader got each one
+	order    []int           // the item of each one
 	failure  string          // the error that it got, as a kind and an index
 	failedAt time.Duration
 	given    int   // the items that items gave
@@ -127,6 +129,8 @@ func (s script) expect() outcome { //nolint:gocritic // it is one list of events
 	known, parentEnded := false, false // a failure, and the end of ctx
 	cause, sourceError := "", ""
 	panics := map[int]bool{}
+	var order []int // the calls that have ended, the first one first
+	stopAt := -1    // the number of them when items failed, for a StreamUnordered
 
 	cut := func(why string) {
 		if cause != "" {
@@ -148,12 +152,28 @@ func (s script) expect() outcome { //nolint:gocritic // it is one list of events
 			cut(sourceError)
 		case endGoexit:
 			known, sourceError = true, fmt.Sprint("goexit ", len(ends))
+			if s.byEnd {
+				cut("failure")
+			}
+		}
+		if s.byEnd && sourceError != "" {
+			stopAt = len(order)
 		}
 	}
 	noted := make([]bool, len(s.items))
 	show := func(failure string) {
 		out.failure, out.failedAt, left = failure, now, true
 		cut("left")
+	}
+	// nextResult is the item of result at, and says if it is ready.
+	nextResult := func(at int) (int, bool) {
+		if !s.byEnd {
+			return at, at < len(ends) && ends[at] <= now
+		}
+		if at < len(order) {
+			return order[at], true
+		}
+		return -1, false
 	}
 	// step does one thing that happens now. It reports false if nothing is left.
 	step := func() bool {
@@ -167,12 +187,16 @@ func (s script) expect() outcome { //nolint:gocritic // it is one list of events
 				continue
 			}
 			noted[i] = true
+			order = append(order, i)
 			switch out.calls[i] {
 			case endPanic:
 				known, panics[i] = true, true
 				cut(fmt.Sprint("panic ", i))
 			case endFail, endGoexit:
 				known = true
+				if s.byEnd {
+					cut("failure")
+				}
 			}
 			return true
 		}
@@ -185,19 +209,23 @@ func (s script) expect() outcome { //nolint:gocritic // it is one list of events
 			return true
 		}
 		if at := len(out.results); !reading && !left {
+			i, ready := nextResult(at)
 			switch {
-			case at < len(ends) && ends[at] <= now:
-				switch out.calls[at] {
+			case at == stopAt:
+				show(sourceError)
+				return true
+			case ready:
+				switch out.calls[i] {
 				case endOK:
-					out.results = append(out.results, now)
+					out.results, out.order = append(out.results, now), append(out.order, i)
 					reading, readerWake = true, now+s.items[at].read
 					leaving = at+1 == s.leaveAt
 				case endFail:
-					show(fmt.Sprint("fail ", at))
+					show(fmt.Sprint("fail ", i))
 				case endPanic:
-					show(fmt.Sprint("panic ", at))
+					show(fmt.Sprint("panic ", i))
 				case endGoexit:
-					show(fmt.Sprint("goexit ", at))
+					show(fmt.Sprint("goexit ", i))
 				case endCut:
 					if cause == "cancel" {
 						show(fmt.Sprint("cancel ", at))
@@ -368,7 +396,11 @@ func (s script) run(t *testing.T) (outcome, []bool) { //nolint:gocritic // it is
 			}
 			out.returned = time.Since(start)
 		}()
-		s.read(ctx, t, tick.Stream(ctx, s.limit, "s", iter.Seq[int](items), f), &out, &inBody)
+		stream := tick.Stream[int, int]
+		if s.byEnd {
+			stream = tick.StreamUnordered[int, int]
+		}
+		s.read(ctx, t, stream(ctx, s.limit, "s", items, f), &out, &inBody)
 	}()
 	<-done
 
@@ -404,14 +436,14 @@ func (s script) read(ctx context.Context, t *testing.T, seq iter.Seq2[int, error
 			if v != 0 {
 				t.Errorf("got the value %d with the error %v", v, err)
 			}
-			out.failure, out.failedAt = describe(ctx, t, err, at), time.Since(start)
+			out.failure, out.failedAt = s.describe(ctx, t, err, at), time.Since(start)
 			inBody.Store(false)
 			continue
 		}
-		if v != 100+at {
-			t.Errorf("got %d, want %d", v, 100+at)
+		if !s.byEnd && v != 100+at || slices.Contains(out.order, v-100) {
+			t.Errorf("got %d as result %d, after %v", v, at, out.order)
 		}
-		out.results = append(out.results, time.Since(start))
+		out.results, out.order = append(out.results, time.Since(start)), append(out.order, v-100)
 		time.Sleep(s.items[at].read)
 		inBody.Store(false)
 		if at+1 == s.leaveAt {
@@ -434,7 +466,7 @@ func finish(how int) {
 }
 
 // describe names err as expect does.
-func describe(ctx context.Context, t *testing.T, err error, at int) string {
+func (s script) describe(ctx context.Context, t *testing.T, err error, at int) string { //nolint:gocritic // as in run
 	t.Helper()
 	if p, ok := errors.AsType[*tick.PanicError](err); ok {
 		return strings.NewReplacer("s[", "panic ", "]", "").Replace(p.Task)
@@ -446,13 +478,18 @@ func describe(ctx context.Context, t *testing.T, err error, at int) string {
 		if !errors.Is(err, kind.target) {
 			continue
 		}
-		if !strings.Contains(err.Error(), fmt.Sprintf("s[%d]", at)) {
-			t.Errorf("the error %q does not name item %d", err, at)
+		item := at
+		if s.byEnd {
+			_, rest, _ := strings.Cut(err.Error(), "s[")
+			_, _ = fmt.Sscan(strings.SplitN(rest, "]", 2)[0], &item)
+		}
+		if !strings.Contains(err.Error(), fmt.Sprintf("s[%d]", item)) {
+			t.Errorf("the error %q does not name item %d", err, item)
 		}
 		if kind.name == "not started" && (!errors.Is(err, ctx.Err()) || !errors.Is(err, errScriptStop)) {
 			t.Errorf("the error %q does not match the context", err)
 		}
-		return fmt.Sprint(kind.name, " ", at)
+		return fmt.Sprint(kind.name, " ", item)
 	}
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, errScriptStop) {
 		t.Errorf("got the error %q, want the cancel", err)
@@ -473,7 +510,7 @@ func (s script) allowed(t *testing.T, out outcome, began []bool) { //nolint:gocr
 			n++
 		}
 	}
-	for i := range read {
+	for _, i := range out.order {
 		if how, ok := ended[i]; !ok || how != endOK {
 			t.Errorf("the reader got result %d of a call that ended with %d", i, how)
 		}
@@ -486,8 +523,16 @@ func (s script) allowed(t *testing.T, out outcome, began []bool) { //nolint:gocr
 		_, _ = fmt.Sscan(out.failure[cut+1:], &by)
 		failed = by
 	}
-	how, ran := ended[read]
+	at := read // the item that failed, or that a cancel or a panic cut
+	if s.byEnd && kind != "cancel" {
+		at = failed
+	}
+	how, ran := ended[at]
 	wasCut := !ran || how == endCut
+	if s.byEnd && kind == "cancel" { // the error does not say which one
+		wasCut = slices.Contains(out.calls, endCut)
+		ran = wasCut
+	}
 	switch kind {
 	case "":
 		if left := s.leaveAt > 0 && read == s.leaveAt; !left && (read != len(s.items) || s.end != endOK) {
@@ -502,7 +547,7 @@ func (s script) allowed(t *testing.T, out outcome, began []bool) { //nolint:gocr
 			t.Errorf("Goexit %d, but the call ended with %d", failed, how)
 		}
 	case "panic":
-		if failed < read || (failed > read && !wasCut) {
+		if !s.byEnd && (failed < read || (failed > read && !wasCut)) {
 			t.Errorf("panic %d in place of call %d, which ended with %d", failed, read, how)
 		}
 	case "cancel", "not started":
@@ -555,15 +600,33 @@ func FuzzStream(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) { newScript(data).check(t) })
 }
 
+// FuzzStreamUnordered does the same for a stream that is not in order.
+func FuzzStreamUnordered(f *testing.F) {
+	f.Add([]byte{1, 1, 5})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		s := newScript(data)
+		s.byEnd = true
+		s.check(t)
+	})
+}
+
 // TestStreamScripts does what FuzzStream does, in each run of the tests.
-func TestStreamScripts(t *testing.T) {
+func TestStreamScripts(t *testing.T) { randomScripts(t, false) }
+
+// TestUnorderedScripts does what FuzzStreamUnordered does.
+func TestUnorderedScripts(t *testing.T) { randomScripts(t, true) }
+
+func randomScripts(t *testing.T, byEnd bool) {
+	t.Helper()
 	rng := rand.New(rand.NewPCG(3, 4))
 	for range 3000 {
 		data := make([]byte, 64)
 		for i := range data {
 			data[i] = byte(rng.Uint32())
 		}
-		newScript(data).check(t)
+		s := newScript(data)
+		s.byEnd = byEnd
+		s.check(t)
 		if t.Failed() {
 			t.Fatalf("data %v", data)
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -141,6 +142,28 @@ func ExampleStream() {
 	// 3
 	// 5
 	// 5
+}
+
+func ExampleStreamUnordered() {
+	cities := []string{"Oslo", "Lima", "Rome"}
+	ping := func(_ context.Context, city string) (string, error) {
+		if city == "Oslo" {
+			time.Sleep(50 * time.Millisecond) // a slow server
+		}
+		return city, nil
+	}
+
+	for city, err := range tick.StreamUnordered(context.Background(), 2, "ping", slices.Values(cities), ping) {
+		if err != nil {
+			fmt.Println("failed:", err)
+			break
+		}
+		fmt.Println(city)
+	}
+	// Output:
+	// Lima
+	// Rome
+	// Oslo
 }
 
 func ExampleStreamTasks() {

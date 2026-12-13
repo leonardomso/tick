@@ -14,7 +14,6 @@ import (
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/batch"
 	"github.com/leonardomso/tick/guard"
-	"github.com/leonardomso/tick/pool"
 	"github.com/leonardomso/tick/share"
 	"github.com/sourcegraph/conc"
 	"github.com/sourcegraph/conc/iter"
@@ -265,45 +264,6 @@ func BenchmarkWrap(b *testing.B) {
 }
 
 var shared = share.New("number", func(ctx context.Context, _ int) (int, error) { return number(ctx) })
-
-// One tiny task in a long-lived pool with a queue.
-
-func BenchmarkPool(b *testing.B) {
-	b.Run("pond-go", func(b *testing.B) { // no result
-		b.ReportAllocs()
-		p := pond.NewPool(limit, pond.WithQueueSize(1024))
-		for b.Loop() {
-			_ = p.Go(work)
-		}
-		p.StopAndWait()
-	})
-	b.Run("pond-submit", func(b *testing.B) { // with a task to wait for
-		b.ReportAllocs()
-		p := pond.NewPool(limit, pond.WithQueueSize(1024))
-		for b.Loop() {
-			p.Submit(work)
-		}
-		p.StopAndWait()
-	})
-	b.Run("pond-result", func(b *testing.B) { // typed result, as in tick
-		b.ReportAllocs()
-		p := pond.NewResultPool[int](limit, pond.WithQueueSize(1024))
-		for b.Loop() {
-			p.Submit(func() int { work(); return 1 })
-		}
-		p.StopAndWait()
-	})
-	for name, ctx := range map[string]context.Context{"tick": context.Background(), "tick-cancelable": b.Context()} {
-		b.Run(name, func(b *testing.B) {
-			b.ReportAllocs()
-			p := pool.New("p", limit, 1024)
-			for b.Loop() {
-				p.Go(ctx, number)
-			}
-			_ = p.Shutdown(context.Background())
-		})
-	}
-}
 
 // Many callers share one connection that handles one request at a time and
 // takes 100us for it, whatever its size.

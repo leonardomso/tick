@@ -366,6 +366,10 @@ func TestPoolForgetsKeys(t *testing.T) {
 			for i := range n {
 				p.GoKey(ctx, i, check.Value(1))
 				p.GoKey(ctx, math.NaN(), check.Value(1))
+				_, _ = p.TryGoKey(ctx, math.NaN(), check.Value(1))
+				if i%16 == 0 { // the queue is then empty, so that TryGoKey finds a place
+					_, _ = p.Go(ctx, check.Value(1)).Wait()
+				}
 			}
 			_, _ = p.GoKey(ctx, "last", check.Value(1)).Wait()
 		}

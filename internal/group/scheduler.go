@@ -272,13 +272,26 @@ func (s *scheduler) next(done bool) runner { //nolint:ireturn // a task has any 
 	sig := s.call()
 	sig.caller = admitted
 	s.stepTake(t, done)
-	dry := done && s.yielding > 0 && s.ready.head == nil && !s.tiny
+	dry := done && s.yielding > 0 && s.runsDry()
 	s.mu.Unlock()
 	s.send(sig)
-	if dry { // a long task here could keep the caller of Go from giving more work
+	if dry {
 		runtime.Gosched()
 	}
 	return t
+}
+
+// runsDry reports whether a worker must let a caller of Go give more work before it runs
+// its own task. If not, the workers could end all the tasks in ready while that caller
+// waits for a CPU, and then have nothing to do.
+func (s *scheduler) runsDry() bool {
+	if s.ready.head == nil && !s.tiny {
+		return true
+	}
+	// If each CPU has a task, no new worker can come. So tiny can be wrong. With more
+	// callers, another one gives work in the meantime.
+	cpus := s.numCPU()
+	return cpus > 1 && s.yielding == 1 && s.first == nil && s.ready.size < cpus && s.held-s.ready.size >= cpus
 }
 
 // release gives back the slot of a task that has ended. The first caller that waits

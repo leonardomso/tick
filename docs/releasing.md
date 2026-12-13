@@ -13,6 +13,22 @@ The release is complete when the job `release` is green and [pkg.go.dev](https:/
 
 A tag is created only by the run that tested its commit. So a version has always passed the checks.
 
+## Who can make a release
+
+Only an admin of the repository. A release starts with a merge into `main`, and only admins can update `main`. Everybody else sends a pull request from a fork.
+
+| Rule on GitHub | What it stops |
+|---|---|
+| Only admins update main | A merge or a push by somebody else |
+| main keeps its history | A force push to `main`, and its deletion, also by an admin |
+| Release tags never change | A tag that moves or disappears, also by an admin |
+| Immutable releases | A change to the files of a release |
+| Allowed actions | An action that is not from GitHub or on the list, or that has no full commit hash |
+
+**Give nobody the role "Write".** GitHub cannot limit who creates a new tag in a personal repository, and a person with that role can create one. Contributors do not need it.
+
+If you add an action to [ci.yml](../.github/workflows/ci.yml), first add it to the list under Settings, Actions, General.
+
 ## How your commits choose the version
 
 The type of each commit decides:

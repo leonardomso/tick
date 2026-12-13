@@ -33,7 +33,10 @@ func task(context.Context) (none, error)           { work(); return none{}, nil 
 func number(context.Context) (int, error)          { work(); return 1, nil }
 func square(_ context.Context, n int) (int, error) { return n * n, nil }
 
-// spin is about 10us of CPU work.
+// spin is about 10us of CPU work. If Go inlines it, the place of the loop in the memory
+// depends on the code around it, and that alone can change the time by 14%.
+//
+//go:noinline
 func spin(_ context.Context, n int) (int, error) {
 	for range 30_000 {
 		n = n*31 + 7

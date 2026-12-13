@@ -80,6 +80,8 @@ A `Try` of a tiny function takes 11 ns without an allocation. `panics.Try` of co
 | conc `stream`, in order | 502 to 512 us | 3041 |
 | conc result pool with a context | 1057 to 1062 us | 4398 |
 
+A hook with `TaskStart` or `TaskEnd` adds about 25 ns to each item. A hook that has only `Panicked`, `Stuck` or `Lost` adds nothing.
+
 With 100 items of 30,000 loop steps each, `Map` takes 571 us and conc takes 546 us. This is not a clear difference.
 
 If a few items are slow, `StreamUnordered` is much faster than an ordered stream. This is the time for 200 items, where one item in ten waits 1 ms:
@@ -102,6 +104,10 @@ If a few items are slow, `StreamUnordered` is much faster than an ordered stream
 | pond `Submit`, with a result | 1124 ns | 6 |
 | **tick `Batcher`**, 200 callers, round trip of about 1 ms | 11 us for each call | 0 |
 | The same calls one by one | 1048 us for each call | 3 |
+
+A pool task that fails takes about 1 us longer than one that succeeds, and 4 allocations more. This is the price to [find each lost error](guide.md#find-each-lost-error).
+
+A worker without work keeps its goroutine for a second. Without that, a task that needs a stack of 16 KB takes 9 times as long, because each new goroutine must grow its stack again.
 
 The test asks for a round trip of 100 us, but a sleep takes about 1 ms on this machine.
 

@@ -53,7 +53,7 @@ jobs:
           GOARCH: "386"
       - run: go test -race ./...
         working-directory: tickotel
-      - run: go vet ./...
+      - run: go test ./... # the examples of docs/from-conc.md
         working-directory: bench
 
   models:

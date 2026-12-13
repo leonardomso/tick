@@ -1,0 +1,162 @@
+package bench
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/leonardomso/tick"
+	"github.com/sourcegraph/conc"
+	"github.com/sourcegraph/conc/iter"
+	cpool "github.com/sourcegraph/conc/pool"
+	cstream "github.com/sourcegraph/conc/stream"
+)
+
+// The code of docs/from-conc.md: the same work with conc, and then with tick.
+
+var errMissing = errors.New("missing")
+
+func length(_ context.Context, s string) (int, error) {
+	if s == "" {
+		return 0, errMissing
+	}
+	return len(s), nil
+}
+
+func Example_waitGroup() {
+	ctx := context.Background()
+	load := func() { fmt.Println("loaded") }
+
+	var wg conc.WaitGroup
+	wg.Go(load)
+	wg.Wait()
+
+	_, err := tick.Run(ctx, tick.NoLimit, func(g *tick.Group) (struct{}, error) {
+		g.Go("load", func(context.Context) (struct{}, error) {
+			load()
+			return struct{}{}, nil
+		})
+		return struct{}{}, nil
+	})
+	fmt.Println(err)
+
+	// Output:
+	// loaded
+	// loaded
+	// <nil>
+}
+
+func Example_failFast() {
+	ctx := context.Background()
+	files := []string{"a", "bb"}
+
+	p := cpool.NewWithResults[int]().WithContext(ctx).WithMaxGoroutines(4).WithFailFast()
+	for _, file := range files {
+		p.Go(func(ctx context.Context) (int, error) { return length(ctx, file) })
+	}
+	fmt.Println(p.Wait())
+
+	sizes, err := tick.Collect(ctx, 4, func(_ context.Context, c *tick.Collector[int]) error {
+		for _, file := range files {
+			c.Go("length", func(ctx context.Context) (int, error) { return length(ctx, file) })
+		}
+		return nil
+	})
+	fmt.Println(sizes, err)
+
+	// Output:
+	// [1 2] <nil>
+	// [1 2] <nil>
+}
+
+func Example_partialResults() {
+	ctx := context.Background()
+	files := []string{"a", "", "ccc"}
+
+	// This version of conc loses the 3, see docs/research.md.
+	p := cpool.NewWithResults[int]().WithContext(ctx).WithMaxGoroutines(4)
+	for _, file := range files {
+		p.Go(func(ctx context.Context) (int, error) { return length(ctx, file) })
+	}
+	fmt.Println(p.Wait())
+
+	results, err := tick.CollectAll(ctx, 4, func(_ context.Context, c *tick.Collector[int]) error {
+		for _, file := range files {
+			c.Go("length", func(ctx context.Context) (int, error) { return length(ctx, file) })
+		}
+		return nil
+	})
+	for i, r := range results {
+		if r.Err == nil {
+			fmt.Println(files[i], r.Value)
+		}
+	}
+	fmt.Println(err)
+
+	// Output:
+	// [1] missing
+	// a 1
+	// ccc 3
+	// missing
+}
+
+func Example_inPlace() {
+	ctx := context.Background()
+	numbers := []int{1, 2, 3}
+
+	iter.ForEach(numbers, func(n *int) { *n *= 2 })
+	fmt.Println(numbers)
+
+	err := tick.ForEachIndex(ctx, tick.PerCPU(), "double", len(numbers), func(_ context.Context, i int) error {
+		numbers[i] *= 2
+		return nil
+	})
+	fmt.Println(numbers, err)
+
+	// Output:
+	// [2 4 6]
+	// [4 8 12] <nil>
+}
+
+func Example_stream() {
+	ctx := context.Background()
+	files := []string{"a", "bb"}
+
+	s := cstream.New().WithMaxGoroutines(4)
+	for _, file := range files {
+		s.Go(func() cstream.Callback {
+			n, err := length(ctx, file)
+			return func() { fmt.Println(n, err) }
+		})
+	}
+	s.Wait()
+
+	stream := tick.StreamTasks(ctx, 4, func(_ context.Context, s *tick.Pusher[int]) error {
+		for _, file := range files {
+			s.Go("length", func(ctx context.Context) (int, error) { return length(ctx, file) })
+		}
+		return nil
+	})
+	for n, err := range stream {
+		fmt.Println(n, err)
+	}
+
+	// Output:
+	// 1 <nil>
+	// 2 <nil>
+	// 1 <nil>
+	// 2 <nil>
+}
+
+func Example_panicAgain() {
+	ctx := context.Background()
+	defer func() { fmt.Println("recovered:", recover()) }()
+
+	_, err := tick.Try(ctx, "parse", func(context.Context) (int, error) { panic("bad input") })
+	if p, ok := errors.AsType[*tick.PanicError](err); ok {
+		panic(p)
+	}
+
+	// Output:
+	// recovered: tick: task "parse" panicked: bad input
+}

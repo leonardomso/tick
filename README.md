@@ -72,7 +72,9 @@ lengths, err := tick.Map(context.Background(), 4, "length", []string{"one", "thr
 	func(_ context.Context, s string) (int, error) { return len(s), nil })
 ```
 
-`Map` runs at most 4 calls at the same time. For work that computes, use `tick.PerCPU()` as the limit. Use `tick.NoLimit` only if something else limits the number of tasks. The results have the same order as the items. The first failure cancels the other calls.
+`Map` runs at most 4 calls at the same time. The results have the same order as the items. The first failure cancels the other calls.
+
+For work that computes, use the limit `tick.PerCPU()`. Use `tick.NoLimit` only if something else limits the number of tasks, such as a short list.
 
 Use `Stream` if the items do not fit in a slice. It reads the next item only when there is room for the result, so it uses a fixed amount of memory.
 
@@ -182,6 +184,7 @@ tick needs Go 1.27 and uses only the standard library. It has no release yet, so
 ## Read next
 
 - `go doc -all github.com/leonardomso/tick`: the exact behavior of each function. It also works for each package above.
+- [docs/from-conc.md](docs/from-conc.md): how to **move** from conc.
 - [docs/guide.md](docs/guide.md): how to **combine** the parts. Read it before you combine wrappers, handle an error from tick, or write a service that must shut down.
 - [GLOSSARY.md](GLOSSARY.md): the **words** of this project.
 - [AGENTS.md](AGENTS.md): how to **change** tick.

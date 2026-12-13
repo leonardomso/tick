@@ -26,6 +26,7 @@ This file has the facts behind the design of tick. Use it before you write somet
 - **pond can hide a panic.** If the `Task` from `Submit` is ignored, pond logs nothing. Only `FailedTasks` goes up.
 - **conc reports a panic late.** You learn about it only in `Wait`.
 - **conc ignores a cancel when full.** On a `ContextPool` at its limit, `Go` continues to wait after a cancel, and the task still runs.
+- **conc loses results after a failure.** A result pool without `WithCollectErrored` drops each result after the last task that failed. Three tasks of which the second fails give only the first result.
 - **pond's `Stop` cancels nothing.** It runs the whole queue, then cancels the context of the pool.
 
 We read the next fact in the source but did not test it. When the queue of pond is full, the caller waits on the context of the pool. So a caller cannot cancel its own wait.

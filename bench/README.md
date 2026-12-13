@@ -38,4 +38,5 @@ A change counts only if `benchstat` shows a difference, with at least six runs o
 | `collect_test.go` | `Collect` and `Try` |
 | `race_test.go` | `Race` |
 | `fan_test.go` | Groups with tasks that compute or sleep |
+| `conc_test.go` | Nothing. It has the tested code of [docs/from-conc.md](../docs/from-conc.md) |
 | `floor_test.go` | The same work without tick, which is the lowest possible cost, and calls from many goroutines at once |

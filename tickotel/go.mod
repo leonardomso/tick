@@ -3,7 +3,7 @@ module github.com/leonardomso/tick/tickotel
 go 1.27
 
 require (
-	github.com/leonardomso/tick v0.0.0
+	github.com/leonardomso/tick v0.0.0 // x-release-please-version
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0

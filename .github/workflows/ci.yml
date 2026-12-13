@@ -8,8 +8,10 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops its old run. Each commit of main has its own
+# group, because a release needs the result of its own commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -74,3 +76,60 @@ jobs:
       - run: npm install --global everystate@0.4.10
       - run: models/check.sh
       - run: go test -tags ticktrace -run Conforms ./...
+
+  # Creates the tags if this commit is a merged release pull request. It looks only at
+  # its own commit, so each tag has passed the jobs above. See docs/releasing.md.
+  release:
+    needs: [lint, test, models]
+    if: github.event_name == 'push' && github.repository == 'leonardomso/tick'
+    runs-on: avrea-ubuntu-latest-2-vcpu
+    timeout-minutes: 10
+    permissions:
+      contents: write # the tag and the release
+      issues: write # the labels of the pull request
+      pull-requests: write
+    steps:
+      - name: Look for a merged release pull request
+        id: merged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          found=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '
+            any(.[]; .merge_commit_sha == env.GITHUB_SHA
+              and any(.labels[]; .name == "autorelease: pending"))')
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        id: release
+        if: steps.merged.outputs.found == 'true'
+        with:
+          skip-github-pull-request: true
+      - name: Send the new versions to the Go proxy and pkg.go.dev
+        if: steps.release.outputs.releases_created == 'true' && !github.event.repository.private
+        env:
+          TICK: ${{ steps.release.outputs.version }}
+          TICKOTEL: ${{ steps.release.outputs['tickotel--version'] }}
+        run: |
+          publish() {
+            curl --fail --silent --show-error --retry 5 --retry-all-errors \
+              "https://proxy.golang.org/github.com/leonardomso/$1/@v/v$2.info"
+          }
+          if [ -n "$TICK" ]; then publish tick "$TICK"; fi
+          if [ -n "$TICKOTEL" ]; then publish tick/tickotel "$TICKOTEL"; fi
+
+  # Opens the next release pull request, or updates it. It reads the newest commits of
+  # main, so only one runs at a time, and a newer one can replace one that waits.
+  release-pull-request:
+    needs: release
+    runs-on: avrea-ubuntu-latest-2-vcpu
+    timeout-minutes: 10
+    concurrency:
+      group: release-pull-request
+      cancel-in-progress: false
+    permissions:
+      contents: write # the branch of the pull request
+      issues: write # its labels
+      pull-requests: write
+    steps:
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          skip-github-release: true

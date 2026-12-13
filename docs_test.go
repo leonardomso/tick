@@ -23,6 +23,7 @@ func TestDocuments(t *testing.T) {
 		switch {
 		case err != nil:
 			return err
+		case filepath.Base(path) == "CHANGELOG.md": // release-please writes it from the commits
 		case strings.HasSuffix(path, ".md"):
 			documents = append(documents, path)
 		case strings.HasSuffix(path, "_test.go"):

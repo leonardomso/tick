@@ -8,6 +8,8 @@ The [README](../README.md) of tick and of each package explains one part at a ti
 - [Know the context of your function](#know-the-context-of-your-function): which values it has, and when it ends.
 - [Write a service](#write-a-service): start in order, and stop in order.
 - [Choose a limit](#choose-a-limit): for computing and for waiting.
+- [Share one limit between several groups](#share-one-limit-between-several-groups): nested work that uses one database.
+- [Stop a side task with the main task](#stop-a-side-task-with-the-main-task): a heartbeat that runs only while you work.
 - [Get a result or an error for each item](#get-a-result-or-an-error-for-each-item): when some items can fail.
 
 The examples `Example_client` and `Example_service` are in [example_test.go](../example_test.go), and the tests run them.
@@ -123,6 +125,77 @@ The service is correct when you send the signal and `Run` returns nil within tha
 | Are few, or something else limits them | `tick.NoLimit`. Each running task has a goroutine, so do not use it for a list of any length |
 
 The three streams panic with `NoLimit`. Their limit also bounds the results that wait for the reader.
+
+## Share one limit between several groups
+
+You count the orders of each country, and for each country you count the orders of each city. Both levels run at the same time. Your database accepts three queries at once.
+
+A limit belongs to one call. With a limit of 3 on both levels, nine queries can run at the same time. So give the limit to the thing that has it. Create one [`Pool`](../pool/README.md) for the database, and send each query through it:
+
+```go
+database := pool.New("database", 3, 0)
+
+countOrders := func(ctx context.Context, city string) (int, error) {
+	query := func(context.Context) (int, error) {
+		return len(city), nil
+	}
+	return database.Go(ctx, query).Wait()
+}
+
+countCountry := func(ctx context.Context, cities []string) ([]int, error) {
+	return tick.Map(ctx, tick.NoLimit, "count-orders", cities, countOrders)
+}
+
+countries := [][]string{{"Lima", "Cusco"}, {"Oslo", "Bergen"}}
+counts, err := tick.Map(
+	ctx, tick.NoLimit, "count-country", countries, countCountry,
+)
+```
+
+The groups need no limit of their own, because the pool has it. The results still have the order of the items.
+
+Follow two rules:
+
+- **Send only the innermost call through the pool.** A task of a pool that waits for another task of the same pool can wait without end.
+- **Use `NoLimit` only if the lists are short.** Each item has a goroutine that waits for the pool.
+
+## Stop a side task with the main task
+
+You write a long report, and you hold a lock while you work. A second task must renew the lock each second. When the report is complete, the second task must stop.
+
+A `Run` waits for all its tasks, and the second task never ends by itself. So cancel the context when the main task is done:
+
+```go
+ctx, stop := context.WithCancel(ctx)
+defer stop()
+
+keepLock := func(context.Context) error {
+	// Tell the other machines that this one still has the lock.
+	return nil
+}
+
+writeReport := func(context.Context) (string, error) {
+	return "12 orders", nil
+}
+
+report, err := tick.Run(ctx, 2, func(g *tick.Group) (string, error) {
+	tick.Every(g, "keep-lock", time.Second, tick.RestartPolicy{}, keepLock)
+
+	report, err := g.Go("write-report", writeReport).Wait()
+	if err != nil {
+		return "", err
+	}
+
+	stop() // the report is complete, so keep-lock can end
+	return report, nil
+})
+```
+
+- **The main task succeeds**: `stop` ends the side task, and `Run` returns the report without an error.
+- **The main task fails**: `Run` cancels the side task and returns the error. Do not call `stop` before you return an error.
+- **The side task fails**: `Run` cancels the main task and returns the error. So you do not work without the lock.
+
+[`Every`](../README.md#every) and [`Loop`](../README.md#loop) end without an error after a cancel. If you start the side task with `g.Go`, return nil when its context ends.
 
 ## Get a result or an error for each item
 

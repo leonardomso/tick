@@ -31,6 +31,32 @@ This file has the facts behind the design of tick. Use it before you write somet
 
 We read the next fact in the source but did not test it. When the queue of pond is full, the caller waits on the context of the pool. So a caller cannot cancel its own wait.
 
+## The reports of the users of conc
+
+On 2026-12-13 we read all 58 issues of conc, its pull requests and its discussions. Then we tested tick for each bug that tick could have too. It had one, the nil function, and that is fixed. The tests are in [conc_issues_test.go](../internal/combine/conc_issues_test.go) and in the packages.
+
+| Bug in conc | In tick |
+|---|---|
+| Results are lost after a task fails ([#156](https://github.com/sourcegraph/conc/issues/156)) | `CollectAll` and `MapAll` return each result |
+| Without a limit, tasks of a stream can run one after the other ([#153](https://github.com/sourcegraph/conc/issues/153), [#112](https://github.com/sourcegraph/conc/issues/112)) | With `NoLimit`, each task starts at once |
+| Many errors become a deep chain ([#143](https://github.com/sourcegraph/conc/issues/143), [#139](https://github.com/sourcegraph/conc/issues/139)) | The errors are one flat list |
+| `Go` after `Wait` panics with "send on closed channel" ([#103](https://github.com/sourcegraph/conc/issues/103)) | A group panics with the name of the task. A pool returns `ErrClosed` |
+| A task cannot start a task ([#133](https://github.com/sourcegraph/conc/issues/133)) | It can, until the last task has ended |
+| A panic does not cancel the other tasks ([#106](https://github.com/sourcegraph/conc/issues/106)) | It cancels them |
+| A nil callback panics far from the mistake ([#144](https://github.com/sourcegraph/conc/issues/144)) | Was true in `batch` and `guard`. Now they panic when you create the part |
+
+The users also asked for features. tick adds no new function for them:
+
+| Wish | In tick |
+|---|---|
+| A side task that stops with the main work ([#141](https://github.com/sourcegraph/conc/issues/141)) | [Cancel the context when the main task is done](guide.md#stop-a-side-task-with-the-main-task) |
+| One limit for several pools ([#84](https://github.com/sourcegraph/conc/issues/84)) | [One `Pool` that the groups share](guide.md#share-one-limit-between-several-groups) |
+| A map as input ([#136](https://github.com/sourcegraph/conc/issues/136)) | `Stream` with `maps.Keys` |
+| Know which task gave a result ([#110](https://github.com/sourcegraph/conc/issues/110)) | The index in the results of `Map`, `MapAll`, `Collect` and `CollectAll` |
+| A wait that ends early ([#17](https://github.com/sourcegraph/conc/issues/17)) | `Task.WaitContext` |
+| A function for each error ([#89](https://github.com/sourcegraph/conc/issues/89)) | `Hook.TaskEnd` |
+| A custom pool of goroutines ([#135](https://github.com/sourcegraph/conc/issues/135)) | No. `Run` must own its goroutines |
+
 ## The cost of the chained style of Effect
 
 Five steps that depend on each other, with almost no work:

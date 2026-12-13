@@ -527,6 +527,67 @@ func ExampleEvery() {
 	// <nil>
 }
 
+// A side task runs while the main task works, and ends with it.
+func Example_sideTask() {
+	ctx := context.Background()
+
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	keepLock := func(context.Context) error {
+		// Tell the other machines that this one still has the lock.
+		return nil
+	}
+
+	writeReport := func(context.Context) (string, error) {
+		return "12 orders", nil
+	}
+
+	report, err := tick.Run(ctx, 2, func(g *tick.Group) (string, error) {
+		tick.Every(g, "keep-lock", time.Second, tick.RestartPolicy{}, keepLock)
+
+		report, err := g.Go("write-report", writeReport).Wait()
+		if err != nil {
+			return "", err
+		}
+
+		stop() // the report is complete, so keep-lock can end
+		return report, nil
+	})
+
+	fmt.Println(report, err)
+	// Output: 12 orders <nil>
+}
+
+// Nested groups share the three workers of one pool.
+func Example_sharedLimit() {
+	ctx := context.Background()
+
+	database := pool.New("database", 3, 0)
+
+	countOrders := func(ctx context.Context, city string) (int, error) {
+		query := func(context.Context) (int, error) {
+			return len(city), nil
+		}
+		return database.Go(ctx, query).Wait()
+	}
+
+	countCountry := func(ctx context.Context, cities []string) ([]int, error) {
+		return tick.Map(ctx, tick.NoLimit, "count-orders", cities, countOrders)
+	}
+
+	countries := [][]string{{"Lima", "Cusco"}, {"Oslo", "Bergen"}}
+	counts, err := tick.Map(
+		ctx, tick.NoLimit, "count-country", countries, countCountry,
+	)
+
+	fmt.Println(counts, err)
+	fmt.Println(database.Shutdown(ctx))
+	// Output:
+	// [[4 5] [4 6]] <nil>
+	// <nil>
+}
+
 // A client for an unreliable service. The innermost wrapper is the one closest
 // to the network; docs/guide.md gives the reason for the order.
 func Example_client() {

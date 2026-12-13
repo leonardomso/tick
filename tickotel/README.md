@@ -2,6 +2,10 @@
 
 Package `tickotel` sends the tasks of tick to [OpenTelemetry](https://opentelemetry.io).
 
+```sh
+go get github.com/leonardomso/tick/tickotel
+```
+
 ## Why you need it
 
 A request needed 3 seconds. It started twelve tasks, and you do not know which one was slow. Your trace shows only the request.

@@ -654,7 +654,7 @@ A row without a bold number has no clear winner. conc has no function like `MapA
 
 ## Requirements
 
-tick needs Go 1.27 and uses only the standard library. It has no release yet, so names can still change.
+tick needs Go 1.27 and uses only the standard library. Before v1.0.0, a new minor version can change names. The list of changes of each version names every such change.
 
 ## Read next
 

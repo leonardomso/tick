@@ -45,7 +45,7 @@
 //
 // Go cannot stop a goroutine from the outside. tick cancels the context of a
 // task, and then waits for the task. If a task ignores its context, its caller
-// waits longer.
+// waits longer. After 10 seconds, the [Hook] or the log gets the name of that task.
 //
 // # Limits
 //

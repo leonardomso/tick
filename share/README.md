@@ -40,6 +40,8 @@ Each caller passes its own context to `Do`.
 
 So one caller with a short deadline does not fail the others.
 
+If the call ignores its cancel, the last caller waits for it. After 10 seconds, the hook or the log gets the name of the `Share`. The [guide](../docs/guide.md#find-each-stuck-task) explains these reports.
+
 ## Errors
 
 - **An error or a panic of the call goes to each caller.** A panic is also reported once, through `tick.Hook` or the log.

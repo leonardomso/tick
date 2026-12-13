@@ -39,6 +39,8 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Fourth round of features | `CollectAll`, `ForEachIndex`, `PerCPU`, `NoLimit`, `StreamUnordered` |
 | `NoLimit` in a stream | Panics. The limit of a stream also bounds the results that wait for the reader |
 | The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
+| A task that ignores its cancel | tick names it, through `Hook.Stuck` or the log, after `Hook.StuckAfter`. This is on by default, with 10 seconds. It is true wherever tick waits for canceled work, but `Pool.Shutdown` does not have it yet. tick still waits |
+| `Timeout` and stuck tasks | No report, because it would cost a timer for each call. The group around it reports |
 | `Try` | Always calls the function, also if the context has ended |
 | Speed | At least as fast as conc for the same work, and without more allocations. The contract comes first. [benchmarks.md](benchmarks.md) has the cases where tick is slower |
 | Models | Each scheduler has a [model](../models/README.md) in TLA+, and GitHub checks it |
@@ -82,6 +84,11 @@ The owner can change these.
 | A copy of a `Hedge` fails | No new copy starts | This is the job of `Retry` |
 | A call in a `Breaker` never ran | Does not count | A refusal by a rate limiter says nothing about the service |
 | The caller of a `Breaker` cancels | Does not count | It says nothing about the service. For a deadline that counts, put `Timeout` inside |
+| The time of `StuckAfter` | Starts when the context has ended and the owner waits. While the body of `Run` runs, the owner does not wait | To know the moment of a cancel before that, each group would need more memory |
+| A stuck task in a nested group | Each owner reports its own task, also the outer one | An owner cannot know why its task does not end. The names together show the way to the cause |
+| The first copy of a `Hedge` ignores the end of the parent | Reported only if another copy ends, or would have started | It runs on the goroutine of the caller. To watch the parent would cost about 8 allocations for each `Hedge` that starts a second copy |
+| A stuck producer of a stream | Has the name of the stream, or `StreamTasks` | It has no other name. Its panics use these names too |
+| A panic or a `Goexit` in `Stuck` | As in `Panicked`: a panic goes to the log, with the report. The other tasks are still reported | The function only observes, so it must not change a result |
 | A method of a user's error panics | A `PanicError` of the task | If not, it ends the program or keeps a lock |
 | The cause of a context has a method that panics | Still a cancel. The text has the panic | The caller of cancel is not a task |
 | A `Timeout` of 0 or below | Runs the function with an ended context | Durations are often computed, and then 0 means that no time is left |
@@ -117,6 +124,10 @@ A `Go` at a full group first yields, because a tiny task can end at once. If all
 
 After the body has returned, workers end and do not wait for more tasks.
 
+`Run` waits only for the end of its context. A cancel ends it, and so does the last task. After a cancel, the group looks at its list of running tasks once, when `StuckAfter` has passed. It needs only one look, because no task starts after a cancel. The place of a task in that list is a part of the task, so the list needs no memory. Workers change it under the lock that they already hold.
+
+**Stuck tasks.** `WatchStuck` in `internal/core` has the timer, and its owner stops it before it returns. The owner makes the timer, and only when it waits for canceled work. So a call without a cancel needs no timer. No timer or goroutine serves several calls, because a test with `testing/synctest` cannot share them with others.
+
 **Task.** `Exec` is the only place that calls a function of the user for a task. It changes a panic into an error, calls the hook, and stores the result in a deferred function. It must be deferred because `Goexit` never returns. For the same reason, the callers of `Exec` also finish their work in a deferred function.
 
 `Group.Spawn` starts code of tick, such as a worker of `Map`. That code protects the functions that it calls itself.
@@ -126,6 +137,7 @@ After the body has returned, workers end and do not wait for more tasks.
 **Stream.** The producer puts the items in a `Queue` of `internal/item`. The workers are tasks of a group, and an item has no task of its own. The reader takes the results from a ring, in order.
 
 - The producer is not a task, because it must run even if the context has ended. Only the sequence knows if there was more work to cut.
+- After a cancel, the queue names the calls that still run, and the producer if it has not ended.
 - The producer waits while the ring has `limit` results that the reader has not taken. So the number of unread results has a limit.
 - A worker that takes an item wakes the next worker if more items wait. So a few short items do not wake many workers.
 - If the context ends, the reader refuses the items that no worker has taken. After a failure, no item in the queue starts.
@@ -136,7 +148,7 @@ After the body has returned, workers end and do not wait for more tasks.
 - The group cancels its tasks on each failure, as that of `Run` does. The queue stores the failure and cancels the group in one step, so no result can come in between.
 - If `items` fails, the queue closes after the results that are ready at that moment.
 
-**Race and Hedge.** `contest.Contest` starts the copies, finds the winner and waits for all copies. `Race` gives it a limit, and `Hedge` a delay. The first copy of `Hedge` runs on the goroutine of the caller. If it calls `Goexit`, the deferred `Close` ends the contest.
+**Race and Hedge.** `contest.Contest` starts the copies, finds the winner and waits for all copies. `Race` gives it a limit, and `Hedge` a delay. The first copy of `Hedge` runs on the goroutine of the caller. If it calls `Goexit`, the deferred `Close` ends the contest. The caller yields before it waits, because short copies then end at once. To look for stuck copies, `Hedge` sets the timer of its copies again.
 
 **Breaker.** While it is closed and counts no failure, calls read only one atomic value. Every change happens under the lock.
 

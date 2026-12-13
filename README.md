@@ -151,7 +151,7 @@ if p, ok := errors.AsType[*tick.PanicError](err); ok {
 
 ## Rules
 
-- **Watch the context.** Go cannot stop a goroutine from the outside. tick cancels the context and then waits. A task that ignores its context makes its caller wait.
+- **Watch the context.** Go cannot stop a goroutine from the outside. tick cancels the context and then waits. A task that ignores its context makes its caller wait. After 10 seconds, tick [names that task](docs/guide.md#find-each-stuck-task) in the log.
 - **Count the long tasks.** A task holds a slot of its group until it returns. Give the group one slot for each task that runs until the end.
 - **Use a new `Run` for nested work.** A task that calls `Go` on its own full group waits for itself.
 - **Add details to your errors.** tick returns the error of a task without changes. It adds the name of the task only to panics and to tasks that never ran.

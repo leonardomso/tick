@@ -37,7 +37,7 @@ v, err := guard.Retry(policy, guard.Timeout(2*time.Second, load))(context.Backgr
 ```
 
 - The error matches `context.DeadlineExceeded`.
-- `Timeout` waits until your function returns. A function that ignores its context runs longer than the timeout.
+- `Timeout` waits until your function returns. A function that ignores its context runs longer than the timeout. `Timeout` does not report it. Only the group around it reports its own task, after a cancel.
 
 ## Retry
 
@@ -68,6 +68,7 @@ The first argument is the delay before the next copy starts. Set it to the time 
 
 - The first success wins. `Hedge` cancels the other copies and waits for them.
 - A failure does not start a copy. Use `Retry` for failures.
+- If a copy ignores the cancel, the hook or the log gets the name `Hedge`. The [guide](../docs/guide.md#find-each-stuck-task) explains these reports.
 
 ## Breaker
 

@@ -38,6 +38,29 @@ func ExampleRun() {
 	// Output: Ada: 3 visits <nil>
 }
 
+// A task that ignores its context makes Run wait. The hook gets the name of that task.
+func ExampleWithHook() {
+	ctx := tick.WithHook(context.Background(), &tick.Hook{
+		StuckAfter: 20 * time.Millisecond, // 0 means 10 seconds
+		Stuck: func(_ context.Context, task tick.TaskInfo) {
+			fmt.Println(task.Name, "ignores its cancel")
+		},
+	})
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
+		g.Go("export", func(context.Context) (struct{}, error) {
+			time.Sleep(200 * time.Millisecond) // does not look at its context
+			return struct{}{}, nil
+		})
+		return struct{}{}, nil
+	})
+	fmt.Println(err)
+	// Output:
+	// export ignores its cancel
+	// <nil>
+}
+
 func ExampleRun_panic() {
 	_, err := tick.Run(context.Background(), 2, func(g *tick.Group) (int, error) {
 		return g.Go("divide", func(context.Context) (int, error) { panic("division by zero") }).Wait()

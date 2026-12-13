@@ -48,6 +48,39 @@ The second way is for these panics:
 
 One panic can be reported twice. For example, a pool task waits for a batch, and the batch panics. Then the batch and the pool each report it.
 
+## Find each stuck task
+
+A stuck task is one that ignores its cancel. Go cannot stop it, so its owner waits for it, and your program seems to hang. After 10 seconds tick names the task. Without a hook, the log gets a warning with the name.
+
+```go
+ctx := tick.WithHook(context.Background(), &tick.Hook{
+	StuckAfter: 20 * time.Millisecond, // 0 means 10 seconds
+	Stuck: func(_ context.Context, task tick.TaskInfo) {
+		fmt.Println(task.Name, "ignores its cancel")
+	},
+})
+```
+
+Set `StuckAfter` to a longer time if your tasks need it to stop. A value below 0 turns the reports off.
+
+tick reports each stuck task once, and then waits as before. The time starts when the context has ended and the owner waits:
+
+| The owner | It waits for canceled work |
+|---|---|
+| `Run`, `RunAll`, `Collect`, `CollectAll` | After its function has returned |
+| `Map`, `MapAll`, `ForEach`, `ForEachIndex`, `Race` | During the whole call |
+| `Stream`, `StreamUnordered`, `StreamTasks` | When the reader asks for the next result, or has left the loop |
+| `Hedge` | When a copy ends, or when the next copy would have started |
+| `Share` | When the last caller has left |
+| `Batcher` | When the context of `Shutdown` has ended |
+
+To find the cause, remember these rules:
+
+- **Nested work gives several reports.** Each owner names its own task. If `sync` waits for a group with the task `fetch`, you see both names. The cause is the innermost one.
+- **The producer of a stream can be stuck too.** Its report has the name of the stream. For `StreamTasks`, the name is `StreamTasks`.
+- **No report names the function of `Run`.** If it waits for a task with `Wait`, it can wait for a stuck task. Use `WaitContext(ctx)` there.
+- **`Timeout` has no report.** Only the group around it reports its own task, after a cancel.
+
 ## Know the context of your function
 
 | Your function runs in | Its context |

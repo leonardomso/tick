@@ -68,7 +68,7 @@ If the context of a caller ends before its batch starts, the batcher removes the
 
 - **Put all the data in the item.** The context of a batch has no values from its callers. If the function needs a tenant or a user, add it to the item.
 - **Return a new slice of results from each call.** The callers read it after your function has returned. If the next call writes to the same slice, a caller can get a wrong result.
-- **Call `Shutdown` when no more work will come.** It runs the items that wait, and then returns. Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the batches. It returns an error if a batch then failed or never ran.
+- **Call `Shutdown` when no more work will come.** It runs the items that wait, and then returns. Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the batches. It returns an error if a batch then failed or never ran. If a batch ignores the cancel, the hook or the log gets the name of the batcher. See the [guide](../docs/guide.md#find-each-stuck-task).
 - **Keep `Shutdown` out of your batch function**, because it would wait for itself.
 
 ## Read next

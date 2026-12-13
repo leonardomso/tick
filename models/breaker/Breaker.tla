@@ -12,13 +12,11 @@
 \* the epoch that admit gave to each call.
 \*
 \* Checked with everystate 0.4.10, with all invariants and properties:
-\*   Failures  Cooldown  Calls   distinct states
-\*      2         2         8              5,379    Breaker.cfg
-\*      3         2        17          2,187,932    LargeBreaker.cfg
-\*      2         3        14            691,389
-\*      1         1        16          9,624,939
-\*      4         2        22         34,224,294    without Recovers
-\*      4         3        30    -simulate num=300 with 40 seeds, without Recovers
+\*   Failures  Cooldown  Successes  Calls   distinct states
+\*      2         2          1         8              5,727    Breaker.cfg
+\*      2         1          2         6              5,269    BreakerAllow.cfg
+\*      3         2          1        17          2,270,906    LargeBreaker.cfg
+\*      2         2          3         9            546,578    LargeBreakerAllow.cfg
 \*
 \* The model leaves out: FailIf and judge, which only choose the outcome, and OnChange,
 \* which has the model Changes.tla.

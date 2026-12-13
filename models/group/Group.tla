@@ -11,7 +11,10 @@
 \*   GroupAll        3 tasks, limit 2, RunAll           11,752
 \*   GroupOne        5 tasks, limit 1, Run               4,045
 \*   LargeGroup      5 tasks, limit 2, Run             224,187
+\*   GroupScope      3 tasks, limit 2, Open             39,655
+\*   GroupScopeOne   3 tasks, limit 1, Open             37,547
 \*   LargeGroupAll   4 tasks, limit 3, RunAll          176,984
+\*   LargeGroupScope 4 tasks, limit 2, Open            902,935
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
 CONSTANTS

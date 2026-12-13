@@ -40,6 +40,7 @@ type scheduler struct {
 	tiny    bool        // the last task ended before a worker could come
 	ending  bool        // the body has returned
 	closed  bool        // users is 0, so nothing can come
+	shut    bool        // the scope was closed, so no task can come
 	waits   bool        // the owner waits until ended is called
 	wake    sync.Cond
 
@@ -70,11 +71,14 @@ func (s *scheduler) open(limit int, start func(), ended context.CancelCauseFunc)
 }
 
 // enter makes s wait for one more leave. t is the task for it, or nil. It reports
-// false if s has closed.
+// false if s has closed, or if t is a task and its scope has.
 func (s *scheduler) enter(t runner) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.shut && t != nil {
+		if s.shut {
+			s.step("Late", t)
+		}
 		return false
 	}
 	s.users++
@@ -110,8 +114,11 @@ func (s *scheduler) leaveLocked() {
 // end is the leave of the body, after it has returned. Few new tasks are then to be
 // expected, so a worker ends instead of waiting for s to close. That saves a park
 // and a wake.
+//
+// A scope has ending from the start, so that shut is true only for a scope.
 func (s *scheduler) end() {
 	s.mu.Lock()
+	s.shut = s.ending
 	s.ending = true
 	s.leaveLocked()
 	s.step("Ending", nil)
@@ -153,13 +160,16 @@ type answer uint8
 const (
 	accepted answer = iota // a worker runs the task
 	refused                // the context ended first; the caller still has to leave
-	tooLate                // s has closed
+	tooLate                // s has closed, or the scope
 )
 
 // submit gives t a slot, and waits for one if there is none.
 func (s *scheduler) submit(ctx context.Context, t runner) answer {
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.shut {
+		if s.shut {
+			s.step("Late", t)
+		}
 		s.mu.Unlock()
 		return tooLate
 	}

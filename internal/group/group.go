@@ -5,6 +5,7 @@ package group
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/leonardomso/tick/internal/core"
@@ -17,6 +18,7 @@ type Group struct {
 	outcome   outcome     // what the failures mean
 	names     Names       // of what can be stuck
 	watch     *core.Watch // nil until the owner waits for canceled tasks
+	scope     bool        // of a Scope: anybody can start a task at any time, also too late
 
 	mu       sync.Mutex
 	cleanups []cleanup
@@ -44,17 +46,22 @@ type cleanup struct {
 
 // Run is tick.Run.
 func Run[R any](ctx context.Context, limit int, f func(context.Context, *Group) (R, error)) (R, error) {
-	return run(ctx, limit, false, "Run", f)
+	return run(ctx, limit, firstFailure, "Run", f)
 }
 
 // RunAll is tick.RunAll.
 func RunAll[R any](ctx context.Context, limit int, f func(context.Context, *Group) (R, error)) (R, error) {
-	return run(ctx, limit, true, "RunAll", f)
+	return run(ctx, limit, allFailures, "RunAll", f)
 }
 
-func run[R any](ctx context.Context, limit int, collect bool, name string, f func(context.Context, *Group) (R, error)) (result R, err error) {
+// RunJoin is tick.RunJoin.
+func RunJoin[R any](ctx context.Context, limit int, f func(context.Context, *Group) (R, error)) (R, error) {
+	return run(ctx, limit, joinFailures, "RunJoin", f)
+}
+
+func run[R any](ctx context.Context, limit int, mode mode, name string, f func(context.Context, *Group) (R, error)) (result R, err error) {
 	core.CheckLimit(limit)
-	g := New(ctx, limit, collect)
+	g := newGroup(ctx, limit, mode)
 	returned := false
 	defer func() {
 		goexit := false
@@ -88,8 +95,15 @@ func run[R any](ctx context.Context, limit int, collect bool, name string, f fun
 // New returns a group whose owner calls [Group.Leave] or [Group.Finish] itself. It
 // is for code that cannot use Run. collect is the behavior of RunAll.
 func New(ctx context.Context, limit int, collect bool) *Group {
+	if collect {
+		return newGroup(ctx, limit, allFailures)
+	}
+	return newGroup(ctx, limit, firstFailure)
+}
+
+func newGroup(ctx context.Context, limit int, mode mode) *Group {
 	g := &Group{hook: core.HookFrom(ctx)}
-	g.outcome.open(ctx, collect)
+	g.outcome.open(ctx, mode)
 	g.names = &g.scheduler
 	g.scheduler.open(limit, func() { g.work(taken{}) }, g.outcome.cancel)
 	return g
@@ -113,8 +127,8 @@ func (g *Group) Finish(err error) error {
 	g.endBody(err)
 	g.scheduler.end()
 	g.await()
-	stepWorker("Return")
-	defer g.outcome.cancel(nil) // deferred, since a cleanup may call runtime.Goexit
+	g.scheduler.stepReturn()
+	defer g.scheduler.ended(nil) // deferred, since a cleanup may call runtime.Goexit
 	g.runCleanups()
 	return g.outcome.result()
 }
@@ -177,6 +191,12 @@ func (g *Group) add(name string, t runner) {
 		t.refuse(g)
 		g.scheduler.leave(t)
 	case tooLate:
+		if g.scope {
+			if t, ok := t.(interface{ tooLate(g *Group) }); ok {
+				t.tooLate(g)
+			}
+			return // without it, t is a loop, whose normal end is that of its scope
+		}
 		panic(fmt.Sprintf("tick: task %q started after its group had waited for the tasks", name))
 	}
 }
@@ -227,14 +247,36 @@ func (t *groupTask[T]) run(g *Group) {
 }
 
 func (t *groupTask[T]) settle(g *Group) {
-	t.f = nil                          // the caller may keep the task; do not keep what f captured
-	g.settle(t, core.ErrorOf(&t.Task)) // before Finish, so that a waiter sees the canceled group
+	t.f = nil // the caller may keep the task; do not keep what f captured
+	err := core.ErrorOf(&t.Task)
+	if err != nil && g.scope {
+		report := g.reportLater(err)
+		defer report()
+	}
+	g.settle(t, err) // before Finish, so that a waiter sees the canceled group
 	core.Finish(&t.Task)
 }
 
 func (t *groupTask[T]) refuse(g *Group) {
 	core.Fail(&t.Task, core.NotStarted(t.name, core.Canceled(g.outcome.ctx)))
 	t.settle(g)
+}
+
+// reportLater returns a function that reports the panics in err. The owner of a scope can
+// be far from its Close, so a panic must not wait for that. Call reportLater before the
+// group knows err, because after that the panics are old.
+func (g *Group) reportLater(err error) func() {
+	panics := slices.Collect(core.NewPanics(g.outcome.ctx, err))
+	return func() { core.ReportEach(g.outcome.ctx, g.hook, slices.Values(panics)) }
+}
+
+// tooLate is no failure of the scope, which can already have returned its error. So the
+// task reports its error if nobody reads it.
+func (t *groupTask[T]) tooLate(g *Group) {
+	t.f = nil
+	core.Fail(&t.Task, core.NotStarted(t.name, ErrClosed))
+	core.WatchError(g.outcome.ctx, g.hook, t.name, &t.Task)
+	core.Finish(&t.Task)
 }
 
 // helperTask runs code of tick; see Spawn.
@@ -258,7 +300,13 @@ func (t *helperTask) run(g *Group) {
 // call runs f. self is t, or the extraTask that holds it.
 func (t *helperTask) call(g *Group, self runner) {
 	var err error
-	defer func() { g.settle(self, err) }()
+	defer func() {
+		if err != nil && g.scope {
+			report := g.reportLater(err)
+			defer report()
+		}
+		g.settle(self, err)
+	}()
 	t.f(g.outcome.ctx, &err)
 }
 

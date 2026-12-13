@@ -7,6 +7,7 @@
 //
 //   - Use [Run] if you need the results of several different tasks.
 //   - Use [RunAll] if you want to see every error, and not only the first one.
+//   - Use [RunJoin] if the first failure must stop the others, and you want their errors too.
 //   - Use [Collect] if you find the tasks while you work.
 //   - Use [CollectAll] if you do the same, but one failure must not stop the others.
 //   - Use [Race] if you can get the same answer in more than one way.
@@ -26,6 +27,9 @@
 //
 //   - Use [Loop] if a worker must run until the program stops, also after a panic.
 //   - Use [Every] if something must happen at a fixed interval.
+//
+// If the work belongs to a type with a start and a stop, use [Open]. It returns a [Scope],
+// a group that lives in a struct.
 //
 // If you have a service, see the other packages. They use the [Task], [Hook], [Limit]
 // and errors of this one:
@@ -66,5 +70,6 @@
 // # Misuse
 //
 // A setting that can never work, such as a limit below 1, panics. The use of a
-// [Group] after its [Run] has returned panics too.
+// [Group] after its [Run] has returned panics too. A [Scope] is different: [Scope.Go] after
+// [Scope.Close] returns a task with an error, because the two can come at the same time.
 package tick

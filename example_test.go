@@ -194,6 +194,75 @@ func ExampleRunAll() {
 	// search is down
 }
 
+// The first failure cancels the other tasks, and one of them cannot save its rows. Run
+// would return only the first failure.
+func ExampleRunJoin() {
+	ctx := context.Background()
+	copying := make(chan struct{})
+	watchLock := func(context.Context) (tick.None, error) {
+		<-copying
+		return tick.None{}, errors.New("the lock is lost")
+	}
+	saveRows := func() error {
+		return errors.New("the last 20 rows are not saved")
+	}
+	copyRows := func(ctx context.Context) (tick.None, error) {
+		close(copying)
+		<-ctx.Done() // copy rows until the cancel
+		return tick.None{}, saveRows()
+	}
+
+	copyTable := func(_ context.Context, g *tick.Group) (tick.None, error) {
+		g.Go("watch-lock", watchLock)
+		g.Go("copy-rows", copyRows)
+		return tick.None{}, nil
+	}
+
+	_, err := tick.RunJoin(ctx, 2, copyTable)
+
+	fmt.Println(err)
+	// Output:
+	// the lock is lost
+	// the last 20 rows are not saved
+}
+
+type poller struct {
+	scope *tick.Scope
+}
+
+func startPoller(ctx context.Context) *poller {
+	p := &poller{scope: tick.Open(ctx, 8)}
+	group := p.scope.Group()
+	tick.Every(group, "poll", time.Minute, tick.RestartPolicy{}, p.poll)
+	return p
+}
+
+func (p *poller) poll(context.Context) error {
+	p.scope.Go("read-news", readNews) // it can also start tasks later
+	return nil
+}
+
+func (p *poller) stop(ctx context.Context) error {
+	p.scope.Cancel() // the loop runs until somebody stops it
+	return p.scope.Close(ctx)
+}
+
+func readNews(context.Context) (tick.None, error) {
+	return tick.None{}, nil
+}
+
+// A type with a start and a stop has no function that contains its work.
+func ExampleOpen() {
+	ctx := context.Background()
+
+	p := startPoller(ctx)
+	// The program works, and p polls at the same time.
+	err := p.stop(ctx)
+
+	fmt.Println("stopped:", err)
+	// Output: stopped: <nil>
+}
+
 func ExampleMap() {
 	ctx := context.Background()
 	loadUser := func(_ context.Context, id int) (string, error) {

@@ -71,6 +71,7 @@ type Task[T any] = core.Task[T]
 //   - each panic in a pool.Pool, a batch.Batcher or a share.Share
 //   - a panic that comes too late for the result of a [Race], a guard.Hedge, a
 //     [Stream], a [StreamUnordered] or a [StreamTasks]
+//   - each panic in a [Scope], whose owner can read the error much later
 //
 // If Panicked is nil, tick writes the panic to the log with [log/slog.Default].
 // A panic in a [Group] does not come here, because [Run] returns it.
@@ -83,7 +84,7 @@ type Task[T any] = core.Task[T]
 // that matters, or handle it in the function.
 //
 //   - tick also calls it for a task of pool.Pool.Go that the pool refused because it
-//     was shut down.
+//     was shut down, and for a task that came after [Scope.Close].
 //   - tick does not call it for a panic, which goes to Panicked, or if the context of
 //     the caller ended the task.
 //   - ctx is the context of the caller. tick finds no task that this context keeps,
@@ -168,6 +169,10 @@ var (
 	// of returning. testing.T.FailNow does this.
 	ErrGoexit = core.ErrGoexit
 
+	// ErrClosed is in the error of a task that came after [Scope.Close] had been called. It
+	// is also in the cancel cause if Close could not wait for the tasks.
+	ErrClosed = group.ErrClosed
+
 	// ErrStop is returned by the function of a [Loop] to end the loop without an
 	// error.
 	ErrStop = loop.ErrStop
@@ -216,7 +221,9 @@ func (g *Group) Cleanup(name string, f func(context.Context) error) {
 // and the errors of cleanups.
 //
 // If ctx ends and cuts work, the error matches ctx.Err() and [context.Cause].
-// Work that finished in spite of it is not an error.
+// Work that finished in spite of it is not an error. If a task that the cancel stopped
+// returns more than the error of its context, such as a flush that failed, Run keeps that
+// too.
 //
 // If a task ignores the end of its context, Run waits for it, and Stuck of the [Hook]
 // gets its name. Run starts to wait when f has returned. So if f itself ignores the end
@@ -241,6 +248,88 @@ func Run[R any](ctx context.Context, limit Limit, f func(context.Context, *Group
 func RunAll[R any](ctx context.Context, limit Limit, f func(context.Context, *Group) (R, error)) (R, error) {
 	return group.RunAll(ctx, int(limit), func(ctx context.Context, g *group.Group) (R, error) { return f(ctx, (*Group)(g)) })
 }
+
+// RunJoin is like [Run], but it returns the error of each task that failed, and not only
+// the first one. The first failure still cancels the context of the group.
+//
+// Use it if the tasks that the cancel stops can fail in a way that matters, such as a
+// flush that did not work. The error combines them with [errors.Join], the first failure
+// first. A task that only returns the error of the canceled context is no failure.
+//
+// Everything else is the same as for [Run]. For tasks that go on after a failure, use
+// [RunAll].
+func RunJoin[R any](ctx context.Context, limit Limit, f func(context.Context, *Group) (R, error)) (R, error) {
+	return group.RunJoin(ctx, int(limit), func(ctx context.Context, g *group.Group) (R, error) { return f(ctx, (*Group)(g)) })
+}
+
+// Scope is a group that lives in a struct, and not in a function. Its owner opens it with
+// [Open], starts tasks at any time, and ends it with [Scope.Close]. The zero value is not
+// usable. Its methods are safe for concurrent use.
+//
+// Use [Run] if the tasks can end before your function returns. Run cannot forget to wait,
+// and a Scope can: each Open needs a Close. Use pool.Pool if a failure of one task must
+// not stop the others, such as for the requests of a service.
+type Scope group.Scope
+
+func (s *Scope) engine() *group.Scope { return (*group.Scope)(s) }
+
+// Open returns a scope. At most limit of its tasks run at the same time. It is for a type
+// with methods such as Start and Stop, which no single function contains.
+//
+// The context of the scope derives from ctx. So the scope ends with ctx, and a [Hook] of
+// ctx sees the tasks. Do not pass the context of one request.
+//
+// The caller must call [Scope.Close], also if ctx ends. A scope whose tasks have all ended
+// holds no goroutine.
+//
+// Open panics if limit is below 1.
+func Open(ctx context.Context, limit Limit) *Scope {
+	return (*Scope)(group.Open(ctx, int(limit)))
+}
+
+// Go starts f as a task, as [Group.Go] does. It blocks while the scope is at its limit.
+//
+// The first failure of a task cancels the context of the scope. All later calls of Go then
+// return a task whose error matches [ErrNotStarted]. To see a failure before Close, wait for
+// the end of [Scope.Context].
+//
+// Go never panics. After Close has been called, f does not run, and the error of the task
+// matches ErrNotStarted and [ErrClosed]. This is also true for a call from a task of the
+// scope. If nobody reads that error, the Lost function of the [Hook] gets it.
+func (s *Scope) Go[T any](name string, f func(context.Context) (T, error)) *Task[T] {
+	return s.engine().Group().Go(name, f)
+}
+
+// Group returns the group of the scope, for [Loop], [Every] and [Group.Cleanup]. A loop
+// that starts after Close does nothing.
+func (s *Scope) Group() *Group { return (*Group)(s.engine().Group()) }
+
+// Context returns the context of the tasks. It ends after the first failure, after
+// [Scope.Cancel], when the context of [Open] ends, and at the end of [Scope.Close].
+// [context.Cause] returns the reason.
+func (s *Scope) Context() context.Context { return s.engine().Group().Context() }
+
+// Cancel cancels the context of the tasks, and does not wait. A task that then returns the
+// error of its context is no failure. So call Cancel before [Scope.Close] if the tasks run
+// until somebody stops them, as a [Loop] does.
+func (s *Scope) Cancel() { s.engine().Cancel() }
+
+// Close ends the scope. It refuses new tasks, waits until all tasks have ended, and runs
+// the cleanups. Calls of Go that already wait for the limit are not refused.
+//
+// Close cancels nothing by itself. So it waits for a [Loop] until [Scope.Cancel] is called.
+//
+// If ctx ends first, Close cancels the tasks, and still waits for them, so that no
+// goroutine stays behind. If this cut work, the error matches ctx.Err() and [ErrClosed]. If
+// a task ignores the cancel, Stuck of the [Hook] gets its name.
+//
+// Close returns the error of each task that failed, as [RunJoin] does, and the errors of
+// the cleanups. It is nil if there is none. A panic is in this error too, but the Panicked
+// function of the Hook gets it at once.
+//
+// You can call Close more than once, also at the same time. Each call waits, and returns
+// the same error. A task of the scope must not call Close, because it would wait for itself.
+func (s *Scope) Close(ctx context.Context) error { return s.engine().Close(ctx) }
 
 // Map calls f for each item, at most limit at a time. It returns the results in
 // the order of items.
@@ -550,7 +639,8 @@ type RestartPolicy struct {
 }
 
 // Loop starts a task in g that calls f again and again. It stops when the
-// context of g ends, or when f returns [ErrStop]. Both are a normal end.
+// context of g ends, or when f returns [ErrStop]. Both are a normal end. If f joins
+// another error with one of them, that error is a failure, and the group gets it.
 //
 // If f panics, Loop reports the panic to the [Hook] or the log, waits for the
 // backoff, and continues. After too many panics it fails the group. Any other

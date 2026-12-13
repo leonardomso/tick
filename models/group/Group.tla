@@ -1,6 +1,7 @@
 ------------------------------- MODULE Group -------------------------------
 \* Group in internal/group: the slots and the workers in scheduler.go, the callers of
-\* Go that wait for a slot, and the end of Run.
+\* Go that wait for a slot, and the end of Run. With Outside > 0 it is the group of a Scope
+\* in scope.go: the body is the time until Close, and others start tasks whenever they want.
 \*
 \* Each step under the lock of the scheduler is one action here.
 \*
@@ -17,12 +18,15 @@ CONSTANTS
   N,         \* number of calls of Go, by the body or by a task
   Limit,     \* the limit of Run
   Collect,   \* RunAll
-  MayCancel, \* the parent context can end
+  MayCancel, \* the parent context can end, or the owner of the scope cancels
+  Outside,   \* the number of goroutines that call Go of a scope, or 0 for Run
   Mistake    \* "none", or the mistake of a Broken config
 
 \* The names that trace.Name gives.
 Tasks   == {"t" \o ToString(i) : i \in 1..N}
-Callers == Tasks \cup {"body"}
+Others  == {"o" \o ToString(i) : i \in 1..Outside}
+Callers == Tasks \cup {"body"} \cup Others
+Scope   == Outside > 0
 
 VARIABLES
   next,       \* number of tasks so far
@@ -31,6 +35,7 @@ VARIABLES
   held,       \* scheduler.held
   users,      \* scheduler.users
   ending,     \* scheduler.ending
+  shut,       \* scheduler.shut: the scope was closed, so no task can come
   closed,     \* scheduler.closed
   ready,      \* scheduler.ready
   queue,      \* the callers that wait, from scheduler.first on
@@ -48,14 +53,14 @@ VARIABLES
   idle,       \* scheduler.idle: waits for scheduler.wake
   leaving     \* returned from next without a task
 
-shared  == <<held, users, ending, closed, ready, queue>>
+shared  == <<held, users, ending, shut, closed, ready, queue>>
 workers == <<coming, respawning, looking, idle, leaving>>
 ghosts  == <<ran, refused>>
 vars == <<next, ended, first, shared, call, by, task, ghosts, body, workers>>
 
 Init ==
   /\ next = 0 /\ ended = FALSE /\ first = "none"
-  /\ held = 0 /\ users = 1 /\ ending = FALSE /\ closed = FALSE
+  /\ held = 0 /\ users = 1 /\ ending = Scope /\ shut = FALSE /\ closed = FALSE
   /\ ready = <<>> /\ queue = <<>>
   /\ call = [t \in Tasks |-> "none"] /\ by = [t \in Tasks |-> "none"]
   /\ task = [t \in Tasks |-> "none"]
@@ -67,7 +72,7 @@ Init ==
 \* Go. A caller makes one call at a time.
 
 Free(c) ==
-  /\ IF c = "body" THEN body = "runs" ELSE task[c] = "runs"
+  /\ IF c = "body" THEN body = "runs" ELSE IF c \in Others THEN TRUE ELSE task[c] = "runs"
   /\ \A t \in Tasks : by[t] # c
 
 To(t, step) == call' = [call EXCEPT ![t] = step]
@@ -84,6 +89,17 @@ Call(rest) ==
      /\ coming' = coming + 1
      /\ idle' = IF idle > 0 THEN idle - 1 ELSE 0
 
+\* The scheduler takes no new task. For Run, NoneTooLate says that this cannot happen.
+Refuses == closed \/ (shut /\ Mistake # "late runs")
+
+\* scheduler.submit or scheduler.enter, when the scope has been closed. The task gets
+\* ErrClosed, and the scope does not wait for it.
+Late(t) ==
+  /\ Scope /\ call[t] \in {"enter", "submit"} /\ Refuses
+  /\ refused' = [refused EXCEPT ![t] = @ + 1]
+  /\ Back(t)
+  /\ UNCHANGED <<next, ended, first, shared, task, ran, body, workers>>
+
 \* Group.add: is the context still alive?
 Look(t) ==
   /\ next < N /\ t = "t" \o ToString(next + 1)
@@ -94,30 +110,30 @@ Look(t) ==
 
 \* scheduler.enter, for a task that is refused
 Enter(t) ==
-  /\ call[t] = "enter" /\ ~closed
+  /\ call[t] = "enter" /\ ~Refuses
   /\ users' = users + 1
   /\ To(t, "refuse")
-  /\ UNCHANGED <<next, ended, first, held, ending, closed, ready, queue, by, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, ended, first, held, ending, shut, closed, ready, queue, by, task, ghosts, body, workers>>
 
 \* scheduler.submit, when a slot is free
 Admit(t) ==
-  /\ call[t] = "submit" /\ ~closed
+  /\ call[t] = "submit" /\ ~Refuses
   /\ held < Limit
   /\ held' = held + 1
   /\ users' = IF Mistake = "no gate" THEN users ELSE users + 1
   /\ ready' = Append(ready, t)
   /\ Call(ready')
   /\ task' = [task EXCEPT ![t] = "ready"] /\ Back(t)
-  /\ UNCHANGED <<next, ended, first, ending, closed, queue, ghosts, body, respawning, looking, leaving>>
+  /\ UNCHANGED <<next, ended, first, ending, shut, closed, queue, ghosts, body, respawning, looking, leaving>>
 
 \* scheduler.submit, when no slot is free
 Wait(t) ==
-  /\ call[t] = "submit" /\ ~closed
+  /\ call[t] = "submit" /\ ~Refuses
   /\ held >= Limit
   /\ users' = users + 1
   /\ queue' = Append(queue, t)
   /\ To(t, "wait")
-  /\ UNCHANGED <<next, ended, first, held, ending, closed, ready, by, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, ended, first, held, ending, shut, closed, ready, by, task, ghosts, body, workers>>
 
 \* scheduler.submit, after a worker gave it a slot
 Resume(t) ==
@@ -131,7 +147,7 @@ GiveUp(t) ==
   /\ call[t] = "wait" \/ (Mistake = "gives up late" /\ call[t] = "admitted")
   /\ queue' = SelectSeq(queue, LAMBDA u : u # t)
   /\ To(t, "refuse")
-  /\ UNCHANGED <<next, ended, first, held, users, ending, closed, ready, by, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, ended, first, held, users, ending, shut, closed, ready, by, task, ghosts, body, workers>>
 
 --------------------------------------------------------------------------------
 \* Failures.
@@ -180,9 +196,10 @@ Settle(t) ==
      /\ To(t, "leave")
      /\ UNCHANGED <<next, ended, first, shared, by, task, ran, body, workers>>
 
-\* The parent context ends, possibly after a failure has ended the group.
+\* The parent context ends, possibly after a failure has ended the group. The group also
+\* releases its context after the last task.
 Cancel ==
-  /\ MayCancel
+  /\ MayCancel \/ (Scope /\ closed)
   /\ ended' = TRUE
   /\ UNCHANGED <<next, first, shared, call, by, task, ghosts, body, workers>>
 
@@ -193,7 +210,7 @@ LeaveLocked(n) == users' = n /\ closed' = (closed \/ n = 0)
 \* scheduler.leave, by a caller of Go that refused its task
 Leave(t) ==
   /\ call[t] = "leave" /\ Back(t) /\ LeaveLocked(users - 1)
-  /\ UNCHANGED <<next, ended, first, held, ending, ready, queue, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, ended, first, held, ending, shut, ready, queue, task, ghosts, body, workers>>
 
 --------------------------------------------------------------------------------
 \* Workers. Each one calls scheduler.next, which does one of three things: Take, Idle
@@ -241,13 +258,13 @@ Take(t, done) ==
                /\ coming' = came + k
                /\ idle' = IF idle > k THEN idle - k ELSE 0
   /\ task' = [u \in Tasks |-> IF u = t THEN "given" ELSE IF done /\ u = Heir THEN "ready" ELSE task[u]]
-  /\ UNCHANGED <<next, ended, first, ending, by, ghosts, body, respawning, leaving>>
+  /\ UNCHANGED <<next, ended, first, ending, shut, by, ghosts, body, respawning, leaving>>
 
 Idle ==
   /\ Release /\ Filled = <<>> /\ ready' = ready
   /\ ~ending /\ ~closed'
   /\ idle' = idle + 1
-  /\ UNCHANGED <<next, ended, first, ending, by, task, ghosts, body, coming, respawning, leaving>>
+  /\ UNCHANGED <<next, ended, first, ending, shut, by, task, ghosts, body, coming, respawning, leaving>>
 
 Quit(done) ==
   /\ IF done
@@ -257,7 +274,7 @@ Quit(done) ==
                \/ Came(TRUE) /\ Mistake # "wakes nobody" /\ idle' = idle - 1 /\ UNCHANGED coming
   /\ ready' = ready
   /\ leaving' = leaving + 1
-  /\ UNCHANGED <<next, ended, first, ending, by, task, ghosts, body, respawning>>
+  /\ UNCHANGED <<next, ended, first, ending, shut, by, task, ghosts, body, respawning>>
 
 \* The deferred function of work
 Ended ==
@@ -268,18 +285,18 @@ Ended ==
 --------------------------------------------------------------------------------
 \* Run.
 
-\* The body ends, and Finish records its failure.
+\* The body ends, and Finish records its failure. Close of a scope has none.
 BodyEnds ==
   /\ Free("body")
   /\ body' = "ended"
-  /\ \E how \in {"ok", "fails", "panics"} :
+  /\ \E how \in (IF Scope THEN {"ok"} ELSE {"ok", "fails", "panics"}) :
        IF how = "ok" THEN UNCHANGED <<first, ended>> ELSE Record("body", how = "panics")
   /\ UNCHANGED <<next, shared, call, by, task, ghosts, workers>>
 
 \* scheduler.end
 Ending ==
   /\ body = "ended"
-  /\ body' = "waits" /\ ending' = TRUE
+  /\ body' = "waits" /\ ending' = TRUE /\ shut' = Scope
   /\ LeaveLocked(users - 1)
   /\ UNCHANGED <<next, ended, first, held, ready, queue, call, by, task, ghosts, workers>>
 
@@ -297,7 +314,7 @@ Return ==
 Program ==
   \/ \E t \in Tasks :
        \/ Look(t) \/ Enter(t) \/ Admit(t) \/ Wait(t) \/ Resume(t) \/ GiveUp(t)
-       \/ Start(t) \/ Settle(t) \/ Leave(t)
+       \/ Late(t) \/ Start(t) \/ Settle(t) \/ Leave(t)
        \/ \E done \in BOOLEAN : Take(t, done)
   \/ Respawn \/ Idle \/ Ended
   \/ \E done \in BOOLEAN : Quit(done)
@@ -330,13 +347,20 @@ NoNeedlessWait == queue # <<>> => held = Limit
 
 \* A task runs or is refused, and never both.
 AtMostOnce == \A t \in Tasks : ran[t] + refused[t] <= 1
-ExactlyOnce == body = "returned" => \A t \in Tasks : call[t] # "none" => ran[t] + refused[t] = 1
+ExactlyOnce == body = "returned" =>
+  \A t \in Tasks : call[t] \notin {"none", "enter", "submit"} => ran[t] + refused[t] = 1
 
 \* Go panics if the group has closed. That must not happen while Run still waits.
 NoneTooLate == closed => \A t \in Tasks : call[t] \in {"none", "returned"}
 
-\* Owned goroutines: nothing is left when Run returns.
-NothingLeft == body = "returned" => Workers = 0 /\ users = 0 /\ \A t \in Tasks : by[t] = "none"
+\* Owned goroutines: nothing is left when Run returns. A call of Go from outside of a scope
+\* can still be on its way. Then its task has already ended, or it gets ErrClosed.
+NothingLeft == body = "returned" =>
+  /\ Workers = 0 /\ users = 0
+  /\ \A t \in Tasks : by[t] = "none" \/ (by[t] \in Others /\ call[t] \in {"enter", "submit", "admitted"})
+
+\* An open scope without a task holds no goroutine that waits.
+NoIdleGoroutine == Scope => idle = 0
 
 \* A step is possible, except in the one case that the documents warn about: each
 \* slot belongs to a task that itself waits in Go.
@@ -347,6 +371,10 @@ NeverStuck ==
 
 \* After a cancel, no function starts.
 NoLateStart == [][\A t \in Tasks : ended => ran'[t] = ran[t]]_vars
+
+\* A task that comes after Close never runs.
+RefusesAfterClose ==
+  [][\A t \in Tasks : shut /\ call[t] \in {"enter", "submit"} => task'[t] = "none" /\ call'[t] # "wait"]_vars
 
 \* The first failure is kept.
 FirstKept == [][first # "none" => first' = first]_vars

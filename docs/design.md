@@ -64,6 +64,7 @@ Each part of tick keeps these four rules. All other documents use their names.
 | A caller of `GoKey` whose key is busy, with a full queue | Waits, and later callers whose task can run on a free worker go first | A busy key must not hold back other work |
 | A key that cannot be compared, such as an interface with a slice | `GoKey` panics in the caller, before the pool changes | It is a bug in the program, and the pool must stay correct |
 | A key that is not equal to itself, such as NaN | Its task runs without an order | It is equal to no other key, also for `==` |
+| A pool or a batcher without work | Has no goroutine, also if its owner never calls `Shutdown`. A pool keeps them for one or two seconds after the last task | A forgotten pool must not leak. A goroutine that ends at once made a task with a large stack 9 times slower, because the next one had to grow its stack again |
 | A very large `Queue` | Works, because the queue takes memory only for tasks that wait | No setting fails without a reason |
 | `batch.New` | Takes a `Limit` | Chosen limits |
 | The context of a batch or a shared call | Has no values of the callers | One call serves many callers. One tenant must not act for another |
@@ -156,7 +157,7 @@ After the body has returned, workers end and do not wait for more tasks.
 
 **Share.** Each call is a node in one graph for the whole program. A call finds its own node in its context. `Do` adds an edge while it waits. A caller outside all calls has no node, so it does not use the graph.
 
-**Shutdown.** `Pool` and `Batcher` use `Drain`. They say when work starts and ends, and when a user, such as a worker, has no more work. `Drain` waits, cancels, and knows if work was dropped or failed after the cancel. The owner itself refuses new work. `Keep` replaces a worker after a task called `Goexit`.
+**Shutdown.** `Pool` and `Batcher` use `Drain`. They say when work starts and ends, and when a user enters and leaves. The users are the owner itself, until `Shutdown`, and each goroutine. `Drain` waits, cancels, and knows if work was dropped or failed after the cancel. The owner itself refuses new work. `Keep` replaces a worker after a task called `Goexit`.
 
 **Pool.** `scheduler` gives the tasks to the workers, and everything in it happens under one lock. A worker that ends a task does three things at once: it lets the next task of the key run, admits one caller that waits, and takes its next task. As in a group, a worker that takes a task while others remain first calls the next worker.
 
@@ -164,6 +165,7 @@ After the body has returned, workers end and do not wait for more tasks.
 - A map has the last task of each key in use. The last task of a key removes the key.
 - A task needs a place in the queue only if no worker is free for it, or if it waits for its key.
 - After a tiny task, the pool calls only one worker at a time, in the same way as a group.
+- A worker gets its goroutine with its first task. Each second, `sweep` ends the goroutines that the pool did not need since the last time. The timer runs only while a worker sleeps. So nothing keeps a forgotten pool in memory.
 
 A task whose context can end gets a `taskContext`. It makes a real context only if somebody asks for `Done`, or if the pool cancels the task.
 

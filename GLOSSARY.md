@@ -57,7 +57,7 @@ Work that runs after all tasks of a group have ended, whatever happened to them.
 _Avoid_: Finalizer, teardown
 
 **Pool**:
-A fixed number of workers with a bounded queue, for tasks that outlive the caller that started them.
+A limited number of workers with a bounded queue, for tasks that outlive the caller that started them.
 _Avoid_: Executor, worker group
 
 **Key**:

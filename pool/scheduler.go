@@ -4,9 +4,14 @@ import (
 	"context"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/leonardomso/tick/internal/core"
 )
+
+// sweepEvery is the time between two calls of sweep. A goroutine that has no work ends
+// after one or two of them.
+const sweepEvery = time.Second
 
 // scheduler gives tasks to the workers. It knows nothing about results.
 //
@@ -14,6 +19,12 @@ import (
 // it waits behind that one, and no worker sees it. A task needs a place in the queue
 // only if it waits for a key, or if no worker is free for it. A caller without a place
 // waits in callers.
+//
+// A worker gets a goroutine when there is work for it. If ready is empty, the goroutine
+// sleeps. Each second, sweep ends those that the pool did not need since the last
+// time. So a pool without work holds no goroutine, also if its owner forgets it. The
+// goroutine does not end at once, because a new one must grow its stack again. For a
+// task that needs 16 KB, that makes the cost 9 times as high.
 //
 // To wake a goroutine costs more than a tiny task. So no more workers are on their
 // way to ready than there are CPUs, and only one if the last task was tiny. But if
@@ -30,13 +41,20 @@ type scheduler struct {
 	callers callerList
 	closed  bool
 
-	free   int // workers without a task
-	idle   int // those of them that wait for wake
-	coming int // those of them that will look at ready soon
-	calls  core.Calls
-	cpus   int
-	tiny   bool // the last task ended before a worker could come
-	wake   sync.Cond
+	free    int           // workers without a task
+	resting []*poolWorker // those of them without a goroutine
+	idle    int           // those of them that wait for wake
+	coming  int           // those of them that will look at ready soon
+	leaving int           // those of them that end soon, unless they find a task
+	calls   core.Calls
+	cpus    int
+	tiny    bool // the last task ended before a worker could come
+	wake    sync.Cond
+	drain   *core.Drain // counts the goroutines, and the pool until close
+
+	every    time.Duration // between two calls of sweep. A test sets a short time
+	sweeping bool          // a timer will call sweep
+	unneeded int           // the lowest value of idle since the last sweep
 }
 
 // job is a poolTask of any result type, or a keyed. So the scheduler knows if a task
@@ -61,12 +79,16 @@ func (k *keyed) run(p *Pool, w *poolWorker)           { k.task.run(p, w) }
 func (k *keyed) owner() (context.Context, *core.Hook) { return k.task.owner() }
 func (k *keyed) forget()                              { k.task.forget() }
 
-// open starts with all workers on their way.
-func (s *scheduler) open(workers, queue int) {
-	s.queue, s.free, s.coming = queue, workers, workers
-	s.cpus = runtime.GOMAXPROCS(0)
+// open starts with all workers at rest.
+func (s *scheduler) open(workers []poolWorker, queue int, drain *core.Drain) {
+	s.queue, s.free, s.drain = queue, len(workers), drain
+	s.cpus, s.every = runtime.GOMAXPROCS(0), sweepEvery
 	s.wake.L = &s.mu
 	s.keys = map[any]*keyed{}
+	s.resting = make([]*poolWorker, len(workers))
+	for i := range workers {
+		s.resting[len(workers)-1-i] = &workers[i] // the first one starts first
+	}
 }
 
 // waiting is the number of places that are taken.
@@ -129,11 +151,11 @@ func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
 		return ErrClosed
 	case s.fits(t):
 		s.accept(t)
-		call := s.call()
+		w, call := s.call()
 		s.stepSubmit(t, "in", call)
 		s.mu.Unlock()
 		if call {
-			s.wake.Signal()
+			s.send(w)
 		}
 		return nil
 	case !wait:
@@ -171,21 +193,81 @@ func (s *scheduler) giveUp(c *caller) bool {
 	return true
 }
 
-// call reports whether to wake a worker for the tasks in ready.
-func (s *scheduler) call() bool {
-	if s.idle == 0 || s.coming >= s.ready.size || s.coming > 0 && (s.coming >= s.cpus || s.tiny && s.calls.Soon()) {
-		return false
+// call reports whether to send a worker for the tasks in ready. The caller gives w to
+// send after it has released the lock.
+func (s *scheduler) call() (w *poolWorker, ok bool) {
+	last := len(s.resting) - 1
+	if s.idle == 0 && last < 0 || s.coming >= s.ready.size ||
+		s.coming > 0 && (s.coming >= s.cpus || s.tiny && s.calls.Soon()) {
+		return nil, false
 	}
 	if s.coming == 0 && s.tiny {
 		s.calls.Called()
 	}
-	s.idle--
 	s.coming++
-	return true
+	if s.idle > 0 {
+		s.idle--
+		s.unneeded = min(s.unneeded, s.idle)
+		return nil, true
+	}
+	w, s.resting = s.resting[last], s.resting[:last]
+	s.drain.Enter() // the pool is open, or a worker calls, so the drain has not ended
+	return w, true
 }
 
-// next ends the task that w had, and returns its next one. It returns nil if w must
-// end.
+// send starts a goroutine for w. If w is nil, it wakes one that sleeps.
+func (s *scheduler) send(w *poolWorker) {
+	if w == nil {
+		s.wake.Signal()
+	} else {
+		go core.Keep(w, struct{}{})
+	}
+}
+
+// sleep waits for a call or a sweep. It reports whether the goroutine of w goes on.
+func (s *scheduler) sleep() bool {
+	s.wake.Wait()
+	if s.leaving == 0 {
+		s.coming--
+		s.calls.Came()
+		return true
+	}
+	// Any worker can leave for those that sweep chose, because all are equal.
+	s.leaving--
+	return s.ready.size > 0
+}
+
+// sweepLater starts the timer, if it does not run.
+func (s *scheduler) sweepLater() {
+	if !s.sweeping {
+		s.sweeping, s.unneeded = true, s.idle
+		time.AfterFunc(s.every, s.sweep)
+	}
+}
+
+// sweep ends the goroutines that the pool did not need since the last time. The timer
+// runs only while a worker sleeps, so nothing holds a pool that its owner forgot.
+func (s *scheduler) sweep() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sweeping = false
+	if s.closed { // no worker sleeps any more
+		return
+	}
+	n := s.unneeded
+	s.idle -= n
+	s.leaving += n
+	s.stepSweep(n)
+	for range n {
+		s.wake.Signal()
+	}
+	if s.idle > 0 {
+		s.sweepLater()
+	}
+}
+
+// next ends the task that w had, and returns its next one. It returns nil if the
+// goroutine of w must end. Another one can then start for w at once.
 func (s *scheduler) next(w *poolWorker) job { //nolint:ireturn // a task has any result type
 	s.mu.Lock()
 	var admitted *caller
@@ -203,25 +285,27 @@ func (s *scheduler) next(w *poolWorker) job { //nolint:ireturn // a task has any
 		s.calls.Came()
 	}
 	for s.ready.size == 0 {
-		if s.closed {
-			s.stepNext(w, "end", nil, admitted, false)
-			s.mu.Unlock()
-			return nil
+		if !s.closed {
+			s.idle++
+			s.sweepLater()
+			s.stepNext(w, "sleep", nil, admitted, false)
+			if s.sleep() {
+				continue
+			}
 		}
-		s.idle++
-		s.stepNext(w, "sleep", nil, admitted, false)
-		s.wake.Wait()
-		s.coming--
-		s.calls.Came()
+		s.resting = append(s.resting, w)
+		s.stepNext(w, "rest", nil, admitted, false)
+		s.mu.Unlock()
+		return nil
 	}
 	t := s.ready.pop()
 	s.free--
 	w.task = t
-	call := s.call()
+	next, call := s.call()
 	s.stepNext(w, "", t, admitted, call)
 	s.mu.Unlock()
 	if call {
-		s.wake.Signal()
+		s.send(next)
 	}
 	if admitted != nil { // then ready was not empty, so w did not sleep before this
 		admitted.answered <- struct{}{}
@@ -267,15 +351,19 @@ func (s *scheduler) firstReady() *caller {
 	return nil
 }
 
-// close refuses all callers. The workers end when ready is empty.
+// close refuses all callers. The goroutines end when ready is empty.
 func (s *scheduler) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	first := !s.closed
 	s.closed = true
 	s.coming += s.idle
 	s.idle = 0
 	s.stepClose()
 	s.wake.Broadcast()
+	if first {
+		s.drain.Leave()
+	}
 	for c := s.callers.first; c != nil; c = s.callers.first {
 		s.callers.remove(c)
 		c.refused = true

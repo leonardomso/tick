@@ -33,7 +33,9 @@ func look(s *scheduler, done func(), t job, ok bool) bool {
 }
 
 // counts are the variables of the model that the scheduler has as numbers.
-func (s *scheduler) counts() trace.State { return trace.State{"idle": s.idle, "coming": s.coming} }
+func (s *scheduler) counts() trace.State {
+	return trace.State{"idle": s.idle, "coming": s.coming, "leaving": s.leaving, "resting": len(s.resting)}
+}
 
 // stepSubmit records what submit did with t, and if it called a worker.
 func (s *scheduler) stepSubmit(t job, how string, call bool) {
@@ -73,9 +75,23 @@ func (s *scheduler) stepNext(w *poolWorker, got string, t job, admitted *caller,
 	}
 }
 
+// stepSweep records that n workers that sleep must end.
+func (s *scheduler) stepSweep(n int) {
+	if trace.On {
+		trace.Step(s, "Sweep", s.counts(), n)
+	}
+}
+
 func (s *scheduler) stepClose() {
 	if trace.On {
 		trace.Step(s, "Close", s.counts())
+	}
+}
+
+// stepGone records that a goroutine ends.
+func (w *poolWorker) stepGone() {
+	if trace.On {
+		trace.Step(w.pool, "Gone", nil)
 	}
 }
 

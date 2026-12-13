@@ -83,14 +83,19 @@ type Drain struct {
 	idle   chan struct{} // closed when live is 0
 }
 
-// NewDrain returns a drain for live users, such as workers. Each of them can have
-// work until it calls Leave. closed is the cause if Await cancels the work.
+// NewDrain returns a drain with live users. The first one is the owner, until its
+// Shutdown. Each of them can have work until it calls Leave. closed is the cause if
+// Await cancels the work.
 func NewDrain(closed error, live int) *Drain {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	d := &Drain{Ctx: ctx, cancel: cancel, closed: closed, idle: make(chan struct{})}
 	d.live.Store(int64(live))
 	return d
 }
+
+// Enter lets one more user in. The caller must be a user itself, or the owner before its
+// Shutdown.
+func (d *Drain) Enter() { d.live.Add(1) }
 
 // Leave says that a user has no work, and gets none any more.
 func (d *Drain) Leave() {

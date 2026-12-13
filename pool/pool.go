@@ -1,5 +1,5 @@
 // Package pool runs tasks that continue after their caller returns. It has a
-// fixed number of workers and a queue with a limit.
+// limited number of workers and a queue with a limit.
 //
 // Use it for work that the caller should not wait for, such as a callback after an
 // HTTP request. It limits the goroutines, reports each panic, and finishes the accepted
@@ -49,11 +49,13 @@ type Policy struct {
 	Queue int
 }
 
-// Pool runs tasks on a fixed number of goroutines, with a queue that has a
+// Pool runs tasks on a limited number of goroutines, with a queue that has a
 // limit. Use it for work that continues after its caller returns. Use
 // [tick.Run] for everything else. Its methods are safe for concurrent use.
 //
-// The owner must call [Pool.Shutdown] to end the goroutines.
+// A worker has a goroutine only while there is work for it, and for one or two seconds
+// after that. The owner must call [Pool.Shutdown] when the program stops. If not, the
+// tasks that remain are lost.
 type Pool struct {
 	name    string
 	drain   *core.Drain
@@ -116,13 +118,11 @@ func New(name string, policy Policy) *Pool {
 	p := &Pool{
 		name:    name,
 		workers: make([]poolWorker, workers),
-		drain:   core.NewDrain(ErrClosed, workers),
+		drain:   core.NewDrain(ErrClosed, 1), // the pool itself, until Shutdown
 	}
-	p.tasks.open(workers, queue)
+	p.tasks.open(p.workers, queue, p.drain)
 	for i := range p.workers {
-		w := &p.workers[i]
-		w.pool = p
-		go core.Keep(w, struct{}{})
+		p.workers[i].pool = p
 	}
 	return p
 }
@@ -321,7 +321,7 @@ func (w *poolWorker) Work(struct{}) {
 }
 
 func (w *poolWorker) Ended() {
-	w.step("Gone") // before Shutdown can see it
+	w.stepGone() // before Shutdown can see it. Another goroutine can already run for w
 	w.pool.drain.Leave()
 }
 

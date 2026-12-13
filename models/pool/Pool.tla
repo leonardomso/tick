@@ -13,8 +13,8 @@
 \*   2 (0, 1, 1)                     2     2        1      1              10,806  ends, PoolStop.cfg
 \*   3 (1, 1, 0)                     2     2        1      1             706,185  ends, LargePool.cfg
 \*   5 (0, 1, 1)                     2+2   2        1      0           2,809,128  ends, LargePoolCallers.cfg
-\*   4 (1, 1, 0)                     3     2        1      1           9,824,032  LargePoolKeys.cfg
-\*   3 (0, 2, 1)                     2     2        1      2          16,528,464  LargePoolStop.cfg
+\*   4 (1, 1, 0)                     3     2        1      1          15,069,404  LargePoolKeys.cfg
+\*   3 (0, 2, 1)                     2     2        1      2          19,232,902  LargePoolStop.cfg
 \*
 \* "2+2" is two keys with two tasks each.
 EXTENDS Naturals, Integers, Sequences, FiniteSets

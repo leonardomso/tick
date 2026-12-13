@@ -24,7 +24,7 @@ Use a Linux machine that runs nothing else. Run both versions on the same machin
    benchstat old.txt new.txt
    ```
 
-4. Add the result to [docs/benchmarks.md](../docs/benchmarks.md), with the allocations and the number of CPUs. Add it also if the change failed, so that nobody tries it again.
+4. Put the result in the message of the commit, with the allocations and the number of CPUs. Then update the numbers in [docs/benchmarks.md](../docs/benchmarks.md).
 
 A change counts only if `benchstat` shows a difference, with at least six runs of each side. If it shows `~`, the difference is noise.
 

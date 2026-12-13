@@ -8,8 +8,8 @@ tick is a general Go package for structured concurrency. It belongs to no other 
 - [docs/guide.md](docs/guide.md), how parts **combine**: before you change a wrapper, an error or a context.
 - [internal/README.md](internal/README.md), the **shared helpers**: before you start a goroutine, call a function of the user, or write a test.
 - [models/README.md](models/README.md), the **models of the schedulers**: before you change the order of steps, a lock or an atomic value in a package that has a model.
-- [docs/research.md](docs/research.md), facts about **conc, pond and Effect**: before you write about them.
-- [docs/benchmarks.md](docs/benchmarks.md), **cost and past attempts**: before you make something faster.
+- [docs/benchmarks.md](docs/benchmarks.md), **the cost of each part**: before you make something faster.
+- [docs/releasing.md](docs/releasing.md), **how a commit becomes a version**: before you release, or change ci.yml or a `go.mod`.
 - [GLOSSARY.md](GLOSSARY.md), the **words** of the project: before you name something or write a document.
 
 ## Where code goes
@@ -39,7 +39,7 @@ tick is a general Go package for structured concurrency. It belongs to no other 
 5. Run `go test -race -count=10 ./...` and `golangci-lint run ./...` at the root. Run both once in `tickotel` and in `bench`, which are separate modules. Done when all are clean. One failure in ten runs is a failure. GitHub runs the same checks on each push to main and on each pull request.
 6. Update the doc comment, the README of the package, and each document that says something different now.
 
-For a claim about speed, follow [bench/README.md](bench/README.md). Add the result to benchmarks.md, also if the change failed. If a number in the README changes, update it there too.
+For a claim about speed, follow [bench/README.md](bench/README.md). Put the result in the message of the commit, and update the numbers in benchmarks.md. If a number in the README changes, update it there too.
 
 ## Lint
 
@@ -72,5 +72,6 @@ Write for a reader who knows Go but speaks English as a second language.
 
 ## Commits
 
-- Use Conventional Commits, such as `feat(group): cancel siblings on the first failure`.
+- Use Conventional Commits, such as `feat(group): cancel siblings on the first failure`. The type chooses the next version, and the text goes into the list of changes.
+- Add `!` to the type if the code of a user can break, as in `feat(pool)!: ...`.
 - Add no AI attribution to commits or pull requests, and no emojis.

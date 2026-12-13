@@ -1,6 +1,6 @@
 # Move from conc to tick
 
-This page is for a program that uses [conc](https://github.com/sourcegraph/conc). It shows the tick code for each feature of conc. [research.md](research.md) has more facts about conc, and [benchmarks.md](benchmarks.md) compares the speed.
+This page is for a program that uses [conc](https://github.com/sourcegraph/conc). It shows the tick code for each feature of conc. [benchmarks.md](benchmarks.md) compares the speed.
 
 ## Why move
 
@@ -135,7 +135,7 @@ fmt.Println(err)
 
 `results` has one `Result` for each task, in the order of the calls of `Go`. conc leaves out the tasks that failed, so you cannot see which ones they were.
 
-**Check your results with conc.** The version that we tested also loses the results after the last task that failed. Here it returns `[1]`, and not `[1 3]`.
+**Check your results with conc.** It also loses the results after the last task that failed ([#156](https://github.com/sourcegraph/conc/issues/156)). Here it returns `[1]`, and not `[1 3]`.
 
 ### Change the items of a slice
 

@@ -1,8 +1,8 @@
 # Design: the decisions and their reasons
 
-Read this before you change tick. The doc comments say **what** each function does. This file says **why**. Change a decision only after the owner agrees.
+Read this before you change tick. The doc comments say **what** each function does. This file says **why**. Before you change a decision, open an issue.
 
-tick does for concurrency what [conc](https://github.com/sourcegraph/conc) does, and adds what conc and [pond](https://github.com/alitto/pond) do not have. [research.md](research.md) has the facts. The types and the way to combine parts come from Effect, a library for TypeScript. tick is plain Go, without a chained style.
+tick does for concurrency what [conc](https://github.com/sourcegraph/conc) does, and adds what conc and [pond](https://github.com/alitto/pond) do not have. The types and the way to combine parts come from Effect, a library for TypeScript. tick is plain Go, without a chained style.
 
 ## Contract
 
@@ -13,12 +13,10 @@ Each part of tick keeps these four rules. All other documents use their names.
 - **Honest cancels**: an error from a context matches `ctx.Err()` and `context.Cause(ctx)`. Work that never ran matches `ErrNotStarted`. Work that ran in part does not match it.
 - **Chosen limits**: the caller chooses each limit. A setting that cannot work panics at the call.
 
-## Decisions of the owner
+## Decisions
 
 | Topic | Decision |
 |---|---|
-| Module path, license | `github.com/leonardomso/tick`, MIT |
-| Visibility | Private. The owner decides when to publish |
 | Oldest Go version | 1.27, because `Group.Go` is a generic method |
 | A task fails | The group fails and cancels the other tasks, also if the caller handled the error |
 | Collect all errors | `RunAll`, a separate function. A panic still cancels at once |
@@ -33,10 +31,7 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Packages | One for each area: `pool`, `batch`, `share` and `guard` beside `tick`. Shared code is in `internal` |
 | Root directory | Only the names, the comments and the examples. The code of `tick` is in `internal`. A reader makes one more step, and users see no difference |
 | Lint | Every linter is on, except those that .golangci.yml turns off with a reason. GitHub runs it |
-| Second round of features | `Race`, `Hedge`, `Share`, `Breaker`, `Stream`, `Every`, `Pool.Stats`, `RateLimiter` |
-| Third round of features | `ForEach`, `MapAll`, `Collect`, `StreamTasks`, `Try` |
 | A failure in `StreamUnordered` | The first failure in time is the last value. It cancels the other calls and ends the stream |
-| Fourth round of features | `CollectAll`, `ForEachIndex`, `PerCPU`, `NoLimit`, `StreamUnordered`, `Pool.GoKey`, `Hook.Stuck` |
 | The item of a result in `StreamUnordered` | The reader does not get it. It has the same type as `Stream`, so you can change one to the other. A function that needs the item returns it too |
 | `NoLimit` in a stream | Panics. The limit of a stream also bounds the results that wait for the reader |
 | The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
@@ -47,13 +42,10 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Models | Each scheduler has a [model](../models/README.md) in TLA+, and GitHub checks it |
 | A nil function | `batch.New`, `share.New` and the wrappers of `guard` panic when the program creates them. The stack of a later call does not show that place. A nil task is a `PanicError` with the name of the task |
 | Unsafe code | None. No `unsafe` and no `go:linkname`, also if they are faster |
-| Documents | Simple English, and one README for each package |
 
-## Choices made during the work
+## Special cases
 
-The owner can change these.
-
-| Topic | Choice | Reason |
+| Topic | Behavior | Reason |
 |---|---|---|
 | The context ends after all work is done | No error | The work is complete. An error means that work was cut |
 | The body wraps the first failure | `Run` returns the wrapped error | It keeps the details that the caller added |
@@ -94,6 +86,7 @@ The owner can change these.
 | A method of a user's error panics | A `PanicError` of the task | If not, it ends the program or keeps a lock |
 | The cause of a context has a method that panics | Still a cancel. The text has the panic | The caller of cancel is not a task |
 | A `Timeout` of 0 or below | Runs the function with an ended context | Durations are often computed, and then 0 means that no time is left |
+| Releases | release-please makes them from the commits. GitHub creates a tag only after all checks pass on `main` | A release is one merge, and nobody writes a version by hand. It knows two modules in one repository |
 | Retry of `ErrBreakerOpen` | `RetryIf` decides | With a long backoff, the retry can come after the cooldown |
 
 ## Packages
@@ -179,4 +172,4 @@ A task whose context can end gets a `taskContext`. It makes a real context only 
 
 ## Modules
 
-`tickotel` and `bench` are separate modules, so that tick has no dependencies. Both use a `replace` line to find tick. Before the first release of `tickotel`, change its `go.mod` to require a released version of tick.
+`tickotel` and `bench` are separate modules, so that tick has no dependencies. Both use a `replace` line to find tick. A user of `tickotel` does not get that line, so its `go.mod` also requires a released version of tick. [A release](releasing.md) updates that version.

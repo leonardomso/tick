@@ -90,7 +90,7 @@ func Example_partialResults() {
 	ctx := context.Background()
 	files := []string{"a", "", "ccc"}
 
-	// This version of conc loses the 3, see docs/research.md.
+	// This version of conc loses the 3, see issue 156 of conc.
 	p := cpool.NewWithResults[int]().
 		WithContext(ctx).
 		WithMaxGoroutines(4)

@@ -19,8 +19,8 @@ import (
 	"github.com/leonardomso/tick/share"
 )
 
-// These are the bugs and the questions that users of conc reported. docs/research.md
-// has the list. The number is that of the issue.
+// These are bugs and questions that users of conc reported. The number is that of
+// the issue in github.com/sourcegraph/conc.
 func TestIssuesOfConc(t *testing.T) {
 	check.Bubble(t, "#112: without a limit, each task starts, also if the others wait for it", func(t *testing.T) {
 		const n = 500

@@ -131,7 +131,8 @@ func NewPanics(ctx context.Context, err error) iter.Seq[*PanicError] {
 	}
 }
 
-// cancelError is a cancel that has a cause of its own. It matches both.
+// cancelError is a cancel that has a cause of its own. It matches both. err is what
+// somebody said about the cancel, and cause adds what is missing in it.
 type cancelError struct{ err, cause error }
 
 func (e *cancelError) Error() string   { return e.err.Error() + ": " + e.cause.Error() }
@@ -152,11 +153,20 @@ func CanceledAs(ctx context.Context, err error) error {
 	ctxErr, cause := ctx.Err(), causeOf(ctx)
 	switch {
 	case !errors.Is(err, ctxErr):
-		return &cancelError{ctxErr, err}
+		return &cancelError{err, ctxErr}
 	case !Matches(err, cause):
 		return &cancelError{err, cause}
 	}
 	return err
+}
+
+// SaysCancel reports whether err, an echo of ctx, says nothing but the end of ctx. If not,
+// somebody has added words to it, such as "copy table users: context canceled".
+func SaysCancel(ctx context.Context, err error) bool {
+	if c, ok := err.(*cancelError); ok { //nolint:errorlint // an error that wraps it has words
+		return SaysCancel(ctx, c.err) && SaysCancel(ctx, c.cause)
+	}
+	return Matches(ctx.Err(), err) || Matches(causeOf(ctx), err)
 }
 
 // attempted is the error of work of which a part ran. It matches all that err

@@ -33,6 +33,7 @@ type Hook struct {
 	//   - each panic in a Pool, a Batcher or a Share
 	//   - a panic that comes too late for the result of a Race, a Hedge, a Stream,
 	//     a StreamUnordered or a StreamTasks
+	//   - each panic in a Scope, whose owner can read the error much later
 	//
 	// It gets each panic once, also if the error goes through several of these.
 	//
@@ -46,7 +47,7 @@ type Hook struct {
 	// error that matters, or handle it in the function.
 	//
 	// It is also called for a task of Pool.Go that the pool refused because it was
-	// shut down. It is not called for a panic, which goes to Panicked, or if the
+	// shut down, and for a task that came after Scope.Close. It is not called for a panic, which goes to Panicked, or if the
 	// context of the caller ended the task.
 	//
 	// ctx is the context of the caller. tick finds no task that this context keeps,

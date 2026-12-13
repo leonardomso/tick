@@ -44,3 +44,34 @@ func (g *Gate) traceLeave(done func(), n int64) {
 		done()
 	}
 }
+
+// step records a step of models/lost.
+func (l *lostError) step(action string) {
+	if trace.On {
+		trace.Step(l, action, nil)
+	}
+}
+
+// stepLook records that a reader has the error of the task, and has not marked it yet. A
+// test can hold the reader here, where Go can also stop its goroutine.
+func (l *lostError) stepLook() {
+	if trace.On {
+		l.step("Look")
+		trace.Pause()
+	}
+}
+
+// stepCollect records that the garbage collector found the task, and if somebody had read
+// its error.
+func (l *lostError) stepCollect(read bool) {
+	if trace.On {
+		trace.Step(l, "Collect", nil, read)
+	}
+}
+
+// IsLost reports whether a step belongs to models/lost. object is that of the step. A test
+// of another model takes such steps out.
+func IsLost(object any) bool {
+	_, ok := object.(*lostError)
+	return ok
+}

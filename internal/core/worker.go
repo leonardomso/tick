@@ -140,6 +140,29 @@ func (d *Drain) Await(ctx context.Context, owner string, interrupt func()) error
 		interrupt()
 		<-d.idle
 	}
+	return d.ended(ctx, owner)
+}
+
+// Wait waits until all users have left. If ctx ends first, it reports false, and the work
+// goes on. It cancels nothing. err is that of [Drain.Await].
+func (d *Drain) Wait(ctx context.Context, owner string) (err error, ok bool) { //nolint:revive // ok says if err means something
+	d.step("Await", ctx)
+	select {
+	case <-d.idle:
+	case <-ctx.Done():
+		select {
+		case <-d.idle: // both happened, and the end of the work is better news
+		default:
+			d.step("GoAway", ctx)
+			return nil, false
+		}
+	}
+	defer d.cancel(d.closed) // release the context
+	return d.ended(ctx, owner), true
+}
+
+// ended returns an error if a cancel cut work. All users have left.
+func (d *Drain) ended(ctx context.Context, owner string) error {
 	cut := d.cut.Load()
 	d.traceReturn(ctx, cut)
 	switch {

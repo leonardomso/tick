@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -29,7 +30,7 @@ func (t *Task[T]) Wait() (T, error) {
 		<-done
 	}
 	if t.err != nil { // tested here, so that a success costs no call
-		return t.val, seen(t.err)
+		return t.failure()
 	}
 	return t.val, nil
 }
@@ -46,9 +47,19 @@ func (t *Task[T]) WaitContext(ctx context.Context) (T, error) {
 		}
 	}
 	if t.err != nil { // tested here, so that a success costs no call
-		return t.val, seen(t.err)
+		return t.failure()
 	}
 	return t.val, nil
+}
+
+// failure is the result of a task that failed, for a caller that reads it.
+//
+// The garbage collector must not find t before the error is marked as read. If not, it
+// would report an error as lost that this caller gets. See models/lost.
+func (t *Task[T]) failure() (T, error) {
+	err := seen(t.err)
+	runtime.KeepAlive(t)
+	return t.val, err
 }
 
 // waitChan returns nil if the task has finished. The channel is created here,

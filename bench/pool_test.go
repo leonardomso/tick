@@ -2,6 +2,7 @@ package bench
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/alitto/pond/v2"
@@ -76,5 +77,39 @@ func BenchmarkPoolUse(b *testing.B) {
 			}
 		})
 		_ = p.Shutdown(ctx)
+	})
+}
+
+// The same tiny task with a key.
+
+func BenchmarkPoolKey(b *testing.B) {
+	run := func(name string, key func(i int) int) {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			p := pool.New("p", limit, 1024)
+			for i := 0; b.Loop(); i++ {
+				p.GoKey(context.Background(), key(i), number)
+			}
+			_ = p.Shutdown(context.Background())
+		})
+	}
+	run("new", func(i int) int { return i })
+	run("of-100", func(i int) int { return i % 100 })
+	run("one", func(int) int { return 0 })
+	b.Run("crowd", func(b *testing.B) { // a task without a key, while 10,000 callers wait for one key
+		b.ReportAllocs()
+		p := pool.New("p", 2, 1)
+		release := make(chan struct{})
+		p.GoKey(context.Background(), 0, func(context.Context) (int, error) { <-release; return 0, nil })
+		var callers sync.WaitGroup
+		for range 10_000 {
+			callers.Go(func() { p.GoKey(context.Background(), 0, number) })
+		}
+		for b.Loop() {
+			_, _ = p.Go(context.Background(), number).Wait()
+		}
+		close(release)
+		callers.Wait()
+		_ = p.Shutdown(context.Background())
 	})
 }

@@ -256,7 +256,7 @@ func TestRunAllKeepsAFailureThatIsJoinedWithACancel(t *testing.T) {
 			t.Errorf("%q is %d times in %q, want %d", text, n, err, want)
 		}
 	}
-	// classified is one error, although it has two parts.
+	// classified is one error with two parts. One of them is a failure.
 	classified := func(ctx context.Context) (int, error) {
 		<-ctx.Done()
 		return 0, fmt.Errorf("%w: %w", errors.New("[fetch]"), ctx.Err())
@@ -268,7 +268,7 @@ func TestRunAllKeepsAFailureThatIsJoinedWithACancel(t *testing.T) {
 	}{
 		{"nested", nested, 1, 1, 0, 0},
 		{"nested and wrapped", wrapped, 1, 1, 1, 0},
-		{"a cancel with a name of its own", classified, 0, 0, 0, 0},
+		{"a failure in one error with the cancel", classified, 0, 0, 0, 1},
 	} {
 		for _, cause := range []string{"the parent", "a panic"} {
 			for _, returned := range []bool{false, true} {

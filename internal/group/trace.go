@@ -44,10 +44,20 @@ func stepGiveUp(t runner) {
 	}
 }
 
+// stepReturn records that the owner stops waiting. The last one that leaves wakes the owner
+// before it records its own step, but under the lock. So this waits for the lock.
+func (s *scheduler) stepReturn() {
+	if trace.On {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		record("Return", nil, nil)
+	}
+}
+
 // state is what the model knows about s. Once s has closed, the workers that still
 // wait count as gone here, but not in the model.
 func (s *scheduler) state() trace.State {
-	state := trace.State{"held": s.held, "users": s.users, "ending": s.ending, "closed": s.closed}
+	state := trace.State{"held": s.held, "users": s.users, "ending": s.ending, "shut": s.shut, "closed": s.closed}
 	if !s.closed {
 		state["coming"], state["idle"] = s.coming, s.idle
 	}
@@ -59,6 +69,17 @@ func stepWorker(action string) {
 	if trace.On {
 		record(action, nil, nil)
 	}
+}
+
+// release ends the context after the last task. A call of Go from outside of a scope can
+// see that, so it is a step.
+func (g *Group) release(cause error) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		record("Cancel", nil, nil)
+	}
+	g.outcome.cancel(cause)
 }
 
 // ended reports whether the context has ended. action is the name of the step in

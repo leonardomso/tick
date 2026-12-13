@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -116,6 +118,79 @@ func TestGroupConforms(t *testing.T) {
 						<-done
 					})
 				})
+				check.Conforms(t, "group", steps, "-config", c.name, "Group.tla")
+			})
+		}
+	}
+}
+
+// randomScope starts calls tasks from two goroutines, also after Close, and from other
+// tasks.
+func randomScope(t *testing.T, seed uint64, limit, calls int) {
+	r := rand.New(rand.NewPCG(seed, 2))
+	quiet := &tick.Hook{
+		Lost:     func(context.Context, tick.TaskInfo, error) {},
+		Panicked: func(context.Context, *tick.PanicError) {},
+	}
+	s := tick.Open(tick.WithHook(t.Context(), quiet), tick.Limit(limit))
+	var left atomic.Int64
+	left.Store(int64(calls))
+	pause := func(n int) {
+		for range n {
+			runtime.Gosched()
+		}
+	}
+	var wg sync.WaitGroup
+	for range 2 {
+		own := rand.New(rand.NewPCG(r.Uint64(), 0))
+		wg.Go(func() {
+			for left.Add(-1) >= 0 {
+				pause(own.IntN(12))
+				inner, end := own.IntN(4) == 0, rand.New(rand.NewPCG(own.Uint64(), 0))
+				s.Go("outer", func(context.Context) (int, error) {
+					if inner && left.Add(-1) >= 0 {
+						s.Go("inner", check.Value(1))
+					}
+					return randomEnd(end)
+				})
+			}
+		})
+	}
+	closes, cancels := r.IntN(30), r.IntN(60)
+	wg.Go(func() {
+		pause(closes)
+		_ = s.Close(context.Background())
+	})
+	if cancels < 30 {
+		wg.Go(func() {
+			pause(cancels)
+			cancelStep(s.Cancel, "Cancel")
+		})
+	} else {
+		// The clock moves only when all is blocked: a full scope that waits for itself.
+		time.AfterFunc(time.Second, func() { cancelStep(s.Cancel, "Cancel") })
+	}
+	wg.Wait()
+	_ = s.Close(context.Background())
+}
+
+func TestScopeConforms(t *testing.T) {
+	configs := []struct {
+		name         string
+		limit, calls int
+	}{
+		{"GroupScopeOne.cfg", 1, 3},
+		{"GroupScope.cfg", 2, 3},
+		{"LargeGroupScope.cfg", 2, 4},
+	}
+	for _, c := range configs {
+		for seed := range uint64(2 * runs()) {
+			t.Run(fmt.Sprint(c.name, seed), func(t *testing.T) {
+				var steps []trace.Event
+				synctest.Test(t, func(t *testing.T) {
+					steps = trace.Record(func() { randomScope(t, seed, c.limit, c.calls) })
+				})
+				steps = slices.DeleteFunc(steps, func(e trace.Event) bool { return core.IsLost(e.Object) })
 				check.Conforms(t, "group", steps, "-config", c.name, "Group.tla")
 			})
 		}

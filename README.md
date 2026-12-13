@@ -25,6 +25,7 @@ That is all. The results are in order. No goroutine is left when `Map` returns. 
 
 - Use [`tick.Run`](#run) if you need the results of several different tasks.
 - Use [`tick.RunAll`](#runall) if you want to see every error, and not only the first one.
+- Use [`tick.RunJoin`](#runjoin) if the first failure must stop the others, and you want their errors too.
 - Use [`tick.Collect`](#collect) if you find the tasks while you work, such as the files on each page of a list.
 - Use [`tick.CollectAll`](#collectall) if you do the same, but one failure must not stop the others.
 - Use [`tick.Race`](#race) if you can get the same answer in more than one way, and want the fastest.
@@ -44,6 +45,7 @@ That is all. The results are in order. No goroutine is left when `Map` returns. 
 
 - Use [`tick.Loop`](#loop) if a worker must run until the program stops, also after a panic.
 - Use [`tick.Every`](#every) if something must happen at a fixed interval.
+- Use [`tick.Open`](#open) if the work belongs to a type with a start and a stop, and not to a function.
 
 **You want to know what happens:**
 
@@ -222,6 +224,30 @@ _, err := tick.RunAll(ctx, 5, checkAll)
 A panic still stops the other tasks, because it is a bug.
 
 Reference: [`tick.RunAll`](https://pkg.go.dev/github.com/leonardomso/tick#RunAll)
+
+### RunJoin
+
+You copy a table while another task watches a lock. The lock is lost, so the copy must stop. While it stops, it cannot save its last rows. `Run` tells you only about the lock. `RunJoin` also cancels at the first failure, but it returns the errors of all the tasks:
+
+```go
+copyTable := func(_ context.Context, g *tick.Group) (tick.None, error) {
+	g.Go("watch-lock", watchLock)
+	g.Go("copy-rows", copyRows)
+	return tick.None{}, nil
+}
+
+_, err := tick.RunJoin(ctx, 2, copyTable)
+```
+
+| | The first failure | You get |
+|---|---|---|
+| [`Run`](#run) | Cancels the others | The first failure |
+| [`RunJoin`](#runjoin) | Cancels the others | Each failure, the first one first |
+| [`RunAll`](#runall) | Does not cancel | Each failure |
+
+A task that only returns `ctx.Err()` after the cancel is no failure.
+
+Reference: [`tick.RunJoin`](https://pkg.go.dev/github.com/leonardomso/tick#RunJoin)
 
 ### Collect
 
@@ -489,10 +515,10 @@ _, err := tick.Run(ctx, 1, startWriter)
 |---|---|
 | Returns nil | Calls it again at once. So the function must wait until it has work |
 | Returns `ErrStop` | Ends without an error |
-| Returns another error | Fails the group |
+| Returns another error, also one that is joined with `ErrStop` | Fails the group with that error |
 | Panics | Reports the panic, waits, and continues. After too many panics it fails the group |
 
-`Loop` also ends when the context of the group ends. The `RestartPolicy` says how many panics are too many:
+`Loop` also ends when the context of the group ends. If your function then returns only `ctx.Err()`, this is no failure. But if it could not save its work and says so, the group fails. The `RestartPolicy` says how many panics are too many:
 
 | Setting | Meaning |
 |---|---|
@@ -534,6 +560,48 @@ The first call is at once. If a call takes longer than the interval, `Every` ski
 A heartbeat must often stop when other work is complete. [The guide](docs/guide.md#stop-a-side-task-with-the-main-task) shows how.
 
 Reference: [`tick.Every`](https://pkg.go.dev/github.com/leonardomso/tick#Every)
+
+### Open
+
+You write a type with `Start` and `Stop`, such as a client that polls a server. No function contains its work, so [`Run`](#run) has no place. `Open` gives you a group that lives in a struct:
+
+```go
+type poller struct {
+	scope *tick.Scope
+}
+
+func startPoller(ctx context.Context) *poller {
+	p := &poller{scope: tick.Open(ctx, 8)}
+	group := p.scope.Group()
+	tick.Every(group, "poll", time.Minute, tick.RestartPolicy{}, p.poll)
+	return p
+}
+
+func (p *poller) poll(context.Context) error {
+	p.scope.Go("read-news", readNews) // it can also start tasks later
+	return nil
+}
+
+func (p *poller) stop(ctx context.Context) error {
+	p.scope.Cancel() // the loop runs until somebody stops it
+	return p.scope.Close(ctx)
+}
+```
+
+| Method | What it does |
+|---|---|
+| `Go` | Starts a task, as `Group.Go` does. After `Close`, the task gets an error that matches `ErrClosed` |
+| `Group` | Returns the group, for `Loop`, `Every` and `Cleanup` |
+| `Context` | Returns the context of the tasks. It ends after the first failure |
+| `Cancel` | Asks the tasks to stop, and does not wait |
+| `Close` | Refuses new tasks, waits for the others, and returns their errors as [`RunJoin`](#runjoin) does |
+
+- **Call `Close` once for each `Open`.** `Run` cannot forget to wait, but you can. So use `Run` if you have the choice.
+- **Call `Cancel` first if a task never ends by itself**, such as a loop. `Close` alone would wait for it.
+- **Give `Close` a context with a timeout.** If it ends first, `Close` cancels the tasks, waits for them, and returns an error.
+- **The first failure cancels all tasks.** Use a [`pool`](pool/README.md) for tasks that do not depend on each other, such as those of requests.
+
+Reference: [`tick.Open`](https://pkg.go.dev/github.com/leonardomso/tick#Open), [`tick.Scope`](https://pkg.go.dev/github.com/leonardomso/tick#Scope), [`Scope.Go`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Go), [`Scope.Group`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Group), [`Scope.Context`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Context), [`Scope.Cancel`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Cancel), [`Scope.Close`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Close)
 
 ### Choose the wait between attempts
 
@@ -615,7 +683,7 @@ Use this `ctx` for all your work. Nested work gets the hook from it. Each field 
 | `TaskStart` | Before a task runs. It returns the context for the task |
 | `TaskEnd` | After a task ended, with its error |
 | `Panicked` | After a panic that [might otherwise stay hidden](docs/guide.md#find-each-panic). Without it, the panic goes to the log |
-| `Lost` | When a task of a pool failed, and [nobody read its error](docs/guide.md#find-each-lost-error). Without it, the log gets the error |
+| `Lost` | When a task of a pool failed, and [nobody read its error](docs/guide.md#find-each-lost-error). Also for a task that came after `Close` of a [scope](#open). Without it, the log gets the error |
 | `Stuck` | When a task [ignores its cancel](#find-a-task-that-hangs). Without it, the log gets a warning |
 | `StuckAfter` | Not a function: how long tick waits before it calls `Stuck`. 0 means 10 seconds |
 
@@ -633,6 +701,7 @@ A call failed. Did the payment go out or not? If the error matches `ErrNotStarte
 |---|---|
 | [`ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted) | The task never ran. For a function with several tasks, at least one of them never ran |
 | [`PanicError`](https://pkg.go.dev/github.com/leonardomso/tick#PanicError) | A bug in the task. Do not try again |
+| [`ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick#ErrClosed) | The task came after `Close` of its [scope](#open), or `Close` had to cancel the work |
 | [`ErrGoexit`](https://pkg.go.dev/github.com/leonardomso/tick#ErrGoexit) | The task called `runtime.Goexit`, as `t.FailNow` does in a test |
 | `context.Canceled`, `context.DeadlineExceeded` | The work was cut, and can have had an effect |
 

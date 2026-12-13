@@ -13,19 +13,29 @@ import (
 // ones cancel the group, and what the final error is. It starts nothing and waits
 // for nothing.
 type outcome struct {
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	collect bool // RunAll
-	failed  bool // a failure canceled the context; guarded by mu
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	mode   mode
+	ours   bool // a failure canceled the context, or the owner of a Scope; guarded by mu
 
-	mu   sync.Mutex
-	errs []error // failures, the first one first
-	cut  error   // the parent context ended and cut work short
+	mu    sync.Mutex
+	errs  []error // failures, the first one first
+	cut   error   // the parent context ended and cut work short
+	words bool    // cut has the words of a task or of the body
 }
 
-func (o *outcome) open(parent context.Context, collect bool) {
+// mode says what a failure does. A new panic is always kept, and always cancels.
+type mode uint8
+
+const (
+	firstFailure mode = iota // the first failure cancels the others, and only it is kept
+	allFailures              // each failure is kept, and none cancels
+	joinFailures             // the first failure cancels the others, and each one is kept
+)
+
+func (o *outcome) open(parent context.Context, mode mode) {
 	o.ctx, o.cancel = context.WithCancelCause(parent)
-	o.collect = collect
+	o.mode = mode
 }
 
 // fail records the error of a task, and cancels the group if needed.
@@ -47,13 +57,18 @@ func (o *outcome) result() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	errs := o.errs
-	if o.cut != nil {
+	if o.cut != nil && (o.words || !slices.ContainsFunc(errs, o.tellsCut)) {
 		errs = append([]error{o.cut}, errs...)
 	}
 	if len(errs) == 1 {
 		return errs[0]
 	}
 	return errors.Join(errs...)
+}
+
+// tellsCut reports whether err, a failure, also says all that cut does.
+func (o *outcome) tellsCut(err error) bool {
+	return errors.Is(err, o.ctx.Err()) && core.Matches(err, context.Cause(o.ctx))
 }
 
 // hasFailed reports whether the group has recorded a failure.
@@ -71,18 +86,30 @@ func (o *outcome) record(err error) {
 		o.keep(err, first, fresh)
 		return
 	}
-	for _, e := range core.Split(err, o.knows) {
+	kept := core.Split(err, o.knows)
+	for _, e := range kept {
 		o.keep(e, first, o.hasNewPanic(e))
+	}
+	if len(kept) == 0 {
+		o.keepWords(err)
+	}
+}
+
+// keepWords lets cut say what the first task did when the cancel came, as in "copy table
+// users: context canceled". A task that never ran has nothing to say.
+func (o *outcome) keepWords(err error) {
+	if o.cut != nil && !o.words && !errors.Is(err, core.ErrNotStarted) && !core.SaysCancel(o.ctx, err) {
+		o.cut, o.words = core.CanceledAs(o.ctx, err), true
 	}
 }
 
 // keep records err, or a part of it. first says that no error came before, and
 // fresh that err holds a new panic.
 func (o *outcome) keep(err error, first, fresh bool) {
-	if o.collect || fresh || first {
+	if o.mode != firstFailure || fresh || first {
 		o.errs = append(o.errs, err)
 	}
-	if !o.collect || fresh {
+	if o.mode != allFailures || fresh {
 		o.stop(err)
 	}
 }
@@ -109,8 +136,17 @@ func (o *outcome) knows(err error) bool {
 
 // stop cancels the group because of a failure.
 func (o *outcome) stop(err error) {
-	o.failed = o.failed || o.ctx.Err() == nil
+	o.ours = o.ours || o.ctx.Err() == nil
 	o.cancel(err)
+}
+
+// halt cancels the group because its owner wants that, so the tasks that it cuts are no
+// failure.
+func (o *outcome) halt() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ours = o.ours || o.ctx.Err() == nil
+	o.cancel(nil)
 }
 
 // hasNewPanic reports whether err holds a panic that is not recorded yet.
@@ -123,9 +159,9 @@ func (o *outcome) hasNewPanic(err error) bool {
 	return false
 }
 
-// noteParent records that the context ended, unless a failure did it.
+// noteParent records that the context ended, unless the group itself did it.
 func (o *outcome) noteParent() {
-	if o.cut == nil && !o.failed && o.ctx.Err() != nil {
+	if o.cut == nil && !o.ours && o.ctx.Err() != nil {
 		o.cut = core.Canceled(o.ctx)
 	}
 }
@@ -143,7 +179,10 @@ func (o *outcome) failBody(err error) {
 	rest, refusal := without(o.errs, err)
 	switch {
 	case echo && o.cut != nil:
-		o.errs, o.cut = rest, core.CanceledAs(o.ctx, err)
+		o.errs = rest
+		if !o.words || !core.SaysCancel(o.ctx, err) { // if not, the words of a task say more
+			o.cut, o.words = core.CanceledAs(o.ctx, err), true
+		}
 	case len(rest) == len(o.errs):
 		o.record(err)
 	case echo && refusal:

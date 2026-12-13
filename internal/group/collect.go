@@ -9,7 +9,7 @@ import (
 
 // Collect is tick.Collect.
 func Collect[T any](ctx context.Context, limit int, f func(context.Context, *Collector[T]) error) ([]T, error) {
-	c, err := collect(ctx, limit, false, "Collect", f)
+	c, err := collect(ctx, limit, firstFailure, "Collect", f)
 	if err != nil {
 		return nil, err
 	}
@@ -18,13 +18,13 @@ func Collect[T any](ctx context.Context, limit int, f func(context.Context, *Col
 
 // CollectAll is tick.CollectAll.
 func CollectAll[T any](ctx context.Context, limit int, f func(context.Context, *Collector[T]) error) ([]core.Result[T], error) {
-	c, err := collect(ctx, limit, true, "CollectAll", f)
+	c, err := collect(ctx, limit, allFailures, "CollectAll", f)
 	return gather(c, func(r core.Result[T]) core.Result[T] { return r }), err
 }
 
-func collect[T any](ctx context.Context, limit int, all bool, name string, f func(context.Context, *Collector[T]) error) (*Collector[T], error) {
+func collect[T any](ctx context.Context, limit int, mode mode, name string, f func(context.Context, *Collector[T]) error) (*Collector[T], error) {
 	c := &Collector[T]{}
-	_, err := run(ctx, limit, all, name, func(ctx context.Context, g *Group) (struct{}, error) {
+	_, err := run(ctx, limit, mode, name, func(ctx context.Context, g *Group) (struct{}, error) {
 		c.group = g
 		return struct{}{}, f(ctx, c)
 	})

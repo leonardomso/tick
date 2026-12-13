@@ -7,6 +7,7 @@ tick is a general Go package for structured concurrency. It belongs to no other 
 - [docs/design.md](docs/design.md), the **contract and the decisions**: before you change behavior, add an exported name, or change the scheduling in `internal/group` or `internal/stream`.
 - [docs/guide.md](docs/guide.md), how parts **combine**: before you change a wrapper, an error or a context.
 - [internal/README.md](internal/README.md), the **shared helpers**: before you start a goroutine, call a function of the user, or write a test.
+- [models/README.md](models/README.md), the **models of the schedulers**: before you change the order of steps, a lock or an atomic value in a package that has a model.
 - [docs/research.md](docs/research.md), facts about **conc, pond and Effect**: before you write about them.
 - [docs/benchmarks.md](docs/benchmarks.md), **cost and past attempts**: before you make something faster.
 - [GLOSSARY.md](GLOSSARY.md), the **words** of the project: before you name something or write a document.
@@ -14,11 +15,13 @@ tick is a general Go package for structured concurrency. It belongs to no other 
 ## Where code goes
 
 - **`tick`, at the root**: only the public names, their full comments, and the examples. Each function calls a package in `internal/`.
-- **`internal/group`, `stream`, `race`, `loop`**: the code of those functions, with its tests. They never import `tick`. Their tests do, because they test what users see.
+- **`internal/group`, `item`, `stream`, `race`, `loop`**: the code of those functions, with its tests. They never import `tick`. Their tests do, because they test what users see.
 - **`pool`, `batch`, `share`, `guard`**: one area each. They import `tick`. `tick` never imports them.
-- **`internal/core`, `contest`, `check`**: code that two packages need.
+- **`internal/core`, `contest`, `check`, `trace`**: code that two packages need.
 - **tick.go**: an alias and a full comment for each type of `internal/core` that users see.
 - **Tests**: in the package that they test. A test of several packages goes in `internal/combine`. An example of `tick`, or of several packages, goes in example_test.go.
+- **`models`**: the models, with one folder for each scheduler.
+- **`bench`**: the benchmarks, and the only place that imports conc and pond.
 
 ## Rules
 
@@ -32,10 +35,11 @@ tick is a general Go package for structured concurrency. It belongs to no other 
 1. Write a test that is **red** for the reason that you expect. Use `check.Bubble`. If a task must run before you cancel, call `synctest.Wait()` first.
 2. Make it **green**. Start each function of the user through `core.Exec`.
 3. **Break** each behavior that you added, one at a time, in a copy of the directory. Run `go test ./...` there. Done when each break makes a test red.
-4. Run `go test -race -count=10 ./...` and `golangci-lint run ./...` at the root. Run both once in `tickotel` and in `bench`, which are separate modules. Done when all are clean. One failure in ten runs is a failure. GitHub runs the same checks on each push to main and on each pull request.
-5. Update the doc comment, the README of the package, and each document that says something different now.
+4. If the package has a model, change the model too. Run `models/check.sh` and `go test -tags ticktrace -run Conforms ./...`. Done when both pass.
+5. Run `go test -race -count=10 ./...` and `golangci-lint run ./...` at the root. Run both once in `tickotel` and in `bench`, which are separate modules. Done when all are clean. One failure in ten runs is a failure. GitHub runs the same checks on each push to main and on each pull request.
+6. Update the doc comment, the README of the package, and each document that says something different now.
 
-For a claim about speed, use `benchstat` with at least six runs of each side. Add the result to benchmarks.md, with the allocations and the number of CPUs.
+For a claim about speed, follow [bench/README.md](bench/README.md). Add the result to benchmarks.md, also if the change failed. If a number in the README changes, update it there too.
 
 ## Lint
 

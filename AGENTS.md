@@ -57,9 +57,11 @@ Write for a reader who knows Go but speaks English as a second language.
 - Use common words and the active voice. Use the same word for the same thing, from the glossary.
 - Say what to do. Say why in one sentence.
 - Put choices and settings in a table, and steps in a numbered list.
-- Use this order in the README of a package: what it is, why, when, an example, the settings, the errors, the rules.
+- Start with the problem of the reader, as a short story, and then show the code that solves it.
+- Link each name of tick to the section that explains it. End that section with a `Reference:` line of links to pkg.go.dev.
+- Use this order in the README of a package: what it is, a list "At a glance" with links, why, when, an example, the settings, the errors, the rules.
 - The doc comment has the exact behavior. The README links to it and does not repeat the details.
-- Copy the Go code of a document from a test file. `TestDocuments` fails if the two differ, or if a link is broken.
+- Copy the Go code of a document from a test file. `TestDocuments` fails if the two differ, or if a link leads to no file, heading or name.
 
 ## Commits
 

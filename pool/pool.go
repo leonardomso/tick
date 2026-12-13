@@ -1,5 +1,14 @@
 // Package pool runs tasks that continue after their caller returns. It has a
 // fixed number of workers and a queue with a limit.
+//
+// Use it for work that the caller should not wait for, such as a callback after an
+// HTTP request. It limits the goroutines, reports each panic, and finishes the accepted
+// work before the program stops.
+//
+//   - Use [Pool.Go] if the caller can wait for a place in the queue.
+//   - Use [Pool.TryGo] if the caller must get an answer at once.
+//   - Use [Pool.GoKey] if tasks that belong together must run in order.
+//   - Use [Pool.Shutdown] when the program stops.
 package pool
 
 import (

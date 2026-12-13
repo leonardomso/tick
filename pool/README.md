@@ -1,14 +1,23 @@
 # pool
 
-Package `pool` runs tasks that continue after their caller returns. It has a fixed number of workers and a queue with a limit.
+Package `pool` runs work that continues after your function returns, such as a callback after an HTTP request. It has a fixed number of workers and a queue with a limit.
+
+## At a glance
+
+- Use [`Go`](#example) if the caller can wait for a place in the queue.
+- Use [`TryGo`](#refuse-work-when-the-pool-is-full) if the caller must get an answer at once, such as a request handler.
+- Use [`GoKey`](#keep-the-order-of-each-key) if tasks that belong together must run in order.
+- Use [`TryGoKey`](#keep-the-order-of-each-key) if you need both.
+- Use [`Shutdown`](#shut-down) when your program stops, so that no accepted work is lost.
+- Use [`Stats`](#see-the-load) to see if the pool has too much work.
 
 ## Why you need it
 
-An HTTP handler must answer quickly, but it also has slow work to do, such as a callback. If the handler starts a goroutine for that work, three things can go wrong:
+A customer places an order. You save it, and you must also tell another system. That system is slow, and the customer should not wait for it. So you write `go sendCallback(order)`, and it works. Until one of these days:
 
-- Many requests start many goroutines, and the program runs out of memory.
-- A panic in one goroutine stops the program.
-- The program stops while the work still runs, and the work is lost.
+- **A busy day.** 50,000 orders start 50,000 goroutines, and the program runs out of memory.
+- **A bad order.** One callback panics, and the whole program stops.
+- **A new release.** The program stops while 200 callbacks still run. They are lost, and nobody knows.
 
 A pool limits the goroutines, reports each panic, and finishes the accepted work before the program stops.
 
@@ -17,7 +26,7 @@ A pool limits the goroutines, reports each panic, and finishes the accepted work
 | You have | Use |
 |---|---|
 | Work that continues after the request ends | `pool` |
-| Work that ends before its caller returns | [`tick.Run`](../README.md) |
+| Work that ends before its caller returns | [`tick.Run`](../README.md#run) |
 | Many small writes that can go together | [`batch`](../batch/README.md) |
 | Work that must survive a crash or a restart | A queue on disk or in a database. A pool keeps its tasks in memory |
 
@@ -36,9 +45,11 @@ fmt.Println(workers.Shutdown(ctx))
 
 You can ignore the task that `Go` returns. Call `Wait` only if you need the result.
 
+Reference: [`pool.New`](https://pkg.go.dev/github.com/leonardomso/tick/pool#New), [`pool.Pool`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool), [`Pool.Go`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.Go)
+
 ## Refuse work when the pool is full
 
-`Go` waits for room in the queue. `TryGo` does not wait: it returns `ErrFull`. Use `TryGo` in a request handler, so that the client gets a fast answer.
+The queue is full. `Go` waits for room, and so does the customer behind it. It is better to say "busy, try again later" at once. `TryGo` does that: it never waits, and returns `ErrFull`.
 
 ```go
 _, err := workers.TryGo(context.Background(), send)
@@ -47,9 +58,11 @@ if errors.Is(err, pool.ErrFull) {
 }
 ```
 
+Reference: [`Pool.TryGo`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.TryGo), [`pool.ErrFull`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrFull)
+
 ## Keep the order of each key
 
-Tasks of a pool run at the same time, so a later one can end first. That is wrong for the events of one order, or for the writes to one file. Give such tasks the same key with `GoKey`. They then run one after another, in the order of the queue.
+An order is created, paid and sent. Each event is a task, and tasks run at the same time. So the customer can read "sent" before "paid". Give such tasks the same key with `GoKey`. They then run one after another, in the order of the queue. Other orders do not wait for them.
 
 ```go
 for _, event := range []string{"created", "paid", "sent"} {
@@ -75,6 +88,8 @@ for _, event := range []string{"created", "paid", "sent"} {
 
 All keys share the one queue. If one key gets more work than it can do, its tasks fill the queue. Other tasks then still run if a worker is free, but they cannot wait in the queue.
 
+Reference: [`Pool.GoKey`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.GoKey), [`Pool.TryGoKey`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.TryGoKey)
+
 ## Settings
 
 | Setting | Meaning | How to choose |
@@ -84,19 +99,23 @@ All keys share the one queue. If one key gets more work than it can do, its task
 
 A large queue hides a slow service: callers get no error, but their work waits longer.
 
+Reference: [`pool.Workers`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Workers), [`pool.Queue`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Queue)
+
 ## Choose the context of a task
 
-The context covers the wait for room, the time in the queue, and the run. If it ends, the task is canceled.
+The context of a request ends when the request ends. If you give it to a task, the task is canceled at that moment, which is easy to miss.
 
-In a request handler, pass `context.WithoutCancel(r.Context())`. The task then keeps the values of the request, but it does not end with the request.
+So in a request handler, pass `context.WithoutCancel(r.Context())`. The task then keeps the values of the request, but it does not end with the request.
+
+The context covers the wait for room, the time in the queue, and the run.
 
 ## Errors
 
 | Error | Meaning |
 |---|---|
-| `ErrFull` | `TryGo` found no room |
-| `ErrClosed` | `Shutdown` was called before the task, or `Shutdown` had to cancel the task |
-| `tick.ErrNotStarted` | The task never ran, so it is safe to try again |
+| [`ErrFull`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrFull) | `TryGo` found no room |
+| [`ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrClosed) | `Shutdown` was called before the task, or `Shutdown` had to cancel the task |
+| [`tick.ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted) | The task never ran, so it is safe to try again |
 
 If you ignore the task, nobody reads its error. Handle the error inside the function. A panic is always reported, through `tick.Hook` or the log.
 
@@ -113,11 +132,15 @@ Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels 
 
 A task must not call `Shutdown` of its own pool, because it would wait for itself.
 
+Reference: [`Pool.Shutdown`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.Shutdown)
+
 ## See the load
 
-`Stats` returns the number of tasks that run, wait, completed and failed. Send these numbers to your metrics. If `Queued` stays high, add workers or accept less work.
+Is the pool too small? `Stats` returns the number of tasks that run, wait, completed and failed. Send these numbers to your metrics. If `Queued` stays high, add workers or accept less work.
+
+Reference: [`Pool.Stats`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.Stats), [`pool.Stats`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Stats)
 
 ## Read next
 
-- `go doc -all github.com/leonardomso/tick/pool`: the exact behavior.
+- [Reference](https://pkg.go.dev/github.com/leonardomso/tick/pool): the exact behavior of each name.
 - [Guide](../docs/guide.md): a service that uses a pool and shuts down in the correct order.

@@ -1,38 +1,42 @@
-// Package tick runs concurrent work. Each task has a type, each group has a
-// limit, and a panic is never hidden.
+// Package tick runs many things at the same time, without lost errors, forgotten
+// goroutines or surprise crashes. Each task has a type, each group has a limit, and a
+// panic comes back as an error.
 //
-// For work that ends with the call that starts it:
+// If you have a few tasks:
 //
-//   - [Run] starts a [Group] of tasks that succeed or fail together
-//   - [RunAll] lets every task finish, and returns all the errors
-//   - [Collect] runs tasks with one type of result, and returns their results
-//   - [CollectAll] does the same, and keeps the error of each task
-//   - [Map] calls one function for each item of a slice
-//   - [ForEach] does the same without results, and [MapAll] keeps each error
-//   - [ForEachIndex] does it for the numbers below n, without a slice
-//   - [Stream] does the same for a sequence of any length, in order
-//   - [StreamUnordered] gives each result as soon as it is ready
-//   - [StreamTasks] gives the results of different tasks one by one, in order
-//   - [Race] returns the first success of several tasks
-//   - [Try] calls one function, and returns a panic as an error
+//   - Use [Run] if you need the results of several different tasks.
+//   - Use [RunAll] if you want to see every error, and not only the first one.
+//   - Use [Collect] if you find the tasks while you work.
+//   - Use [CollectAll] if you do the same, but one failure must not stop the others.
+//   - Use [Race] if you can get the same answer in more than one way.
+//   - Use [Try] if a panic in one call must not go further.
 //
-// For work that repeats in a group:
+// If you have many items:
 //
-//   - [Loop] calls a function again and again, also after a panic
-//   - [Every] does the same at a fixed interval
+//   - Use [Map] if you want one result for each item of a slice.
+//   - Use [ForEach] if your function has no result.
+//   - Use [ForEachIndex] if you want to change the items of a slice.
+//   - Use [MapAll] if some items can fail, and you still want the rest.
+//   - Use [Stream] if there are too many items for the memory, or if they never end.
+//   - Use [StreamUnordered] if one slow item must not hold back the others.
+//   - Use [StreamTasks] if you want the results of different tasks one by one, in order.
 //
-// The other packages build on this one. They use its [Task], [Hook], [Limit]
-// and errors:
+// If you have work that repeats in a group:
 //
-//   - tick/pool runs tasks that continue after their caller returns
-//   - tick/batch joins many small calls into a few large calls
-//   - tick/share joins calls for the same key into one call
-//   - tick/guard protects a call with a timeout, retries, a hedge, a breaker
-//     or a rate limit
+//   - Use [Loop] if a worker must run until the program stops, also after a panic.
+//   - Use [Every] if something must happen at a fixed interval.
 //
-// A task is any func(context.Context) (T, error). The wrappers of tick/guard
-// take a task and return a task, so you can combine them. The client example
-// shows the order.
+// If you have a service, see the other packages. They use the [Task], [Hook], [Limit]
+// and errors of this one:
+//
+//   - [github.com/leonardomso/tick/pool] for work that continues after its caller returns
+//   - [github.com/leonardomso/tick/batch] to join many small calls into a few large calls
+//   - [github.com/leonardomso/tick/share] to join calls for the same key into one call
+//   - [github.com/leonardomso/tick/guard] to protect a call with a timeout, retries, a
+//     hedge, a breaker or a rate limit
+//
+// A task is any func(context.Context) (T, error). The wrappers of guard take a task
+// and return a task, so you can combine them. The client example shows the order.
 //
 // # Names
 //

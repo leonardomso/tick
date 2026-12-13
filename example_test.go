@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/leonardomso/tick"
@@ -87,10 +89,54 @@ func ExampleRunAll() {
 }
 
 func ExampleMap() {
-	lengths, err := tick.Map(context.Background(), 4, "length", []string{"one", "three"},
-		func(_ context.Context, s string) (int, error) { return len(s), nil })
-	fmt.Println(lengths, err)
-	// Output: [3 5] <nil>
+	ctx := context.Background()
+	loadUser := func(_ context.Context, id int) (string, error) { return fmt.Sprint("user ", id), nil }
+
+	users, err := tick.Map(ctx, 4, "load-user", []int{7, 8, 9}, loadUser)
+	fmt.Println(users, err)
+	// Output: [user 7 user 8 user 9] <nil>
+}
+
+// The same work as in ExampleMap, without tick.
+func Example_byHand() {
+	loadUser := func(_ context.Context, id int) (string, error) {
+		if id < 0 {
+			return "", fmt.Errorf("no user %d", id)
+		}
+		return fmt.Sprint("user ", id), nil
+	}
+
+	loadUsers := func(ctx context.Context, ids []int) ([]string, error) {
+		ctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		users := make([]string, len(ids))
+		slots := make(chan struct{}, 4) // at most 4 at a time
+		var wg sync.WaitGroup
+		for i, id := range ids {
+			slots <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				defer func() {
+					if v := recover(); v != nil { // if not, the whole program stops
+						cancel(fmt.Errorf("load-user %d panicked: %v\n%s", id, v, debug.Stack()))
+					}
+				}()
+				user, err := loadUser(ctx, id)
+				if err != nil {
+					cancel(err) // stop the others
+					return
+				}
+				users[i] = user
+			})
+		}
+		wg.Wait()
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
+		return users, nil
+	}
+	fmt.Println(loadUsers(context.Background(), []int{7, 8, 9}))
+	// Output: [user 7 user 8 user 9] <nil>
 }
 
 func ExampleForEach() {
@@ -135,16 +181,20 @@ func ExampleMapAll() {
 }
 
 func ExampleCollect() {
-	pages := map[string][]string{"/": {"/docs", "/blog"}, "/docs": nil, "/blog": nil}
+	ctx := context.Background()
+	pages := [][]string{{"a.txt", "b.txt"}, {"notes.txt"}}
+	size := func(_ context.Context, file string) (int, error) { return len(file), nil }
 
-	sizes, err := tick.Collect(context.Background(), 4, func(_ context.Context, c *tick.Collector[int]) error {
-		for _, url := range append([]string{"/"}, pages["/"]...) {
-			c.Go("size", func(context.Context) (int, error) { return len(url), nil })
+	sizes, err := tick.Collect(ctx, 4, func(_ context.Context, c *tick.Collector[int]) error {
+		for _, files := range pages { // each page can be a request of its own
+			for _, file := range files {
+				c.Go("size", func(ctx context.Context) (int, error) { return size(ctx, file) })
+			}
 		}
 		return nil
 	})
 	fmt.Println(sizes, err)
-	// Output: [1 5 5] <nil>
+	// Output: [5 5 9] <nil>
 }
 
 func ExampleCollectAll() {

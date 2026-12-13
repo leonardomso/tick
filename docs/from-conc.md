@@ -14,20 +14,20 @@ Stay with conc if your tasks cannot fail, need no context, and are very short. `
 
 | conc | tick |
 |---|---|
-| `conc.WaitGroup` | `Run`, with `NoLimit` |
-| `pool.New()` | `Run` |
-| `pool.New().WithErrors()`, `.WithContext(ctx)` | `RunAll` |
-| `.WithCancelOnError()`, `.WithFailFast()` | `Run` |
+| `conc.WaitGroup` | [`Run`](../README.md#run), with `NoLimit` |
+| `pool.New()` | [`Run`](../README.md#run) |
+| `pool.New().WithErrors()`, `.WithContext(ctx)` | [`RunAll`](../README.md#runall) |
+| `.WithCancelOnError()`, `.WithFailFast()` | [`Run`](../README.md#run) |
 | `.WithMaxGoroutines(n)` | The limit, which each function has |
-| `pool.NewWithResults[T]()` | `CollectAll` |
-| The same, with `.WithFailFast()` | `Collect` |
-| `.WithCollectErrored()` | `CollectAll`, which keeps the value next to the error |
-| `iter.ForEach` | `ForEach`, or `ForEachIndex` to change the items |
-| `iter.ForEachIdx` | `ForEachIndex` |
-| `iter.Map` | `Map` |
-| `iter.MapErr` | `MapAll` |
-| `stream.New()` | `StreamTasks`, or `Stream` if all the tasks use one function |
-| `panics.Try` | `Try` |
+| `pool.NewWithResults[T]()` | [`CollectAll`](../README.md#collectall) |
+| The same, with `.WithFailFast()` | [`Collect`](../README.md#collect) |
+| `.WithCollectErrored()` | [`CollectAll`](../README.md#collectall), which keeps the value next to the error |
+| `iter.ForEach` | [`ForEach`](../README.md#foreach), or [`ForEachIndex`](../README.md#foreachindex) to change the items |
+| `iter.ForEachIdx` | [`ForEachIndex`](../README.md#foreachindex) |
+| `iter.Map` | [`Map`](../README.md#map) |
+| `iter.MapErr` | [`MapAll`](../README.md#mapall) |
+| `stream.New()` | [`StreamTasks`](../README.md#streamtasks), or [`Stream`](../README.md#stream) if all the tasks use one function |
+| `panics.Try` | [`Try`](../README.md#try) |
 | `panics.Catcher` | Not needed: each task returns its own panic |
 
 ## What is different

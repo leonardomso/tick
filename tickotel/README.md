@@ -4,13 +4,15 @@ Package `tickotel` sends the tasks of tick to [OpenTelemetry](https://openteleme
 
 ## Why you need it
 
-Without it, you see only the end of a request. With it, each task is a span in your trace, so you see which task was slow or failed. You also get metrics for each task name.
+A request needed 3 seconds. It started twelve tasks, and you do not know which one was slow. Your trace shows only the request.
+
+With `tickotel`, each task is a span in your trace. So you see at once which task was slow, failed or panicked. You also get metrics for each task name.
 
 It is a separate module, so that tick itself has no dependencies.
 
 ## When to use it
 
-Use it if your program already sends traces or metrics to OpenTelemetry. For another system, write a `tick.Hook` yourself: it is a struct with three optional functions.
+Use it if your program already sends traces or metrics to OpenTelemetry. For another system, write a [`tick.Hook`](../README.md#find-a-task-that-hangs) yourself: it is a struct with a few optional functions.
 
 ## Example
 
@@ -24,6 +26,8 @@ ctx := tick.WithHook(context.Background(), hook)
 ```
 
 Use `ctx` for `tick.Run` and all other parts. Nested work gets the hook from the context. Set it once, when the program starts.
+
+Reference: [`tickotel.NewHook`](https://pkg.go.dev/github.com/leonardomso/tick/tickotel#NewHook), [`tick.WithHook`](https://pkg.go.dev/github.com/leonardomso/tick#WithHook)
 
 ## What it sends
 
@@ -43,4 +47,5 @@ A panic that nobody might see is added to the span and written to the log.
 
 ## Read next
 
-`go doc -all github.com/leonardomso/tick/tickotel`: the exact behavior.
+- [Reference](https://pkg.go.dev/github.com/leonardomso/tick/tickotel): the exact behavior.
+- [Guide](../docs/guide.md): how the parts of tick work together.

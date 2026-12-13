@@ -1,12 +1,19 @@
 # batch
 
-Package `batch` joins many small calls into a few large calls. Each caller still gets its own result.
+Package `batch` joins many small calls into a few large calls. Each caller still gets its own result, and does not know about the others.
+
+## At a glance
+
+- Use [`batch.New`](#example) once for each kind of call, when the program starts.
+- Use [`Do`](#example) in each caller, as if it made the call alone.
+- Use [`MaxSize`, `MaxWait` and `tick.Limit`](#settings) to choose between fewer calls and a shorter wait.
+- Use [`Shutdown`](#rules) when your program stops.
 
 ## Why you need it
 
-Suppose that 500 requests each write one row to a database. That is 500 round trips. One statement with 500 rows is one round trip, and it is much faster.
+500 visitors open a page in the same second, and each visit writes one row. That is 500 trips to the database, and most of the time goes into the trips. The database can also write 500 rows in one statement. But each request knows only its own row.
 
-To do this by hand, you must collect the rows and start the write at the correct time. You must also give each caller its own result. A `Batcher` does all this for you. In [our benchmark](../docs/benchmarks.md), 200 callers with a round trip of about 1 millisecond were about 140 times faster.
+To join them by hand, you must collect the rows, start the write at the correct time, and give each request its own answer. A `Batcher` does this for you. In [our benchmark](../docs/benchmarks.md#pool-and-batcher), 200 callers with a trip of about 1 millisecond were about 95 times faster.
 
 ## When to use it
 
@@ -19,7 +26,7 @@ Use it if both of these are true:
 |---|---|
 | All the items already, in one slice | One bulk call, without a batcher |
 | Many callers that want the same item | [`share`](../share/README.md) |
-| A service without a bulk call | [`tick.Map`](../README.md) or [`pool`](../pool/README.md) |
+| A service without a bulk call | [`tick.Map`](../README.md#map) or [`pool`](../pool/README.md) |
 
 ## Example
 
@@ -46,6 +53,8 @@ fmt.Println(batcher.Shutdown(context.Background()))
 
 Your function must return one result for each item, in the same order.
 
+Reference: [`batch.New`](https://pkg.go.dev/github.com/leonardomso/tick/batch#New), [`batch.Batcher`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Batcher), [`Batcher.Do`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Batcher.Do)
+
 ## Settings
 
 | Setting | Meaning | How to choose |
@@ -56,11 +65,13 @@ Your function must return one result for each item, in the same order.
 
 A batch starts when it has `MaxSize` items, or when `MaxWait` has passed. If all batches of the limit are running, the next batch waits and collects more items.
 
+Reference: [`batch.MaxSize`](https://pkg.go.dev/github.com/leonardomso/tick/batch#MaxSize), [`batch.MaxWait`](https://pkg.go.dev/github.com/leonardomso/tick/batch#MaxWait)
+
 ## Errors
 
 - **One error fails the whole batch.** Each caller of the batch gets it. To fail only one item, put an error field in your result type.
-- **`batch.ErrClosed`**: the batcher is shut down, or `Shutdown` had to cancel the batch.
-- **`tick.ErrNotStarted`**: the item was not in any call, so it is safe to try again.
+- **[`batch.ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick/batch#ErrClosed)**: the batcher is shut down, or `Shutdown` had to cancel the batch.
+- **[`tick.ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted)**: the item was not in any call, so it is safe to try again.
 
 If the context of a caller ends before its batch starts, the batcher removes the item. If it ends later, `Do` returns at once, but the batch continues because other callers need it. The item can then still have an effect.
 
@@ -71,7 +82,9 @@ If the context of a caller ends before its batch starts, the batcher removes the
 - **Call `Shutdown` when no more work will come.** It runs the items that wait, and then returns. Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the batches. It returns an error if a batch then failed or never ran. If a batch ignores the cancel, the hook or the log gets the name of the batcher. See the [guide](../docs/guide.md#find-each-stuck-task).
 - **Keep `Shutdown` out of your batch function**, because it would wait for itself.
 
+Reference: [`Batcher.Shutdown`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Batcher.Shutdown)
+
 ## Read next
 
-- `go doc -all github.com/leonardomso/tick/batch`: the exact behavior.
+- [Reference](https://pkg.go.dev/github.com/leonardomso/tick/batch): the exact behavior of each name.
 - [Guide](../docs/guide.md): a service that uses a batcher and shuts down in the correct order.

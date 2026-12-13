@@ -1,6 +1,16 @@
 # Guide: how to combine the parts
 
-Each package has a README that explains it alone. This guide explains what you must know when you use several parts together. The examples `Example_client` and `Example_service` are in [example_test.go](../example_test.go), and the tests run them.
+The [README](../README.md) of tick and of each package explains one part at a time. This guide is for the moment when you put them together: a service, a client, or an error that you must understand.
+
+- [Put wrappers in the correct order](#put-wrappers-in-the-correct-order): retries, breakers and timeouts around one call.
+- [Handle an error](#handle-an-error): what each error tells you, and when you can try again.
+- [Find each panic](#find-each-panic) and [each stuck task](#find-each-stuck-task): nothing fails in silence.
+- [Know the context of your function](#know-the-context-of-your-function): which values it has, and when it ends.
+- [Write a service](#write-a-service): start in order, and stop in order.
+- [Choose a limit](#choose-a-limit): for computing and for waiting.
+- [Get a result or an error for each item](#get-a-result-or-an-error-for-each-item): when some items can fail.
+
+The examples `Example_client` and `Example_service` are in [example_test.go](../example_test.go), and the tests run them.
 
 ## Put wrappers in the correct order
 
@@ -67,12 +77,12 @@ tick reports each stuck task once, and then waits as before. The time starts whe
 
 | The owner | It waits for canceled work |
 |---|---|
-| `Run`, `RunAll`, `Collect`, `CollectAll` | After its function has returned |
-| `Map`, `MapAll`, `ForEach`, `ForEachIndex`, `Race` | During the whole call |
-| `Stream`, `StreamUnordered`, `StreamTasks` | When the reader asks for the next result, or has left the loop |
-| `Hedge` | When a copy ends, or when the next copy would have started |
-| `Share` | When the last caller has left |
-| `Batcher` | When the context of `Shutdown` has ended |
+| [`Run`](../README.md#run), [`RunAll`](../README.md#runall), [`Collect`](../README.md#collect), [`CollectAll`](../README.md#collectall) | After its function has returned |
+| [`Map`](../README.md#map), [`MapAll`](../README.md#mapall), [`ForEach`](../README.md#foreach), [`ForEachIndex`](../README.md#foreachindex), [`Race`](../README.md#race) | During the whole call |
+| [`Stream`](../README.md#stream), [`StreamUnordered`](../README.md#streamunordered), [`StreamTasks`](../README.md#streamtasks) | When the reader asks for the next result, or has left the loop |
+| [`Hedge`](../guard/README.md#hedge) | When a copy ends, or when the next copy would have started |
+| [`Share`](../share/README.md) | When the last caller has left |
+| [`Pool`](../pool/README.md), [`Batcher`](../batch/README.md) | When the context of `Shutdown` has ended |
 
 To find the cause, remember these rules:
 
@@ -85,9 +95,9 @@ To find the cause, remember these rules:
 
 | Your function runs in | Its context |
 |---|---|
-| `Run`, `Collect`, `CollectAll`, `Map`, `ForEach`, `ForEachIndex`, `MapAll`, `Stream`, `StreamUnordered`, `StreamTasks`, `Race`, `Loop`, `Every`, `Try`, a wrapper | Comes from yours. It ends when yours ends, and has your values |
-| `Pool` | The same. For work that must continue after the request, pass `context.WithoutCancel(ctx)` |
-| `Batcher`, `Share` | A new one, without your values. One call serves several callers. It has only the `Hook` of the first caller |
+| [`Run`](../README.md#run), [`Collect`](../README.md#collect), [`CollectAll`](../README.md#collectall), [`Map`](../README.md#map), [`ForEach`](../README.md#foreach), [`ForEachIndex`](../README.md#foreachindex), [`MapAll`](../README.md#mapall), [`Stream`](../README.md#stream), [`StreamUnordered`](../README.md#streamunordered), [`StreamTasks`](../README.md#streamtasks), [`Race`](../README.md#race), [`Loop`](../README.md#loop), [`Every`](../README.md#every), [`Try`](../README.md#try), a wrapper | Comes from yours. It ends when yours ends, and has your values |
+| [`Pool`](../pool/README.md) | The same. For work that must continue after the request, pass `context.WithoutCancel(ctx)` |
+| [`Batcher`](../batch/README.md), [`Share`](../share/README.md) | A new one, without your values. One call serves several callers. It has only the `Hook` of the first caller |
 | `Group.Cleanup` | Has your values, but never ends. Set a timeout inside |
 
 In a `Batcher` or a `Share`, put the data that your function needs into the item or the key.
@@ -112,11 +122,11 @@ The service is correct when you send the signal and `Run` returns nil within tha
 | Wait for a service or a disk | A number that the other side can handle. It can be far above the number of CPUs |
 | Are few, or something else limits them | `tick.NoLimit`. Each running task has a goroutine, so do not use it for a list of any length |
 
-`Stream` and `StreamTasks` panic with `NoLimit`. Their limit also bounds the results that wait for the reader.
+The three streams panic with `NoLimit`. Their limit also bounds the results that wait for the reader.
 
 ## Get a result or an error for each item
 
-`Map` stops at the first failure. `MapAll` continues, and returns one `Result` for each item:
+[`Map`](../README.md#map) stops at the first failure. [`MapAll`](../README.md#mapall) continues, and returns one `Result` for each item:
 
 ```go
 results, err := tick.MapAll(context.Background(), 4, "parse", []string{"1", "two", "3"},
@@ -132,6 +142,6 @@ for i, r := range results {
 
 `err` has all the errors. A panic still cancels the other items, because it is a bug.
 
-If you do not know the number of tasks at the start, use `CollectAll`. It returns one `Result` for each call of `Go`, also if its function fails.
+If you do not know the number of tasks at the start, use [`CollectAll`](../README.md#collectall). It returns one `Result` for each call of `Go`, also if its function fails.
 
 In a `Batcher`, one error fails all the callers of the batch. To fail one item, put an error field in the result type.

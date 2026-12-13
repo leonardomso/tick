@@ -118,6 +118,8 @@ A worker costs nothing while it has no work. It gets a goroutine with its first 
 
 `New` panics if a setting is below its minimum.
 
+A task must not wait for another task of its own pool. If all workers wait in this way, no worker is free for the other tasks, and nothing continues. Use a second pool for them, or a [`tick.Run`](../README.md#run) inside the task.
+
 Reference: [`pool.Policy`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Policy)
 
 ## Choose the context of a task

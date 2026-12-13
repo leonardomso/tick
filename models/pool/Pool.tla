@@ -7,12 +7,12 @@
 \* the invariants, CallersInOrder and AnswerFirst.
 \*
 \*   tasks (Try, Cancelable, Stuck)  keys  workers  queue  Shutdowns  distinct states
-\*   2 (1, 1, 0)                     2     1        1      2              93,048  ends, Pool.cfg
-\*   4 (0, 0, 1)                     2     2        1      0              30,199  ends, PoolKeys.cfg
-\*   4 (0, 0, 0)                     2+2   2        0      0              53,410  ends, PoolTwoKeys.cfg
-\*   2 (0, 1, 1)                     2     2        1      1              22,818  ends, PoolStop.cfg
-\*   3 (1, 1, 0)                     2     2        1      1             566,702  ends, LargePool.cfg
-\*   5 (0, 1, 1)                     2+2   2        1      0           1,047,408  ends, LargePoolCallers.cfg
+\*   2 (1, 1, 0)                     2     1        1      2             118,502  ends, Pool.cfg
+\*   4 (0, 0, 1)                     2     2        1      0              69,127  ends, PoolKeys.cfg
+\*   4 (0, 0, 0)                     2+2   2        0      0             163,400  ends, PoolTwoKeys.cfg
+\*   2 (0, 1, 1)                     2     2        1      1              10,806  ends, PoolStop.cfg
+\*   3 (1, 1, 0)                     2     2        1      1             706,185  ends, LargePool.cfg
+\*   5 (0, 1, 1)                     2+2   2        1      0           2,809,128  ends, LargePoolCallers.cfg
 \*   4 (1, 1, 0)                     3     2        1      1           9,824,032  LargePoolKeys.cfg
 \*   3 (0, 2, 1)                     2     2        1      2          16,528,464  LargePoolStop.cfg
 \*

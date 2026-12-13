@@ -60,6 +60,10 @@ _Avoid_: Finalizer, teardown
 A fixed number of workers with a bounded queue, for tasks that outlive the caller that started them.
 _Avoid_: Executor, worker group
 
+**Key**:
+The value that says which tasks of a pool belong together, such as the number of an order. Tasks of one key run one after another. For a share, it is the value that says which calls are the same.
+_Avoid_: Partition, shard
+
 **Batcher**:
 Something that gathers items from separate callers into one batch, which one call handles.
 _Avoid_: Aggregator, buffer
@@ -81,6 +85,10 @@ _Avoid_: Concurrency, parallelism, size
 **Slot**:
 One place under a limit. A task holds it until it returns.
 _Avoid_: Token, permit
+
+**Place**:
+Room for one waiting task in the queue of a pool. A task gives it back when a worker takes the task.
+_Avoid_: Slot, seat
 
 **Turn**:
 Permission to start under a rate limit. Unlike a slot, it is not given back.

@@ -47,6 +47,34 @@ if errors.Is(err, pool.ErrFull) {
 }
 ```
 
+## Keep the order of each key
+
+Tasks of a pool run at the same time, so a later one can end first. That is wrong for the events of one order, or for the writes to one file. Give such tasks the same key with `GoKey`. They then run one after another, in the order of the queue.
+
+```go
+for _, event := range []string{"created", "paid", "sent"} {
+	workers.GoKey(context.Background(), "order 7", func(context.Context) (string, error) {
+		fmt.Println(event)
+		return event, nil
+	})
+}
+```
+
+| You have | Use |
+|---|---|
+| Tasks that do not depend on each other | `Go` |
+| Events of one customer, order or file, in order | `GoKey`, with the identifier as the key |
+| The same, but the caller must not wait | `TryGoKey` |
+| A later task that needs the result of an earlier one | One task that does both steps |
+
+- **Other keys do not wait.** A task that waits for its key takes a place in the queue, but no worker.
+- **A failure stops only its own task.** The next task of the key still runs, also after a panic or a cancel.
+- **Keys are cheap.** The pool forgets a key after its last task. So you can use millions of them.
+- **Two keys are equal if their types and values are equal.** Give each kind of key its own type, such as `type customerID int`. Then customer 7 and order 7 do not wait for each other.
+- **Do not wait for a later task of the same key inside a task.** The later task waits for the first one to end, so both wait without end.
+
+All keys share the one queue. If one key gets more work than it can do, its tasks fill the queue. Other tasks then still run if a worker is free, but they cannot wait in the queue.
+
 ## Settings
 
 | Setting | Meaning | How to choose |

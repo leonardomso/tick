@@ -29,8 +29,9 @@ type Workers int
 // free at that moment. A worker needs a moment to become free after each task. So
 // leave some room in the queue if you use TryGo.
 //
-// The queue needs memory only for the tasks that wait, so a large number costs
-// nothing by itself.
+// A task of [Pool.GoKey] that waits for its key is in the queue too, also while a
+// worker is free. The queue needs memory only for the tasks that wait, so a large
+// number costs nothing by itself.
 type Queue int
 
 // Pool runs tasks on a fixed number of goroutines, with a queue that has a
@@ -53,11 +54,12 @@ type Pool struct {
 type poolWorker struct {
 	pool    *Pool
 	busy    bool                        // it has a task; under the lock of the scheduler
+	keyed   *keyed                      // of this task, or nil; also under the lock
 	current atomic.Pointer[taskContext] // nil if the context of the task cannot end
 
 	started, completed, failed atomic.Int64
 
-	_ [80]byte // to 128 bytes, so that no two workers write to one cache line
+	_ [72]byte // to 128 bytes, so that no two workers write to one cache line
 }
 
 func (w *poolWorker) register(ctx *taskContext) {
@@ -113,7 +115,7 @@ func New(name string, workers Workers, queue Queue) *Pool {
 type Stats struct {
 	// Running is the number of tasks that run now.
 	Running int
-	// Queued is the number of tasks in the queue.
+	// Queued is the number of tasks in the queue, also of those that wait for their key.
 	Queued int
 	// Completed is the number of tasks that ran and returned no error.
 	Completed int64
@@ -177,8 +179,61 @@ func (p *Pool) TryGo[T any](ctx context.Context, f func(context.Context) (T, err
 	return &t.Task, nil
 }
 
+// GoKey is like [Pool.Go], but tasks with the same key run one after another. Use it
+// if the order matters for one customer, order or file, and not between two of them.
+//
+// The tasks of a key run in the order in which their calls got a place in the queue.
+// Calls from one goroutine are always in order. The next task starts when the one
+// before it has ended, whatever its result is: an error, a panic, [runtime.Goexit] or
+// a cancel stops only that task. Tasks of other keys, and tasks without a key, run at
+// the same time.
+//
+// A task that waits for its key takes a place in the queue, but no worker. If callers
+// wait in GoKey for a place, one whose key is busy lets the others go first when a
+// worker is free for them.
+//
+// Two keys are equal if == says so and they have the same type. A key of an interface
+// type counts as the value in it. GoKey panics if == panics for the key, such as for
+// an interface with a slice in it. A key that is not equal to itself, such as NaN, is
+// equal to no other key, so its task runs without an order. The pool forgets a key
+// after its last task, so the number of keys has no limit.
+//
+// A task must not wait for the result of a later task of its own key, because that one
+// waits for the first to end. With [tick.Task.WaitContext], the wait ends with its
+// context.
+func (p *Pool) GoKey[K comparable, T any](ctx context.Context, key K, f func(context.Context) (T, error)) *tick.Task[T] {
+	if !equal(key, key) {
+		return p.Go(ctx, f)
+	}
+	t := newKeyedTask(ctx, key, f)
+	if err := p.submit(ctx, &t.keyed, true); err != nil {
+		t.refuse(p, err)
+	}
+	return &t.Task
+}
+
+// TryGoKey is like [Pool.GoKey], but returns [ErrFull] instead of waiting for a place.
+// If it returns an error, the task is nil. If the pool has no queue, TryGoKey also
+// fails while an earlier task of the key has not ended.
+func (p *Pool) TryGoKey[K comparable, T any](
+	ctx context.Context, key K, f func(context.Context) (T, error),
+) (*tick.Task[T], error) {
+	if !equal(key, key) {
+		return p.TryGo(ctx, f)
+	}
+	t := newKeyedTask(ctx, key, f)
+	if err := p.submit(ctx, &t.keyed, false); err != nil {
+		return nil, core.NotStarted(p.name, err)
+	}
+	return &t.Task, nil
+}
+
+// equal panics if a key has a value that cannot be compared. Such a value has no hash
+// either, so this keeps the panic out of the lock of the scheduler.
+func equal[K comparable](a, b K) bool { return a == b }
+
 func (p *Pool) submit(ctx context.Context, t job, wait bool) error {
-	if ctx.Err() != nil {
+	if !look(&p.tasks, trace.Order(), t, ctx.Err() == nil) {
 		return core.Canceled(ctx)
 	}
 	return p.tasks.submit(ctx, t, wait)
@@ -227,6 +282,19 @@ type poolTask[T any] struct {
 
 func newPoolTask[T any](ctx context.Context, f func(context.Context) (T, error)) *poolTask[T] {
 	return &poolTask[T]{ctx: ctx, hook: core.HookFrom(ctx), f: f}
+}
+
+// keyedTask is a poolTask with a key.
+type keyedTask[T any] struct {
+	poolTask[T]
+
+	keyed keyed
+}
+
+func newKeyedTask[T any](ctx context.Context, key any, f func(context.Context) (T, error)) *keyedTask[T] {
+	t := &keyedTask[T]{poolTask[T]{ctx: ctx, hook: core.HookFrom(ctx), f: f}, keyed{key: key}}
+	t.keyed.task = &t.poolTask
+	return t
 }
 
 func (t *poolTask[T]) run(p *Pool, w *poolWorker) {

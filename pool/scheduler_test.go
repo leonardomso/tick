@@ -65,6 +65,19 @@ func TestPoolOrder(t *testing.T) {
 			o.want(t, want...)
 		}
 	})
+	check.Bubble(t, "a queue that grows stays in order", func(t *testing.T) {
+		p := pool.New("p", 1, 1000)
+		var o order
+		want := make([]string, 500)
+		for i := range want {
+			name := strconv.Itoa(i)
+			want[i] = name
+			p.Go(t.Context(), o.task(name, 3*time.Second))
+			time.Sleep(time.Second) // a task ends after each third one that comes
+		}
+		check.Shutdown(t, p)
+		o.want(t, want...)
+	})
 	check.Bubble(t, "the last and the first caller can leave", func(t *testing.T) {
 		p := pool.New("p", 1, 0)
 		var o order

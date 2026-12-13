@@ -56,8 +56,7 @@ func Keep[T any](w Worker[T], first T) {
 // The owner says when work starts and ends, and who can still have work. So Drain
 // knows when nothing is left, and if a cancel cut work.
 //
-// The owner itself refuses new work, under the lock or the channel that guards its
-// queue.
+// The owner itself refuses new work, under the lock that guards its queue.
 type Drain struct {
 	Ctx    context.Context // of the work; canceled if Shutdown cannot wait
 	cancel context.CancelCauseFunc

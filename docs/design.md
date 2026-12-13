@@ -59,6 +59,11 @@ The owner can change these.
 | The context of `Pool.Go` | Covers the wait, the queue and the run | This is the normal meaning of a context |
 | `Go` after `Pool.Shutdown` | An error, not a panic | Requests can arrive during a shutdown. This is normal |
 | The context of `Shutdown` ends | `Shutdown` cancels, and still waits. It returns nil if no work was cut. Work that ends without an error was not cut. Work that fails after the cancel was cut, because nobody can know the reason. Dropped work was cut | Owned goroutines |
+| The order of a key in a `Pool` | The order in which the calls got a place in the queue | Two calls at the same time have no other order |
+| A caller of `GoKey` whose key is busy, with a full queue | Waits, and later callers whose task can run on a free worker go first | A busy key must not hold back other work |
+| A key that cannot be compared, such as an interface with a slice | `GoKey` panics in the caller, before the pool changes | It is a bug in the program, and the pool must stay correct |
+| A key that is not equal to itself, such as NaN | Its task runs without an order | It is equal to no other key, also for `==` |
+| A very large `Queue` | Works, because the queue takes memory only for tasks that wait | No setting fails without a reason |
 | `batch.New` | Takes a `Limit` | Chosen limits |
 | The context of a batch or a shared call | Has no values of the callers | One call serves many callers. One tenant must not act for another |
 | `Share` | Has no `Limit` and no `Shutdown` | Each call has a caller that waits, so there are never more calls than callers |
@@ -139,7 +144,14 @@ After the body has returned, workers end and do not wait for more tasks.
 
 **Shutdown.** `Pool` and `Batcher` use `Drain`. They say when work starts and ends, and when a user, such as a worker, has no more work. `Drain` waits, cancels, and knows if work was dropped or failed after the cancel. The owner itself refuses new work. `Keep` replaces a worker after a task called `Goexit`.
 
-**Pool.** A task whose context can end gets a `taskContext`. It makes a real context only if somebody asks for `Done`, or if the pool cancels the task.
+**Pool.** `scheduler` gives the tasks to the workers, and everything in it happens under one lock. A worker that ends a task does three things at once: it lets the next task of the key run, admits one caller that waits, and takes its next task. As in a group, a worker that takes a task while others remain first calls the next worker.
+
+- A list has the tasks that can run. A task that waits for its key is in no list: the task before it knows it. So workers never see it.
+- A map has the last task of each key in use. The last task of a key removes the key.
+- A task needs a place in the queue only if no worker is free for it, or if it waits for its key.
+- The lock is held for a shorter time than it takes to wake a goroutine. So a goroutine that finds it taken first lets others run.
+
+A task whose context can end gets a `taskContext`. It makes a real context only if somebody asks for `Done`, or if the pool cancels the task.
 
 **RateLimiter.** Only the first caller in the queue has a timer. The time of the next turn is a base time plus the fraction `n/count` of the period. It uses integers, so no error adds up over time. If the base time does not fit in 63 bits, only the fraction grows. A cut base time would allow every start.
 

@@ -10,8 +10,10 @@ import (
 
 // scheduler gives tasks to the workers. It knows nothing about results.
 //
-// A task that is accepted waits in ready. It needs a place in the queue only if no
-// worker is free for it. A caller without a place waits in callers.
+// A task that is accepted waits in ready. If an earlier task of its key has not ended,
+// it waits behind that one, and no worker sees it. A task needs a place in the queue
+// only if it waits for a key, or if no worker is free for it. A caller without a place
+// waits in callers.
 //
 // To wake a goroutine costs more than a tiny task. So no more workers are on their
 // way to ready than there are CPUs, and only one if the last task was tiny. When a
@@ -22,6 +24,8 @@ type scheduler struct {
 
 	mu      sync.Mutex
 	ready   ring
+	keys    map[any]*keyed // the last task of each key that is in use
+	behind  int            // tasks that wait for an earlier one of their key
 	callers callerList
 	closed  bool
 
@@ -33,16 +37,26 @@ type scheduler struct {
 	wake   sync.Cond
 }
 
-// job is a poolTask of any result type.
-type job interface {
-	run(p *Pool, w *poolWorker)
+// job is a poolTask of any result type, or a keyed. So the scheduler knows if a task
+// has a key without a look at the memory of the task.
+type job interface{ run(p *Pool, w *poolWorker) }
+
+// keyed is a task with a key.
+type keyed struct {
+	key    any
+	task   job
+	next   *keyed // the next task of the key, which waits for this one
+	wanted bool   // callers.passed has gone by a caller who waits for this key
 }
+
+func (k *keyed) run(p *Pool, w *poolWorker) { k.task.run(p, w) }
 
 // open starts with all workers on their way.
 func (s *scheduler) open(workers, queue int) {
 	s.queue, s.free, s.coming = queue, workers, workers
 	s.cpus = runtime.GOMAXPROCS(0)
 	s.wake.L = &s.mu
+	s.keys = map[any]*keyed{}
 }
 
 // lock lets the owner of the lock run, and goes to sleep only if that does not help.
@@ -58,17 +72,60 @@ func (s *scheduler) lock() {
 }
 
 // waiting is the number of places that are taken.
-func (s *scheduler) waiting() int { return max(0, s.ready.size-s.free) }
+func (s *scheduler) waiting() int { return s.behind + max(0, s.ready.size-s.free) }
 
-// fits reports whether there is a free worker or a place for one more task.
-func (s *scheduler) fits() bool { return s.ready.size-s.free < s.queue }
+// fits reports whether there is a place for t, or a free worker that can run it now.
+func (s *scheduler) fits(t job) bool {
+	if s.waiting() < s.queue {
+		return true
+	}
+	return s.ready.size < s.free && !s.busy(t)
+}
+
+// busy reports whether t must wait for an earlier task of its key.
+func (s *scheduler) busy(t job) bool {
+	k, ok := t.(*keyed)
+	return ok && s.keys[k.key] != nil
+}
+
+// accept puts t in ready, or behind the last task of its key.
+func (s *scheduler) accept(t job) {
+	k, ok := t.(*keyed)
+	if !ok {
+		s.ready.push(t)
+		return
+	}
+	last := s.keys[k.key]
+	s.keys[k.key] = k
+	if last == nil {
+		s.ready.push(t)
+		return
+	}
+	last.next, k.wanted = k, last.wanted
+	s.behind++
+}
+
+// release lets the next task of a key run after the one of k has ended. It forgets a
+// key without tasks.
+func (s *scheduler) release(k *keyed) {
+	if k.next != nil {
+		s.ready.push(k.next)
+		s.behind--
+	} else {
+		delete(s.keys, k.key)
+		if k.wanted {
+			s.callers.passed = nil
+		}
+	}
+	k.key, k.next = nil, nil // the caller may keep the task
+}
 
 // submit accepts t or returns the reason why not. Without wait, this reason can be
 // ErrFull.
 func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
 	var end <-chan struct{}
 	s.lock()
-	if wait && !s.fits() && !s.closed {
+	if wait && !s.fits(t) && !s.closed {
 		s.mu.Unlock()
 		end = ctx.Done()  // code of the user, so without the lock
 		runtime.Gosched() // tasks are often tiny, and then this costs less than to wait
@@ -76,21 +133,25 @@ func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
 	}
 	switch {
 	case s.closed:
+		s.stepSubmit(t, "closed", false)
 		s.mu.Unlock()
 		return ErrClosed
-	case s.fits():
-		s.ready.push(t)
+	case s.fits(t):
+		s.accept(t)
 		call := s.call()
+		s.stepSubmit(t, "in", call)
 		s.mu.Unlock()
 		if call {
 			s.wake.Signal()
 		}
 		return nil
 	case !wait:
+		s.stepSubmit(t, "full", false)
 		s.mu.Unlock()
 		return ErrFull
 	}
 	c := s.callers.push(t)
+	s.stepSubmit(t, "waiting", false)
 	s.mu.Unlock()
 	select {
 	case <-c.answered:
@@ -101,6 +162,7 @@ func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
 		<-c.answered
 	}
 	if c.refused {
+		s.stepAnswer(t)
 		return ErrClosed
 	}
 	return nil
@@ -110,9 +172,10 @@ func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
 func (s *scheduler) giveUp(c *caller) bool {
 	s.lock()
 	defer s.mu.Unlock()
-	if c.task == nil {
+	if c.left {
 		return false
 	}
+	s.stepGiveUp(c.task)
 	s.callers.remove(c)
 	return true
 }
@@ -136,43 +199,77 @@ func (s *scheduler) next(w *poolWorker) job { //nolint:ireturn // a task has any
 		w.busy = false
 		s.tiny = s.coming > 0
 		s.free++
+		if w.keyed != nil {
+			s.release(w.keyed)
+			w.keyed = nil
+		}
 		admitted = s.admit()
 	} else {
 		s.coming--
 	}
 	for s.ready.size == 0 {
 		if s.closed {
+			s.stepNext(w, "end", nil, admitted, false)
 			s.mu.Unlock()
 			return nil
 		}
 		s.idle++
+		s.stepNext(w, "sleep", nil, admitted, false)
 		s.wake.Wait()
 		s.coming--
 	}
 	t := s.ready.pop()
 	s.free--
 	w.busy = true
+	w.keyed, _ = t.(*keyed)
 	call := s.call()
+	s.stepNext(w, "", t, admitted, call)
 	s.mu.Unlock()
 	if call {
 		s.wake.Signal()
 	}
-	if admitted != nil {
+	if admitted != nil { // then ready was not empty, so w did not sleep before this
 		admitted.answered <- struct{}{}
 	}
 	return t
 }
 
-// admit accepts the task of the first caller. One worker that becomes free makes
-// room for one task at most.
+// admit accepts the task of the first caller for whom there is room. A worker that
+// becomes free makes room for one task at most. A caller whose key is busy needs a
+// place. If only a worker is free, the next caller without a busy key goes first.
 func (s *scheduler) admit() *caller {
 	c := s.callers.first
-	if c == nil || !s.fits() {
+	switch {
+	case c == nil || s.waiting() < s.queue:
+	case s.ready.size < s.free:
+		c = s.firstReady()
+	default:
 		return nil
 	}
-	s.ready.push(c.task)
-	s.callers.remove(c)
+	if c != nil {
+		s.accept(c.task)
+		s.callers.remove(c)
+	}
 	return c
+}
+
+// firstReady returns the first caller whose key is not busy. It looks at a caller once,
+// and again only after a key has become free that a caller wants. So a crowd that waits
+// for one key costs nothing for the others.
+func (s *scheduler) firstReady() *caller {
+	c := s.callers.first
+	if s.callers.passed != nil {
+		c = s.callers.passed.next
+	}
+	for ; c != nil; c = c.next {
+		k, ok := c.task.(*keyed)
+		if !ok || s.keys[k.key] == nil {
+			return c
+		}
+		s.keys[k.key].wanted = true
+		s.callers.passed = c
+	}
+	return nil
 }
 
 // close refuses all callers. The workers end when ready is empty.
@@ -180,14 +277,15 @@ func (s *scheduler) close() {
 	s.lock()
 	defer s.mu.Unlock()
 	s.closed = true
+	s.coming += s.idle
+	s.idle = 0
+	s.stepClose()
+	s.wake.Broadcast()
 	for c := s.callers.first; c != nil; c = s.callers.first {
 		s.callers.remove(c)
 		c.refused = true
 		c.answered <- struct{}{}
 	}
-	s.coming += s.idle
-	s.idle = 0
-	s.wake.Broadcast()
 }
 
 // ring is a queue that grows. Its memory, and not that of the tasks, holds the
@@ -226,13 +324,17 @@ func (r *ring) grow() {
 
 // caller is a call of [Pool.Go] that waits for a place.
 type caller struct {
-	task       job           // nil after the answer
+	task       job
 	answered   chan struct{} // has room for the one value that is sent
 	refused    bool          // the answer
+	left       bool          // it is in the list no more
 	prev, next *caller
 }
 
-type callerList struct{ first, last *caller }
+type callerList struct {
+	first, last *caller
+	passed      *caller // it and all before it wait for a busy key
+}
 
 func (l *callerList) push(t job) *caller {
 	c := &caller{task: t, answered: make(chan struct{}, 1), prev: l.last}
@@ -256,5 +358,8 @@ func (l *callerList) remove(c *caller) {
 	} else {
 		c.next.prev = c.prev
 	}
-	c.task, c.prev, c.next = nil, nil, nil
+	if l.passed == c {
+		l.passed = c.prev
+	}
+	c.left, c.prev, c.next = true, nil, nil
 }

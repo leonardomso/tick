@@ -21,6 +21,7 @@ func FuzzPool(f *testing.F) {
 	f.Add([]byte{0, 0, 0, 0, 2, 0, 5, 0})
 	f.Add([]byte{1, 1, 0, 1, 0, 2, 0, 3, 0, 4, 5, 1, 6, 0, 2, 0})
 	f.Add([]byte{0, 0, 0, 0, 0, 8, 1, 0, 3, 0, 3, 1, 5, 0, 5, 1, 6, 1})
+	f.Add([]byte{1, 1, 0, 64, 0, 64, 0, 64, 0, 0, 0, 128, 1, 0, 2, 0, 2, 0, 2, 0, 5, 0}) // two keys
 	for seed := range uint64(20) {
 		r := rand.New(rand.NewPCG(seed, 0))
 		program := make([]byte, 80)
@@ -42,7 +43,8 @@ type poolModel struct {
 	workers, queue int
 
 	tasks     []*modelTask
-	queued    []*modelTask
+	ready     []*modelTask
+	behind    []*modelTask // those that wait for an earlier task of their key
 	waiting   []*modelTask // callers of Go that wait for room
 	running   []*modelTask
 	closed    bool
@@ -55,6 +57,7 @@ type poolModel struct {
 type modelTask struct {
 	how    byte // 0 and 1: no error, 2: an error, 3: a panic, 4: Goexit
 	polite bool // the function ends when its context ends
+	key    byte // 0 for none
 	ctx    context.Context
 	end    context.CancelCauseFunc // nil if the context cannot end
 
@@ -70,6 +73,7 @@ type modelTask struct {
 func (m *poolModel) finish(t *modelTask, errs ...error) {
 	m.running = slices.DeleteFunc(m.running, func(r *modelTask) bool { return r == t })
 	t.done, t.errs = true, errs
+	m.release(t.key)
 	if len(errs) == 0 {
 		m.completed++
 		return
@@ -80,6 +84,38 @@ func (m *poolModel) finish(t *modelTask, errs ...error) {
 
 func refuse(t *modelTask, reason error) {
 	t.done, t.errs = true, []error{tick.ErrNotStarted, reason}
+}
+
+// release makes the next task of key ready.
+func (m *poolModel) release(key byte) {
+	i := slices.IndexFunc(m.behind, func(t *modelTask) bool { return key != 0 && t.key == key })
+	if i >= 0 {
+		m.ready = append(m.ready, m.behind[i])
+		m.behind = slices.Delete(m.behind, i, i+1)
+	}
+}
+
+func (m *poolModel) busy(t *modelTask) bool {
+	same := func(o *modelTask) bool { return t.key != 0 && t.key == o.key }
+	return slices.ContainsFunc(m.ready, same) || slices.ContainsFunc(m.running, same)
+}
+
+// queued is the number of tasks that no free worker can take.
+func (m *poolModel) queued() int {
+	return len(m.behind) + max(0, len(m.ready)+len(m.running)-m.workers)
+}
+
+func (m *poolModel) fits(t *modelTask) bool {
+	free := len(m.ready)+len(m.running) < m.workers
+	return m.queued() < m.queue || free && !m.busy(t)
+}
+
+func (m *poolModel) accept(t *modelTask) {
+	if m.busy(t) {
+		m.behind = append(m.behind, t)
+	} else {
+		m.ready = append(m.ready, t)
+	}
 }
 
 // settle gives tasks to the free workers, as long as something changes.
@@ -105,24 +141,23 @@ func (m *poolModel) settle() {
 				m.finish(t, pool.ErrClosed)
 			}
 		}
-		for len(m.waiting) > 0 && len(m.queued) < m.queue {
-			m.queued = append(m.queued, m.waiting[0])
-			m.waiting = m.waiting[1:]
+		if i := slices.IndexFunc(m.waiting, m.fits); i >= 0 { // the first caller for whom there is room
+			m.accept(m.waiting[i])
+			m.waiting = slices.Delete(m.waiting, i, i+1)
+			continue
 		}
-		if len(m.running) == m.workers || len(m.queued)+len(m.waiting) == 0 {
+		if len(m.running) == m.workers || len(m.ready) == 0 {
 			return
 		}
-		from := &m.queued
-		if len(m.queued) == 0 { // no buffer: the worker takes the task from the caller
-			from = &m.waiting
-		}
-		t := (*from)[0]
-		*from = (*from)[1:]
+		t := m.ready[0]
+		m.ready = m.ready[1:]
 		switch {
 		case t.ctx.Err() != nil:
 			refuse(t, context.Cause(t.ctx))
+			m.release(t.key)
 		case m.canceled:
 			refuse(t, pool.ErrClosed)
+			m.release(t.key)
 			m.cut = true
 		default:
 			t.ran = true
@@ -152,7 +187,7 @@ func runPoolProgram(t *testing.T, program []byte) {
 		op, arg := program[i]%7, program[i+1]
 		switch op {
 		case 0, 1: // Go and TryGo
-			task := &modelTask{how: arg % 5, polite: arg&16 != 0, ctx: base, release: make(chan struct{})}
+			task := &modelTask{how: arg % 5, polite: arg&16 != 0, key: arg >> 6, ctx: base, release: make(chan struct{})}
 			if arg&8 != 0 {
 				task.ctx, task.end = context.WithCancelCause(base)
 			}
@@ -248,20 +283,25 @@ func startTask(t *testing.T, p *pool.Pool, m *poolModel, task *modelTask, try bo
 		return 7, nil
 	}
 	if try {
-		accepted, err := p.TryGo(task.ctx, f)
-		full := len(m.running) == m.workers && len(m.queued) == m.queue
+		var accepted *tick.Task[int]
+		var err error
+		if task.key == 0 {
+			accepted, err = p.TryGo(task.ctx, f)
+		} else {
+			accepted, err = p.TryGoKey(task.ctx, task.key, f)
+		}
 		switch {
 		case task.ctx.Err() != nil:
 			check.Is(t, err, errEnded)
 		case m.closed:
 			check.Is(t, err, pool.ErrClosed)
-		case full:
+		case !m.fits(task):
 			check.Is(t, err, pool.ErrFull)
 		default:
 			check.Nil(t, err)
 			task.real = accepted
 			m.tasks = append(m.tasks, task)
-			m.queued = append(m.queued, task) // settle gives it to a worker
+			m.accept(task) // settle gives it to a worker
 			return
 		}
 		check.Is(t, err, tick.ErrNotStarted)
@@ -271,7 +311,13 @@ func startTask(t *testing.T, p *pool.Pool, m *poolModel, task *modelTask, try bo
 		return
 	}
 	m.tasks = append(m.tasks, task)
-	go func() { task.real = p.Go(task.ctx, f) }()
+	go func() {
+		if task.key == 0 {
+			task.real = p.Go(task.ctx, f)
+		} else {
+			task.real = p.GoKey(task.ctx, task.key, f)
+		}
+	}()
 	switch {
 	case task.ctx.Err() != nil:
 		refuse(task, errEnded)
@@ -284,7 +330,7 @@ func startTask(t *testing.T, p *pool.Pool, m *poolModel, task *modelTask, try bo
 
 func compare(t *testing.T, p *pool.Pool, m *poolModel, calls []*shutdownCall) {
 	t.Helper()
-	want := pool.Stats{Running: len(m.running), Queued: len(m.queued), Completed: m.completed, Failed: m.failed}
+	want := pool.Stats{Running: len(m.running), Queued: m.queued(), Completed: m.completed, Failed: m.failed}
 	if got := p.Stats(); got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -320,7 +366,7 @@ func compare(t *testing.T, p *pool.Pool, m *poolModel, calls []*shutdownCall) {
 			check.NotIs(t, err, tick.ErrNotStarted)
 		}
 	}
-	idle := m.closed && len(m.running)+len(m.queued) == 0
+	idle := m.closed && len(m.running)+m.queued() == 0
 	for i, c := range calls {
 		if c.done != idle {
 			t.Fatalf("Shutdown %d: returned %v, want %v", i, c.done, idle)

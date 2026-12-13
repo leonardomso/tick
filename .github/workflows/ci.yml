@@ -103,6 +103,16 @@ jobs:
         if: steps.merged.outputs.found == 'true'
         with:
           skip-github-pull-request: true
+      # GitHub shows the last release as the latest one, also if it is that of tickotel.
+      # The setting make-latest has no effect in this version of the action.
+      - name: Show the last release of tick as the latest one
+        if: steps.release.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '
+            [.[] | select(.tag_name | startswith("v"))][0].id')
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f make_latest=true --silent
       - name: Send the new versions to the Go proxy and pkg.go.dev
         if: steps.release.outputs.releases_created == 'true' && !github.event.repository.private
         env:

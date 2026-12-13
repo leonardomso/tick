@@ -7,7 +7,7 @@ You merged a fix, and your users need it. You must choose a version, write the l
 1. Push your commits to `main`, as always. After the checks pass, GitHub opens the pull request `chore: release main`, or updates it.
 2. Read the pull request. It shows each new version and its changes. It is safe to leave it open and to push more commits.
 3. Click "Approve workflows to run" in the pull request. GitHub waits for this click, because a workflow opened the pull request.
-4. When the checks are green, merge it. The checks run again on `main`. Then GitHub creates the tag and the release.
+4. When the checks are green, merge it with "Squash and merge". GitHub asks you to confirm that you bypass the rules, because only admins can update `main`. In a terminal, use `gh pr merge --squash --admin`. The checks run again on `main`. Then GitHub creates the tag and the release.
 
 The release is complete when the job `release` is green and [pkg.go.dev](https://pkg.go.dev/github.com/leonardomso/tick) shows the new version. That page can need some minutes.
 

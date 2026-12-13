@@ -227,3 +227,38 @@ func ExampleRetry() {
 	fmt.Println(answer, err, "after", calls, "calls")
 	// Output: loaded <nil> after 3 calls
 }
+
+type busyError struct {
+	retryAfter time.Duration
+}
+
+func (busyError) Error() string {
+	return "busy"
+}
+
+// The service says when to come back, as HTTP does with Retry-After.
+func ExampleRetryPolicy_delay() {
+	ctx := context.Background()
+	calls := 0
+	load := func(context.Context) (string, error) {
+		if calls++; calls == 1 {
+			return "", busyError{retryAfter: 5 * time.Millisecond}
+		}
+		return "loaded", nil
+	}
+
+	askedWait := func(_ int, err error) time.Duration {
+		if busy, ok := errors.AsType[busyError](err); ok {
+			return busy.retryAfter
+		}
+		return 0 // Backoff gives the wait
+	}
+	policy := guard.RetryPolicy{
+		Attempts: 5,
+		Backoff:  tick.Backoff{Min: 50 * time.Millisecond, Max: time.Second},
+		Delay:    askedWait,
+	}
+
+	fmt.Println(guard.Retry(policy, load)(ctx))
+	// Output: loaded <nil>
+}

@@ -5,16 +5,13 @@ import "github.com/leonardomso/tick/internal/trace"
 // This file records the steps of models/breaker and models/ratelimit. A normal
 // build has nothing of it. The contest records those of models/hedge.
 
-// String is the name of the state in models/breaker.
-func (s breakerState) String() string { return [...]string{"closed", "open", "trial"}[s] }
-
 // String is the name of the outcome in models/breaker.
 func (o breakerOutcome) String() string { return [...]string{"failed", "succeeded", "ignored"}[o] }
 
 // trace records a step of models/breaker. The caller holds b.mu.
-func (b *Breaker) trace(action string) {
+func (b *Breaker) trace(action string, params ...any) {
 	if trace.On {
-		trace.Step(b, action, b.traceState())
+		trace.Step(b, action, b.traceState(), params...)
 	}
 }
 
@@ -31,7 +28,7 @@ func (b *Breaker) traceSettle(done func(), epoch uint64, outcome breakerOutcome)
 // outcome are those of a Settle. done comes from [trace.Order].
 func (b *Breaker) traceCalm(done func(), now uint64, action string, epoch uint64, outcome breakerOutcome) {
 	if trace.On {
-		state := trace.State{"state": breakerClosed.String(), "failures": 0, "epoch": now}
+		state := trace.State{"state": BreakerClosed.String(), "failures": 0, "busy": false, "epoch": now}
 		if action == "Settle" {
 			trace.Step(b, action, state, epoch, outcome.String())
 		} else {
@@ -42,7 +39,7 @@ func (b *Breaker) traceCalm(done func(), now uint64, action string, epoch uint64
 }
 
 func (b *Breaker) traceState() trace.State {
-	return trace.State{"state": b.state.String(), "failures": b.failures, "epoch": b.epoch}
+	return trace.State{"state": b.state.String(), "failures": b.failures, "busy": b.busy, "epoch": b.epoch}
 }
 
 // trace records a step of models/ratelimit. w is nil if the caller does not

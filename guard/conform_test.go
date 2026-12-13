@@ -161,14 +161,20 @@ func TestHedgeConforms(t *testing.T) {
 
 func TestBreakerConforms(t *testing.T) {
 	for range conformRuns() {
-		failures, callers, calls := 1+rand.N(3), 1+rand.N(5), 1+rand.N(6)
+		failures, successes, callers, calls := 1+rand.N(3), 1+rand.N(3), 1+rand.N(5), 1+rand.N(6)
 		steps := trace.Record(func() {
-			b := guard.NewBreaker(guard.BreakerPolicy{Failures: failures, Cooldown: time.Microsecond + rand.N(40*time.Microsecond)})
+			b := guard.NewBreaker(guard.BreakerPolicy{
+				Failures: failures, Successes: successes, Cooldown: time.Microsecond + rand.N(40*time.Microsecond),
+			})
 			var wg sync.WaitGroup
 			for range callers {
 				wg.Go(func() {
 					for range calls {
-						breakerAnyCall(b)
+						if rand.N(3) == 0 {
+							breakerAnyAllow(b)
+						} else {
+							breakerAnyCall(b)
+						}
 						pause()
 					}
 				})
@@ -182,17 +188,29 @@ func TestBreakerConforms(t *testing.T) {
 		for _, s := range steps {
 			if cooling && s.Action == "Trial" {
 				withTicks = append(withTicks, trace.Event{Action: "Tick"})
-				cooling = false
 			}
-			if s.State["epoch"] != epoch && s.State["state"] == "open" {
-				cooling = s.Params[1] == "failed"
+			if s.State["epoch"] != epoch {
+				cooling = s.State["state"] == "open" || s.Action == "Trial" && s.Params[0] == true
 			}
 			epoch = s.State["epoch"]
 			withTicks = append(withTicks, s)
 		}
 		conforms(t, "breaker", "Breaker", map[string]any{
-			"Failures": failures, "Cooldown": 1, "Calls": callers * calls, "Refusals": callers * calls,
+			"Failures": failures, "Successes": successes, "Loose": "TRUE", "Cooldown": 1, "Calls": callers * calls, "Refusals": callers * calls,
 		}, 0, withTicks)
+	}
+}
+
+// breakerAnyAllow asks for a call, and often says how it ended, sometimes twice or late.
+func breakerAnyAllow(b *guard.Breaker) {
+	call, err := b.Allow(context.Background())
+	if err != nil {
+		return
+	}
+	pause()
+	for range rand.N(3) {
+		pause()
+		call.Record([]error{nil, check.ErrBoom, tick.ErrNotStarted}[rand.N(3)])
 	}
 }
 

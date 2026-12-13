@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/leonardomso/tick/internal/core"
 )
 
 // Timeout returns a task that runs f with a context that ends after d. It waits
@@ -18,7 +20,10 @@ import (
 //
 // If d is 0 or below, f runs with a context that has already ended. So d can be
 // computed, as in time.Until(deadline).
+//
+// Timeout panics if f is nil.
 func Timeout[T any](d time.Duration, f func(context.Context) (T, error)) func(context.Context) (T, error) {
+	core.CheckFunc("guard.Timeout", f == nil)
 	return func(parent context.Context) (T, error) {
 		deadline := time.Now().Add(d)
 		ctx, cancel := context.WithDeadline(parent, deadline)

@@ -45,6 +45,7 @@ Each part of tick keeps these four rules. All other documents use their names.
 | `Try` | Always calls the function, also if the context has ended |
 | Speed | At least as fast as conc for the same work, and without more allocations. The contract comes first. [benchmarks.md](benchmarks.md) has the cases where tick is slower |
 | Models | Each scheduler has a [model](../models/README.md) in TLA+, and GitHub checks it |
+| A nil function | `batch.New`, `share.New` and the wrappers of `guard` panic when the program creates them. The stack of a later call does not show that place. A nil task is a `PanicError` with the name of the task |
 | Unsafe code | None. No `unsafe` and no `go:linkname`, also if they are faster |
 | Documents | Simple English, and one README for each package |
 

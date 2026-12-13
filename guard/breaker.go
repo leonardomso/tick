@@ -111,7 +111,10 @@ func NewBreaker(policy BreakerPolicy) *Breaker {
 //     becomes the trial.
 //   - The result of a call does not count if the breaker opened or closed
 //     after the call started.
+//
+// Wrap panics if f is nil.
 func (b *Breaker) Wrap[T any](f func(context.Context) (T, error)) func(context.Context) (T, error) {
+	core.CheckFunc("guard.Breaker.Wrap", f == nil)
 	return func(ctx context.Context) (val T, err error) {
 		epoch, ok := b.admit()
 		if !ok {

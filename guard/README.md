@@ -227,7 +227,7 @@ Reference: [`guard.NewRateLimiter`](https://pkg.go.dev/github.com/leonardomso/ti
 | [`tick.ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted) | Your function never ran, so it is safe to try again |
 | `context.DeadlineExceeded` | `Timeout` ended the call, or the turn of a rate limiter came too late |
 
-A setting that cannot work, such as 0 attempts, panics when you create the wrapper.
+A setting that cannot work, such as 0 attempts or a nil function, panics when you create the wrapper.
 
 ## Read next
 

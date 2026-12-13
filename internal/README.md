@@ -29,6 +29,7 @@ Why it exists: each public package must keep the same [contract](../docs/design.
 |---|---|
 | Call a function of the user | `Exec`, or `ExecTask` for a `Task`. They handle panics, `runtime.Goexit` and the hook |
 | Check a limit | `CheckLimit`, or `CheckStreamLimit` if the limit also bounds unread results. Never add to a limit, because `NoLimit` is the largest `int` |
+| Check a function that the program gives to a constructor or a wrapper | `CheckFunc` |
 | Say that work never ran | `NotStarted` |
 | Say why a context ended | `Canceled` |
 | Compare with an error of a user | `Matches`, and not `errors.Is`, which panics if the target cannot be compared |

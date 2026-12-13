@@ -75,9 +75,7 @@ func (r *root) Value(key any) any {
 //
 // New panics if f is nil.
 func New[K comparable, T any](name string, f func(context.Context, K) (T, error)) *Share[K, T] {
-	if f == nil {
-		panic("tick: share function must not be nil")
-	}
+	core.CheckFunc("share.New", f == nil)
 	return &Share[K, T]{name: name, f: f, calls: make(map[K]*call[T])}
 }
 

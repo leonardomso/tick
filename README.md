@@ -386,7 +386,7 @@ for count, err := range counts {
 }
 ```
 
-`lines` is any sequence of type `iter.Seq`, such as the result of `strings.Lines`. The memory stays small, however long it is. The results have the order of the items. The first failure is the last value that you get. You can leave the loop at any time: `Stream` then cancels its calls and waits for them.
+`lines` is any sequence of type `iter.Seq`, such as the result of `strings.Lines`, or `maps.Keys` for a map. The memory stays small, however long it is. The results have the order of the items. The first failure is the last value that you get. You can leave the loop at any time: `Stream` then cancels its calls and waits for them.
 
 The limit counts the calls that run and the results that you have not read. So it must be a real number: the streams panic with `NoLimit`.
 
@@ -515,6 +515,8 @@ _, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
 
 The first call is at once. If a call takes longer than the interval, `Every` skips the times that it missed. Errors, panics and the slot work as in [`Loop`](#loop).
 
+A heartbeat must often stop when other work is complete. [The guide](docs/guide.md#stop-a-side-task-with-the-main-task) shows how.
+
 Reference: [`tick.Every`](https://pkg.go.dev/github.com/leonardomso/tick#Every)
 
 ### Choose the wait between attempts
@@ -621,13 +623,13 @@ A call failed. Did the payment go out or not? If the error matches `ErrNotStarte
 
 ## Rules
 
-- **Choose the limit for the slowest part.** For work that computes, use [`tick.PerCPU()`](https://pkg.go.dev/github.com/leonardomso/tick#PerCPU). For a service, use what it can handle. Use [`tick.NoLimit`](https://pkg.go.dev/github.com/leonardomso/tick#NoLimit) only for a short list. A [`Limit`](https://pkg.go.dev/github.com/leonardomso/tick#Limit) is a number, so you can write 4.
+- **Choose the limit for the slowest part.** For work that computes, use [`tick.PerCPU()`](https://pkg.go.dev/github.com/leonardomso/tick#PerCPU). For a service, use what it can handle. Use [`tick.NoLimit`](https://pkg.go.dev/github.com/leonardomso/tick#NoLimit) only for a short list. A [`Limit`](https://pkg.go.dev/github.com/leonardomso/tick#Limit) is a number, so you can write 4. If several groups use one service, [share one limit](docs/guide.md#share-one-limit-between-several-groups).
 - **Give each task a fixed name, such as `load-user`.** The name appears in panics, in the hook and in traces. Keep IDs out of it, and put them in your errors.
 - **Watch the context.** Go cannot stop a goroutine from the outside. tick cancels the context and then waits. A task that ignores its context makes its caller wait.
 - **Count the long tasks.** A task holds a slot of its group until it returns. Give the group one slot for each task that runs until the end.
 - **Use a new `Run` for nested work.** A task that calls `Go` on its own full group waits for itself.
 - **Add details to your errors.** tick returns the error of a task without changes. It adds the name of the task only to panics and to tasks that never ran.
-- **Expect a panic for a wrong setting.** A limit of 0 can never work, so tick panics at once, where you made the mistake.
+- **Expect a panic for a wrong setting.** A limit of 0 can never work, so tick panics at once, where you made the mistake. A nil function does the same when you create a batcher, a `Share` or a wrapper of `guard`.
 
 ## Benchmarks
 

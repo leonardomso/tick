@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/leonardomso/tick/internal/contest"
+	"github.com/leonardomso/tick/internal/core"
 )
 
 // Hedge returns a task that calls f. Each time that delay passes without a
@@ -47,8 +48,9 @@ import (
 // copy ends, or when the next copy would have started. If no copy ends, the group
 // around the call reports its own task.
 //
-// Hedge panics if attempts is below 1 or delay is below 0.
+// Hedge panics if attempts is below 1, if delay is below 0, or if f is nil.
 func Hedge[T any](delay time.Duration, attempts int, f func(context.Context) (T, error)) func(context.Context) (T, error) {
+	core.CheckFunc("guard.Hedge", f == nil)
 	if attempts < 1 {
 		panic(fmt.Sprintf("tick: Hedge attempts must be at least 1, got %d", attempts))
 	}

@@ -99,7 +99,7 @@ Each caller then checks the error of `Do`, and after that the `Err` of its resul
 
 A batch starts when it has `MaxSize` items, or when `MaxWait` has passed. If all batches of the limit are running, the next batch waits and collects more items.
 
-`New` panics if a setting is below its minimum.
+`New` panics if a setting is below its minimum, or if the function is nil.
 
 Reference: [`batch.MaxSize`](https://pkg.go.dev/github.com/leonardomso/tick/batch#MaxSize), [`batch.MaxWait`](https://pkg.go.dev/github.com/leonardomso/tick/batch#MaxWait)
 

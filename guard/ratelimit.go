@@ -151,7 +151,10 @@ func (r *RateLimiter) lead(ctx context.Context, w *waiter) error {
 // Put [Retry] and [Hedge] around the limiter, not inside it. Then each attempt
 // and each copy takes a turn. In the other order, the extra calls go over the
 // limit.
+//
+// Wrap panics if f is nil.
 func (r *RateLimiter) Wrap[T any](f func(context.Context) (T, error)) func(context.Context) (T, error) {
+	core.CheckFunc("guard.RateLimiter.Wrap", f == nil)
 	return func(ctx context.Context) (T, error) {
 		if err := r.Wait(ctx); err != nil {
 			var zero T

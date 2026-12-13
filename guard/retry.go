@@ -28,8 +28,9 @@ type RetryPolicy struct {
 // error of the last call. That error matches [tick.ErrNotStarted] only if none
 // of the calls ran.
 //
-// Retry panics if policy.Attempts is below 1.
+// Retry panics if policy.Attempts is below 1, or if f is nil.
 func Retry[T any](policy RetryPolicy, f func(context.Context) (T, error)) func(context.Context) (T, error) {
+	core.CheckFunc("guard.Retry", f == nil)
 	if policy.Attempts < 1 {
 		panic(fmt.Sprintf("tick: RetryPolicy.Attempts must be at least 1, got %d", policy.Attempts))
 	}

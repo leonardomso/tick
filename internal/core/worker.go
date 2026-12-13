@@ -16,6 +16,14 @@ func CheckLimit(n int) {
 	}
 }
 
+// CheckFunc panics if a function of the user is missing. A wrapper checks it when the
+// program creates it, because the stack of a later call does not show that place.
+func CheckFunc(name string, isNil bool) {
+	if isNil {
+		panic("tick: the function of " + name + " must not be nil")
+	}
+}
+
 // NoLimit is tick.NoLimit. It is the largest int, so "fewer than the limit" is always
 // true. Never add to a limit, because that would overflow.
 const NoLimit = math.MaxInt

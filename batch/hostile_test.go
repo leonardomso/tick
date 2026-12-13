@@ -89,15 +89,6 @@ func TestBatcherHostileSlices(t *testing.T) {
 			}
 		})
 	}
-	check.Bubble(t, "a nil function is a panic for its callers", func(t *testing.T) {
-		var r check.Reports
-		b := batch.New[int, int]("b", nil, 1, 0, 1)
-		defer check.Shutdown(t, b)
-		_, err := b.Do(tick.WithHook(t.Context(), r.Hook()), 1)
-		if _, ok := errors.AsType[*tick.PanicError](err); !ok || r.Count() != 1 {
-			t.Fatalf("got %v and %d reports", err, r.Count())
-		}
-	})
 }
 
 func TestBatcherHostileHooks(t *testing.T) {

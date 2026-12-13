@@ -76,8 +76,9 @@ type batch[T, R any] struct {
 // has returned, so f must not use that slice again. At most limit calls of f run
 // at the same time. The name appears in panics and in the [tick.Hook].
 //
-// New panics if size or limit is below 1, or if wait is below 0.
+// New panics if size or limit is below 1, or if wait is below 0, or if f is nil.
 func New[T, R any](name string, f func(context.Context, []T) ([]R, error), size MaxSize, wait MaxWait, limit tick.Limit) *Batcher[T, R] {
+	core.CheckFunc("batch.New", f == nil)
 	core.CheckLimit(int(limit))
 	if size < 1 {
 		panic(fmt.Sprintf("tick: batch size must be at least 1, got %d", int(size)))

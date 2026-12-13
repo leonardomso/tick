@@ -36,7 +36,9 @@ You need everystate only for this. Users of tick do not need it.
 | Folder | Code |
 |---|---|
 | [gate](gate/Gate.tla) | `Gate` in [internal/core](../internal/core/worker.go) |
-| [group](group/Group.tla) | `Group` in [internal/group](../internal/group/scheduler.go) |
+| [group](group/Group.tla) | `Group` and `Scope` in [internal/group](../internal/group/scheduler.go) |
+| [outcome](outcome/Outcome.tla) | What `Run`, `RunAll`, `RunJoin`, a `Scope` and a `Loop` return, in [internal/group](../internal/group/outcome.go) and [internal/core](../internal/core/meaning.go) |
+| [lost](lost/Lost.tla) | `Wait` and the report of a lost error in [internal/core](../internal/core/lost.go), with the garbage collector |
 | [map](map/Map.tla) | `Map`, `MapAll`, `ForEach` and `ForEachIndex` in [internal/item](../internal/item/item.go) |
 | [loop](loop/Loop.tla) | `Loop` and `Every` in [internal/loop](../internal/loop/loop.go) |
 | [stream](stream/Stream.tla) | The scheduler in [internal/stream](../internal/stream/stream.go), with `Queue` in [internal/item](../internal/item/queue.go). [View.tla](stream/View.tla) is what users see |
@@ -47,6 +49,7 @@ You need everystate only for this. Users of tick do not need it.
 | [race](race/Race.tla) | `Run` in [internal/race](../internal/race/race.go), and [internal/contest](../internal/contest/contest.go) |
 | [hedge](hedge/Hedge.tla) | `Hedge` in [guard](../guard/hedge.go), with `Contest` in [internal/contest](../internal/contest/contest.go) |
 | [breaker](breaker/Breaker.tla) | `Breaker` in [guard](../guard/breaker.go) |
+| [changes](changes/Changes.tla) | The order of the calls of `OnChange` in [guard](../guard/breaker.go) |
 | [ratelimit](ratelimit/RateLimiter.tla) | `RateLimiter` in [guard](../guard/ratelimit.go) |
 
 ## Compare the code with a model

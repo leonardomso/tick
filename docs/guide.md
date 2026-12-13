@@ -38,12 +38,14 @@ One error can match more than one of these tests. Do them in this order:
 |---|---|---|
 | `errors.AsType[*tick.PanicError](err)` | A bug | Log the `Stack`. Do not retry |
 | `errors.Is(err, tick.ErrNotStarted)` | The work never ran | Try again if you want. It is safe, also for work with side effects |
-| `errors.Is(err, context.Canceled)` or `context.DeadlineExceeded` | The work was cut | Be careful: the work can have had an effect |
+| `errors.Is(err, context.Canceled)` or `context.DeadlineExceeded` | The work was cut | Be careful: the work can have had an effect. The error can also have a failure in it, so log it |
 | None of these | The task failed | Handle the error of your task. tick did not change it |
 
-**Functions that run several tasks are different.** These are `Run`, `RunAll`, `Collect`, `CollectAll`, `MapAll`, `Stream`, `StreamUnordered` and `StreamTasks`. For them, `ErrNotStarted` means that at least one task never ran. Other tasks may have run. Try again only if all the tasks are safe to repeat.
+**A cancel never hides a failure.** A task is canceled, and then it cannot save its work. It returns `errors.Join(ctx.Err(), err)`, or `fmt.Errorf("%w: %w", err, ctx.Err())`. The error of `Run` then matches both. If a task returns only the error of its context with some words, such as "copy table users: context canceled", `Run` keeps the words of the first one.
 
-`ErrNotStarted` comes with its reason, and the error matches both. The reason is `pool.ErrFull`, `pool.ErrClosed`, `batch.ErrClosed`, `guard.ErrBreakerOpen`, `share.ErrCycle`, or the error of the context.
+**Functions that run several tasks are different.** These are `Run`, `RunAll`, `RunJoin`, `Collect`, `CollectAll`, `MapAll`, `Stream`, `StreamUnordered` and `StreamTasks`. For them, `ErrNotStarted` means that at least one task never ran. Other tasks may have run. Try again only if all the tasks are safe to repeat.
+
+`ErrNotStarted` comes with its reason, and the error matches both. The reason is `tick.ErrClosed`, `pool.ErrFull`, `pool.ErrClosed`, `batch.ErrClosed`, `guard.ErrBreakerOpen`, `share.ErrCycle`, or the error of the context.
 
 ## Find each panic
 
@@ -56,6 +58,7 @@ The second way is for these panics:
 
 - each panic in a `Pool`, a `Batcher` or a `Share`
 - a panic after which a `Loop` or an `Every` continues
+- each panic in a task of a [`Scope`](../README.md#open), because its owner can call `Close` much later
 - a panic that comes too late for the result of a `Race`, a `Hedge`, a `Stream`, a `StreamUnordered` or a `StreamTasks`
 
 One panic can be reported twice. For example, a pool task waits for a batch, and the batch panics. Then the batch and the pool each report it.
@@ -73,10 +76,12 @@ tick looks for such tasks. If a task failed, and your program dropped it without
 | `Shutdown` had no more time and dropped the task | Yes |
 | It panicked | `Hook.Panicked` gets it at once |
 | Its own context ended | No, because the caller did that |
+| Its own context ended, and it returned another failure too | Yes |
+| It came after `Close` of its [`Scope`](../README.md#open) | Yes |
 
 The garbage collector of Go finds these tasks. So a report can come minutes later, and it does not come if the program ends first. Use it to find a mistake, and not to handle errors. For errors that you expect, write the code in the function of the task.
 
-Only a [`Pool`](../pool/README.md) needs this. In a group, each error reaches the caller of [`Run`](../README.md#run).
+Only a [`Pool`](../pool/README.md), and a late task of a `Scope`, need this. In a group, each error reaches the caller of [`Run`](../README.md#run).
 
 ## Find each stuck task
 
@@ -97,7 +102,8 @@ tick reports each stuck task once, and then waits as before. The time starts whe
 
 | The owner | It waits for canceled work |
 |---|---|
-| [`Run`](../README.md#run), [`RunAll`](../README.md#runall), [`Collect`](../README.md#collect), [`CollectAll`](../README.md#collectall) | After its function has returned |
+| [`Run`](../README.md#run), [`RunAll`](../README.md#runall), [`RunJoin`](../README.md#runjoin), [`Collect`](../README.md#collect), [`CollectAll`](../README.md#collectall) | After its function has returned |
+| [`Scope`](../README.md#open) | During `Close` |
 | [`Map`](../README.md#map), [`MapAll`](../README.md#mapall), [`ForEach`](../README.md#foreach), [`ForEachIndex`](../README.md#foreachindex), [`Race`](../README.md#race) | During the whole call |
 | [`Stream`](../README.md#stream), [`StreamUnordered`](../README.md#streamunordered), [`StreamTasks`](../README.md#streamtasks) | When the reader asks for the next result, or has left the loop |
 | [`Hedge`](../guard/README.md#hedge) | When a copy ends, or when the next copy would have started |
@@ -115,9 +121,10 @@ To find the cause, remember these rules:
 
 | Your function runs in | Its context |
 |---|---|
-| [`Run`](../README.md#run), [`Collect`](../README.md#collect), [`CollectAll`](../README.md#collectall), [`Map`](../README.md#map), [`ForEach`](../README.md#foreach), [`ForEachIndex`](../README.md#foreachindex), [`MapAll`](../README.md#mapall), [`Stream`](../README.md#stream), [`StreamUnordered`](../README.md#streamunordered), [`StreamTasks`](../README.md#streamtasks), [`Race`](../README.md#race), [`Loop`](../README.md#loop), [`Every`](../README.md#every), [`Try`](../README.md#try), a wrapper | Comes from yours. It ends when yours ends, and has your values |
+| [`Run`](../README.md#run), [`RunJoin`](../README.md#runjoin), [`Collect`](../README.md#collect), [`CollectAll`](../README.md#collectall), [`Map`](../README.md#map), [`ForEach`](../README.md#foreach), [`ForEachIndex`](../README.md#foreachindex), [`MapAll`](../README.md#mapall), [`Stream`](../README.md#stream), [`StreamUnordered`](../README.md#streamunordered), [`StreamTasks`](../README.md#streamtasks), [`Race`](../README.md#race), [`Loop`](../README.md#loop), [`Every`](../README.md#every), [`Try`](../README.md#try), a wrapper | Comes from yours. It ends when yours ends, and has your values |
 | [`Pool`](../pool/README.md) | The same. For work that must continue after the request, pass `context.WithoutCancel(ctx)` |
-| [`Batcher`](../batch/README.md), [`Share`](../share/README.md) | A new one, without your values. One call serves several callers. It has only the `Hook` of the first caller |
+| [`Batcher`](../batch/README.md), [`Share`](../share/README.md) | A new one, without your values. One call serves several callers. It has only the `Hook` of the first caller. With `FirstCaller` as the `Values` of their `Policy`, it has all the values of that caller |
+| [`Scope`](../README.md#open) | Comes from that of `Open`, and not from that of the caller of `Go` |
 | [`Group.Cleanup`](../README.md#run) | Has your values, but never ends. Set a timeout inside |
 
 In a `Batcher` or a `Share`, put the data that your function needs into the item or the key.

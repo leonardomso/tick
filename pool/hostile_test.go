@@ -311,7 +311,6 @@ func TestPoolExtremeSettings(t *testing.T) {
 		statsWant(t, p, pool.Stats{Completed: 1000})
 	})
 	// Such a setting cannot work, so it must panic at the call.
-	check.Panics(t, func() { pool.New("p", pool.Policy{Workers: math.MaxInt, Queue: 1}) })
 	check.Panics(t, func() { pool.New("p", pool.Policy{Workers: math.MinInt, Queue: 1}) })
 	check.Panics(t, func() { pool.New("p", pool.Policy{Workers: 1, Queue: math.MinInt}) })
 }
@@ -434,15 +433,13 @@ func TestPoolShutdownBetweenLookAndStart(t *testing.T) {
 		synctest.Wait()
 		stop, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
-		release := make(chan struct{})
-		p.Go(t.Context(), func(context.Context) (int, error) { <-release; return 0, nil })
-		synctest.Wait()
-		armed := false
+		asked := 0
 		ctx := &hookedCtx{t.Context(), func() {
-			if !armed {
+			// First the worker asks if the task watched its context in the queue. The second
+			// time, it makes the context of the task.
+			if asked++; asked != 2 {
 				return
 			}
-			armed = false
 			// The worker has seen that the pool is open, and the task has not
 			// started. Shutdown now finds no task to cancel.
 			cancel()
@@ -450,9 +447,11 @@ func TestPoolShutdownBetweenLookAndStart(t *testing.T) {
 			time.Sleep(time.Second)
 		}}
 		task := p.Go(ctx, func(ctx context.Context) (int, error) { <-ctx.Done(); return 0, context.Cause(ctx) })
-		armed = true // from now on only the worker asks for Done
-		close(release)
+		// A worker was free, so the queue does not ask for Done. Only the worker does.
 		_, err := task.Wait()
+		if asked < 2 {
+			t.Errorf("the worker asked for Done %d times, want at least 2", asked)
+		}
 		check.Is(t, err, pool.ErrClosed)
 		check.NotIs(t, err, tick.ErrNotStarted)
 		check.Is(t, <-result, context.Canceled)

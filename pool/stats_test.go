@@ -14,9 +14,16 @@ import (
 	"github.com/leonardomso/tick/pool"
 )
 
+// statsWant fails the test unless p has these counts of tasks that run, wait and have
+// ended. wantStats compares the others too.
 func statsWant(t *testing.T, p *pool.Pool, want pool.Stats) {
 	t.Helper()
-	if got := p.Stats(); got != want {
+	got := p.Stats()
+	if sum := int64(got.Running+got.Queued) + got.Completed + got.Failed + got.Dropped; got.Accepted != sum {
+		t.Fatalf("%+v: the accepted tasks do not add up to %d", got, sum)
+	}
+	want.Accepted, want.Dropped, want.Refused = got.Accepted, got.Dropped, got.Refused
+	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }

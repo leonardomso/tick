@@ -9,7 +9,8 @@
 //   - Use [Pool.TryGo] if the caller must get an answer at once.
 //   - Use [Pool.GoKey] if tasks that belong together must run in order, and
 //     [Pool.TryGoKey] if the caller must also get an answer at once.
-//   - Use [Pool.Shutdown] when the program stops.
+//   - Use [Pool.Shutdown] when the program stops, or [Pool.Drain] if no task must be
+//     canceled.
 //   - Use [Pool.Stats] to see if the pool has too much work.
 package pool
 
@@ -28,8 +29,8 @@ var (
 	// ErrFull is in the error of [Pool.TryGo] and [Pool.TryGoKey] when the queue has no
 	// room. The error also matches [tick.ErrNotStarted].
 	ErrFull = errors.New("tick: pool is full")
-	// ErrClosed is in the error of a task that came after [Pool.Shutdown]. It
-	// is also the cancel cause of a task that Shutdown had to cancel.
+	// ErrClosed is in the error of a task that came after [Pool.Shutdown] or
+	// [Pool.Drain]. It is also the cancel cause of a task that Shutdown had to cancel.
 	ErrClosed = errors.New("tick: pool is closed")
 )
 
@@ -37,6 +38,10 @@ var (
 type Policy struct {
 	// Workers is the largest number of tasks that run at the same time. It must be
 	// at least 1.
+	//
+	// int(tick.NoLimit) removes the limit. Each task then runs at once, and nothing waits
+	// in the queue. Use it only if something else limits the number of tasks. The pool
+	// keeps 128 bytes for each worker that it has ever needed at the same time.
 	Workers int
 	// Queue is the number of tasks that can wait. With 0, [Pool.Go] waits for a
 	// free worker, and [Pool.TryGo] fails unless a worker is free at that moment. A
@@ -57,9 +62,8 @@ type Policy struct {
 // after that. The owner must call [Pool.Shutdown] when the program stops. If not, the
 // tasks that remain are lost.
 type Pool struct {
-	name    string
-	drain   *core.Drain
-	workers []poolWorker
+	name  string
+	drain *core.Drain
 
 	_ [64]byte // the fields above never change, so they do not share a cache line with the lock
 
@@ -71,12 +75,13 @@ type Pool struct {
 // It also has the counts of its tasks, which only the worker itself writes.
 type poolWorker struct {
 	pool    *Pool
+	number  int                         // from 1
 	task    job                         // nil if it has none; under the lock of the scheduler
 	current atomic.Pointer[taskContext] // nil if the context of the task cannot end
 
 	started, completed, failed atomic.Int64
 
-	_ [72]byte // to 128 bytes, so that no two workers write to one cache line
+	_ [64]byte // to 128 bytes, so that no two workers write to one cache line
 }
 
 func (w *poolWorker) register(ctx *taskContext) {
@@ -116,14 +121,10 @@ func New(name string, policy Policy) *Pool {
 		panic(fmt.Sprintf("tick: pool.Policy.Queue must be at least 0, got %d", queue))
 	}
 	p := &Pool{
-		name:    name,
-		workers: make([]poolWorker, workers),
-		drain:   core.NewDrain(ErrClosed, 1), // the pool itself, until Shutdown
+		name:  name,
+		drain: core.NewDrain(ErrClosed, 1), // the pool itself, until Shutdown
 	}
-	p.tasks.open(p.workers, queue, p.drain)
-	for i := range p.workers {
-		p.workers[i].pool = p
-	}
+	p.tasks.open(p, workers, queue)
 	return p
 }
 
@@ -138,31 +139,45 @@ type Stats struct {
 	// Failed is the number of tasks that ran and ended with an error, a panic or
 	// runtime.Goexit.
 	Failed int64
+	// Accepted is the number of tasks that the pool has accepted so far. Each of them is
+	// in exactly one of Running, Queued, Completed, Failed and Dropped.
+	Accepted int64
+	// Dropped is the number of accepted tasks that never ran. The context of the task
+	// ended while it was in the queue, or Shutdown could not wait for it.
+	Dropped int64
+	// Refused is the number of calls whose task the pool did not accept. The queue was
+	// full, the pool was shut down, or the context of the caller ended before there was a
+	// place. Such a task is in no other count.
+	Refused int64
 }
 
-// Stats counts the tasks of the pool. A task that never started is in none of
-// the counts.
+// Stats counts the tasks of the pool.
 //
 // Stats reads the numbers one after the other. So while the pool is busy they
 // do not fit together exactly. For example, one task can be in Running and in
 // Completed. They are exact after [Pool.Shutdown] has returned. A task is
 // counted before [tick.Task.Wait] returns.
 func (p *Pool) Stats() Stats {
-	var s Stats
+	p.tasks.mu.Lock()
+	workers := p.tasks.workers // the list only grows, and its elements never change
+	s := Stats{
+		Queued:   p.tasks.waiting(),
+		Accepted: p.tasks.accepted,
+		Dropped:  p.tasks.dropped.Load(),
+		Refused:  p.tasks.refused.Load(),
+	}
+	p.tasks.mu.Unlock()
 	// Read what ended before what started, so that Running is never below 0.
-	for i := range p.workers {
-		s.Completed += p.workers[i].completed.Load()
-		s.Failed += p.workers[i].failed.Load()
+	for _, w := range workers {
+		s.Completed += w.completed.Load()
+		s.Failed += w.failed.Load()
 	}
 	var started int64
-	for i := range p.workers {
-		started += p.workers[i].started.Load()
+	for _, w := range workers {
+		started += w.started.Load()
 	}
 	// Tasks that start while this reads would add up to more than the workers.
-	s.Running = min(int(started-s.Completed-s.Failed), len(p.workers))
-	p.tasks.mu.Lock()
-	defer p.tasks.mu.Unlock()
-	s.Queued = p.tasks.waiting()
+	s.Running = min(int(started-s.Completed-s.Failed), len(workers))
 	return s
 }
 
@@ -170,7 +185,8 @@ func (p *Pool) Stats() Stats {
 // served in order.
 //
 // ctx covers the whole life of the task. If it ends while the task waits, f
-// never runs. If it ends later, the context of f is canceled. Some work must
+// never runs. The task then leaves the queue at once, so its place is free for another
+// one, and [tick.Task.Wait] returns. If it ends later, the context of f is canceled. Some work must
 // continue after its caller, for example after the answer to a request. For
 // such work, pass [context.WithoutCancel].
 //
@@ -252,10 +268,37 @@ func equal[K comparable](a, b K) bool { return a == b }
 
 func (p *Pool) submit(ctx context.Context, t job, wait bool) error {
 	if !look(&p.tasks, trace.Order(), t, ctx.Err() == nil) {
+		p.tasks.refused.Add(1)
 		return core.Canceled(ctx)
 	}
-	return p.tasks.submit(ctx, t, wait)
+	queued, err := p.tasks.submit(ctx, t, wait)
+	if err != nil {
+		p.tasks.refused.Add(1)
+		return err
+	}
+	if queued && ctx.Done() != nil {
+		p.dropAtCancel(ctx, t)
+	}
+	return nil
 }
+
+// dropAtCancel makes t leave the queue when ctx ends. If not, it would keep its place until
+// a worker is free. Only a task that waits needs this, so the others do not pay for it.
+func (p *Pool) dropAtCancel(ctx context.Context, t job) {
+	stop := context.AfterFunc(ctx, func() {
+		if p.tasks.drop(t) {
+			defer p.drain.Leave() // drop has entered
+			t.stepDropEnds(p)
+			t.drop(p)
+		}
+	})
+	if !t.spot().stop.CompareAndSwap(nil, &stop) {
+		stop() // a worker was faster
+	}
+}
+
+// taken is the value of spot.stop after a worker took the task.
+var taken = func() bool { return false } //nolint:gochecknoglobals // it never changes
 
 // Shutdown stops the pool. It refuses new tasks with [ErrClosed], and the tasks
 // in the queue still run. It returns nil when all of them have ended.
@@ -274,15 +317,41 @@ func (p *Pool) Shutdown(ctx context.Context) error {
 	p.tasks.close()
 	var watches []*core.Watch
 	err := p.drain.Await(ctx, fmt.Sprintf("pool %q", p.name), func() {
-		for i := range p.workers {
-			p.workers[i].stop(ErrClosed)
+		// A worker that comes after this list was read sees that the work was canceled.
+		workers := p.tasks.everyone()
+		for _, w := range workers {
+			w.stop(ErrClosed)
 		}
+		p.stepStopOthers(len(workers))
 		watches = p.watch()
 	})
 	for _, w := range watches {
 		w.Stop()
 	}
 	return err
+}
+
+// Drain is like [Pool.Shutdown], but it cancels nothing. It refuses new tasks with
+// [ErrClosed], and returns nil when all the tasks in the pool have ended.
+//
+// If ctx ends first, Drain returns an error that matches ctx.Err() and [context.Cause]. Its
+// text has the numbers of the tasks that still run and wait. These tasks go on, also those
+// in the queue. Use Drain if a task must never be canceled, such as a payment. Use it too
+// if the program must end in time although a task can ignore its cancel.
+//
+// The pool still owns its goroutines after that. To end them, call Shutdown, or end the
+// program. You can call Drain and Shutdown in any order, more than once, and at the same
+// time. If a Shutdown cut work, Drain returns an error too.
+//
+// A task of the pool must not call Drain, because it would wait for itself.
+func (p *Pool) Drain(ctx context.Context) error {
+	p.tasks.close()
+	err, ended := p.drain.Wait(ctx, fmt.Sprintf("pool %q", p.name))
+	if ended {
+		return err
+	}
+	s := p.Stats()
+	return fmt.Errorf("tick: pool %q still has %d tasks that run and %d that wait: %w", p.name, s.Running, s.Queued, core.Canceled(ctx))
 }
 
 // watch looks for stuck tasks after a cancel. Each task has its own hook, so each one has
@@ -295,14 +364,13 @@ func (p *Pool) watch() []*core.Watch {
 	}
 	p.watched = true
 	var watches []*core.Watch
-	for i := range p.workers {
-		w := &p.workers[i]
+	for _, w := range p.tasks.workers {
 		t := w.task
 		if t == nil {
 			continue
 		}
 		ctx, hook := t.owner()
-		watches = append(watches, core.WatchStuck(&valuesContext{Context: p.drain.Ctx, values: ctx}, hook, func() []string {
+		watches = append(watches, core.WatchStuck(&core.ValuesContext{Context: p.drain.Ctx, Values: ctx}, hook, func() []string {
 			p.tasks.mu.Lock()
 			defer p.tasks.mu.Unlock()
 			if w.task != t {
@@ -332,6 +400,7 @@ type poolTask[T any] struct {
 	ctx  context.Context
 	hook *tick.Hook
 	f    func(context.Context) (T, error)
+	seat spot
 }
 
 func newPoolTask[T any](ctx context.Context, f func(context.Context) (T, error)) *poolTask[T] {
@@ -346,17 +415,23 @@ type keyedTask[T any] struct {
 }
 
 func newKeyedTask[T any](ctx context.Context, key any, f func(context.Context) (T, error)) *keyedTask[T] {
-	t := &keyedTask[T]{poolTask[T]{ctx: ctx, hook: core.HookFrom(ctx), f: f}, keyed{key: key}}
+	t := &keyedTask[T]{ctx: ctx, hook: core.HookFrom(ctx), f: f, keyed: keyed{key: key}}
 	t.keyed.task = &t.poolTask
 	return t
 }
 
 func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
+	if t.ctx.Done() != nil { // if not, dropAtCancel was not called, and Swap would cost time
+		if stop := t.seat.stop.Swap(&taken); stop != nil {
+			(*stop)() // the context must not keep a task that left the queue
+		}
+	}
 	if !w.look(trace.Order(), "CheckTask", t.ctx.Err() == nil) {
-		t.refuse(p, core.Canceled(t.ctx))
+		t.drop(p)
 		return
 	}
 	if !w.look(trace.Order(), "CheckDrain", p.drain.Start()) {
+		p.tasks.dropped.Add(1)
 		t.refuse(p, ErrClosed)
 		return
 	}
@@ -367,7 +442,7 @@ func (t *poolTask[T]) run(p *Pool, w *poolWorker) {
 	case t.ctx == context.Background(): // it has no values, so this needs no new context
 	case t.ctx.Done() == nil:
 		// Only the pool can cancel this task, so it needs no context of its own.
-		ctx = &valuesContext{Context: ctx, values: t.ctx}
+		ctx = &core.ValuesContext{Context: ctx, Values: t.ctx}
 	default:
 		own := &taskContext{Context: t.ctx}
 		w.register(own)
@@ -399,6 +474,14 @@ func (t *poolTask[T]) settle(w *poolWorker) {
 	}
 }
 
+// drop ends a task whose context ended while it was in the queue.
+func (t *poolTask[T]) drop(p *Pool) {
+	p.tasks.dropped.Add(1)
+	t.refuse(p, core.Canceled(t.ctx))
+}
+
+func (t *poolTask[T]) spot() *spot { return &t.seat }
+
 func (t *poolTask[T]) refuse(p *Pool, reason error) {
 	err := core.NotStarted(p.name, reason)
 	core.Fail(&t.Task, err)
@@ -409,7 +492,7 @@ func (t *poolTask[T]) refuse(p *Pool, reason error) {
 // watchError makes sure that err does not get lost. Nobody can miss a panic, which is
 // reported already, or the end of the context that the caller gave.
 func (t *poolTask[T]) watchError(p *Pool, err error) {
-	if _, panicked := core.AsPanic(err); panicked || core.MeaningOf(t.ctx, err) == core.Echo {
+	if _, panicked := core.AsPanic(err); panicked || core.BesideCancel(t.ctx, err) == nil {
 		return
 	}
 	core.WatchError(t.ctx, t.hook, p.name, &t.Task)

@@ -67,6 +67,9 @@ func BenchmarkPoolUse(b *testing.B) {
 	run("heavy", 1024, func(p *pool.Pool) { // about 10us of CPU work
 		p.Go(ctx, func(ctx context.Context) (int, error) { return spin(ctx, 1) })
 	})
+	run("deep", 1024, func(p *pool.Pool) { // needs a large stack, as a handler that calls many layers
+		_, _ = p.Go(ctx, func(context.Context) (int, error) { return deep(64), nil }).Wait()
+	})
 	b.Run("parallel-wait", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetParallelism(16)
@@ -78,6 +81,16 @@ func BenchmarkPoolUse(b *testing.B) {
 		})
 		_ = p.Shutdown(ctx)
 	})
+}
+
+// deep uses about 16 KB of the stack for a depth of 64.
+func deep(depth int) int {
+	var frame [256]byte
+	frame[depth] = byte(depth)
+	if depth == 0 {
+		return 0
+	}
+	return deep(depth-1) + int(frame[depth/2])
 }
 
 // The same tiny task with a key.

@@ -1,6 +1,6 @@
 # pool
 
-Package `pool` runs work that continues after your function returns, such as a callback after an HTTP request. It has a fixed number of workers and a queue with a limit.
+Package `pool` runs work that continues after your function returns, such as a callback after an HTTP request. It has a limited number of workers and a queue with a limit.
 
 ## At a glance
 
@@ -113,6 +113,8 @@ Reference: [`Pool.GoKey`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Po
 | `Queue` | The number of tasks that can wait | The largest burst that you want to accept. Minimum 0 |
 
 A large queue hides a slow service: callers get no error, but their work waits longer. It costs no memory while it is empty.
+
+A worker costs nothing while it has no work. It gets a goroutine with its first task, and the goroutine ends after one or two seconds without work.
 
 `New` panics if a setting is below its minimum.
 

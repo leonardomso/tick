@@ -1,13 +1,13 @@
 ------------------------------ MODULE PoolTrace ------------------------------
 \* Pool.tla for the recorded runs of TestPoolConforms. Every step is in the log, with
-\* the numbers idle and coming after it. n is the number of the step, so a run cannot
+\* the counts of the workers after it. n is the number of the step, so a run cannot
 \* hide one.
 EXTENDS Naturals
 
 CONSTANTS Tasks, Keys, Try, Cancelable, Stuck, Workers, Queue, Shutdowns, Mistake
 
 VARIABLES
-  pc, ended, ready, behind, callers, closed, idle, coming, ahead, wpc, held, registered, hit, live,
+  pc, ended, ready, behind, callers, closed, idle, coming, leaving, resting, ahead, wpc, held, registered, hit, live, ending,
   canceled, forced, cut, idleCloses, spc, late, at, result, started, finished, outcome,
   n
 
@@ -21,7 +21,8 @@ GiveUp(t)                 == P!GiveUp(t) /\ Logged
 Answer(t)                 == P!Answer(t) /\ Logged
 EndContext(t)             == P!EndContext(t) /\ Logged
 Next1(w, got, who, calls) == P!Next1(w, got, who, calls) /\ Logged
-Gone(w)                   == P!Gone(w) /\ Logged
+Gone                      == P!Gone /\ Logged
+Sweep(k)                  == P!Sweep(k) /\ Logged
 CheckTask(w, ok)          == P!CheckTask(w, ok) /\ Logged
 CheckDrain(w, ok)         == P!CheckDrain(w, ok) /\ Logged
 Register(w)               == P!Register(w) /\ Logged
@@ -42,9 +43,10 @@ Next ==
        \/ GiveUp(t) \/ Answer(t) \/ EndContext(t)
        \/ \E ok \in BOOLEAN : CheckCaller(t, ok)
        \/ \E how \in P!Answers, calls \in BOOLEAN : Submit(t, how, calls)
+  \/ Gone \/ \E k \in 0..Workers : Sweep(k)
   \/ \E w \in P!Ids :
        \/ \E got \in P!Gets, who \in P!Whos, calls \in BOOLEAN : Next1(w, got, who, calls)
-       \/ Gone(w) \/ Register(w) \/ Unregister(w) \/ Stop(w)
+       \/ Register(w) \/ Unregister(w) \/ Stop(w)
        \/ \E b \in BOOLEAN : CheckTask(w, b) \/ CheckDrain(w, b) \/ CheckAgain(w, b) \/ Settle(w, b)
        \/ \E how \in P!Outcomes : FunctionEnds(w, how)
   \/ \E s \in Shutdowns :

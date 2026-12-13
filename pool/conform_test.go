@@ -38,7 +38,11 @@ func TestPoolConforms(t *testing.T) {
 			r := rand.New(rand.NewPCG(seed, 0))
 			workers, queue, shutdowns := 1+r.IntN(3), r.IntN(3), r.IntN(3)
 			kinds := map[string]int{}
-			run := func() { randomRun(r, workers, queue, 2+r.IntN(5), shutdowns, kinds) }
+			unit := 10 * time.Microsecond
+			if i%4 == 1 {
+				unit = 150 * time.Millisecond // with the fake clock, so that a sweep comes between the tasks
+			}
+			run := func() { randomRun(r, unit, workers, queue, 2+r.IntN(5), shutdowns, kinds) }
 			steps := trace.Record(func() {
 				if i%2 == 0 {
 					run() // the scheduler of Go chooses the order
@@ -56,14 +60,14 @@ func TestPoolConforms(t *testing.T) {
 	}
 }
 
-// pause waits a short time, or not at all.
-func pause(n int) {
+// pause waits for some units, or not at all.
+func pause(n int, unit time.Duration) {
 	switch {
 	case n < 3:
 	case n < 6:
 		runtime.Gosched()
 	default:
-		time.Sleep(time.Duration(n-5) * 10 * time.Microsecond)
+		time.Sleep(time.Duration(n-5) * unit)
 	}
 }
 
@@ -77,7 +81,7 @@ func kindOf(try, cancelable bool, key string) string {
 }
 
 // randomRun counts the tasks of each kind. It always ends with a Shutdown that waits.
-func randomRun(r *rand.Rand, workers, queue, tasks, shutdowns int, kinds map[string]int) {
+func randomRun(r *rand.Rand, unit time.Duration, workers, queue, tasks, shutdowns int, kinds map[string]int) {
 	p := pool.New("p", pool.Policy{Workers: workers, Queue: queue})
 	var wg sync.WaitGroup
 	type number struct{}
@@ -92,7 +96,7 @@ func randomRun(r *rand.Rand, workers, queue, tasks, shutdowns int, kinds map[str
 		ctx, cancel := context.WithCancel(context.Background())
 		called := trace.Name(name, ctx)
 		wg.Go(func() {
-			pause(patience)
+			pause(patience, unit)
 			done := trace.Order()
 			cancel()
 			trace.Step(p, action, nil, called)
@@ -112,7 +116,7 @@ func randomRun(r *rand.Rand, workers, queue, tasks, shutdowns int, kinds map[str
 			ctx = newContext(kind, i)
 		}
 		f := func(ctx context.Context) (int, error) {
-			pause(length)
+			pause(length, unit)
 			switch how {
 			case 0:
 				runtime.Goexit()
@@ -124,7 +128,7 @@ func randomRun(r *rand.Rand, workers, queue, tasks, shutdowns int, kinds map[str
 			return 1, nil
 		}
 		wg.Go(func() {
-			pause(start)
+			pause(start, unit)
 			switch {
 			case try && key == "":
 				_, _ = p.TryGo(ctx, f)
@@ -140,7 +144,7 @@ func randomRun(r *rand.Rand, workers, queue, tasks, shutdowns int, kinds map[str
 	for i := range shutdowns {
 		start, patience := r.IntN(40), r.IntN(25)
 		wg.Go(func() {
-			pause(start)
+			pause(start, unit)
 			ctx := newContext("s", -1-i)
 			if patience < 15 {
 				ctx = endLater("TimeOut", "late", patience)

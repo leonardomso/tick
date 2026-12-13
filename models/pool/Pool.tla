@@ -35,13 +35,18 @@ VARIABLES
   pc,         \* where the caller is
   ended,      \* the tasks whose context has ended
   \* the scheduler, under its lock
-  ready, behind, callers, closed, idle, coming,
+  ready, behind, callers, closed,
+  idle,       \* the workers that sleep, without a call
+  coming,     \* the workers that were called, and have not looked at ready yet
+  leaving,    \* the workers that a sweep woke, so that they end
+  resting,    \* the workers without a goroutine
   \* the workers
-  wpc,        \* where the worker is
+  wpc,        \* where the worker is. "asleep" is each one without a task
   held,       \* the task of the worker, or NoTask
   registered, \* the workers with a context that Shutdown can reach
   hit,        \* the tasks whose own context the pool canceled
-  live,
+  live,       \* Drain.live: the goroutines, and the pool until the first Shutdown
+  ending,     \* the goroutines that are still in live, but have no worker any more
   \* the drain
   canceled,   \* Drain.Ctx has ended
   forced,     \* a Shutdown ended it, because it could not wait
@@ -56,10 +61,12 @@ VARIABLES
   outcome,
   ahead       \* for each task, those of its key that came into the queue before it
 
+counts       == <<idle, coming, leaving, resting>>
 callerVars   == <<pc, ended>>
-schedVars    == <<ready, behind, callers, closed, idle, coming, ahead>>
-runVars      == <<registered, hit, live>>
-workerVars   == <<wpc, held, runVars>>
+schedVars    == <<ready, behind, callers, closed, counts, ahead>>
+runVars      == <<registered, hit>>
+lives        == <<live, ending>>
+workerVars   == <<wpc, held, runVars, lives>>
 drainVars    == <<canceled, forced, cut, idleCloses>>
 shutdownVars == <<spc, late, at, result>>
 taskVars     == <<started, finished, outcome>>
@@ -69,16 +76,16 @@ NoTask == "no task"
 Spares == IF Mistake = "spare" THEN 1 ELSE 0
 Ids    == 1..(Workers + Spares)
 
-\* All workers are on their way at first. A worker that has not started yet, and one
-\* that waits for the condition, are both asleep. coming says how many of them will
-\* look, and the model lets any of them be the one.
+\* All workers rest at first. A worker is asleep if it has no goroutine, if it waits for
+\* the condition, and if it is on its way. The four counts say how many of them there are
+\* of each kind, and the model lets any of them be the next one.
 Init ==
   /\ pc = [t \in Tasks |-> "new"] /\ ended = {}
   /\ ready = <<>> /\ behind = <<>> /\ callers = <<>> /\ closed = FALSE
-  /\ idle = 0 /\ coming = Workers + Spares
+  /\ idle = 0 /\ coming = 0 /\ leaving = 0 /\ resting = Workers + Spares
   /\ ahead = [t \in Tasks |-> {}]
   /\ wpc = [w \in Ids |-> "asleep"] /\ held = [w \in Ids |-> NoTask]
-  /\ registered = {} /\ hit = {} /\ live = Workers + Spares
+  /\ registered = {} /\ hit = {} /\ live = 1 /\ ending = 0
   /\ canceled = FALSE /\ forced = FALSE /\ cut = FALSE /\ idleCloses = 0
   /\ spc = [s \in Shutdowns |-> "new"] /\ late = {}
   /\ at = [s \in Shutdowns |-> 1] /\ result = [s \in Shutdowns |-> "none"]
@@ -119,13 +126,17 @@ AcceptR(t, r, active) == IF IsBehind(t, active) THEN r ELSE Append(r, t)
 AcceptB(t, b, active) == IF IsBehind(t, active) THEN Append(b, t) ELSE b
 NoteAhead(t, b, active) == ahead' = [ahead EXCEPT ![t] = (Same(t) \cap (active \cup SetOf(b))) \ {t}]
 
-\* call, with r after the change. Only the code knows if the last task was tiny, so a
-\* second worker can be called or not. The first one must be called.
-Call(r, i, c, calls) ==
-  /\ calls => i > 0 /\ c < Len(r)
-  /\ (i > 0 /\ c = 0 /\ r # <<>>) => (calls \/ Mistake = "no chain")
-  /\ idle' = IF calls THEN i - 1 ELSE i
-  /\ coming' = IF calls THEN c + 1 ELSE c
+\* call, with r after the change, and c as coming. Only the code knows if the last task
+\* was tiny, so a second worker can be called or not. The first one must be called. One
+\* that sleeps goes before one that rests, which needs a new goroutine.
+Call(r, c, calls) ==
+  LET can == idle + resting > 0 IN
+  /\ calls => can /\ c < Len(r)
+  /\ (can /\ c = 0 /\ r # <<>>) => (calls \/ Mistake = "no chain")
+  /\ coming'  = IF calls THEN c + 1 ELSE c
+  /\ idle'    = IF calls /\ idle > 0 THEN idle - 1 ELSE idle
+  /\ resting' = IF calls /\ idle = 0 THEN resting - 1 ELSE resting
+  /\ live'    = IF calls /\ idle = 0 /\ Mistake # "no enter" THEN live + 1 ELSE live
 
 -----------------------------------------------------------------------------
 \* submit, in the goroutine of the caller
@@ -148,17 +159,17 @@ Submit(t, how, calls) ==
   /\ IF how = "in"
      THEN /\ ready' = AcceptR(t, ready, Active) /\ behind' = AcceptB(t, behind, Active)
           /\ NoteAhead(t, behind, Active)
-          /\ Call(ready', idle, coming, calls)
-     ELSE ~calls /\ UNCHANGED <<ready, behind, idle, coming, ahead>>
+          /\ Call(ready', coming, calls)
+     ELSE ~calls /\ UNCHANGED <<ready, behind, idle, coming, resting, live, ahead>>
   /\ callers' = IF how = "waiting" THEN Append(callers, t) ELSE callers
-  /\ UNCHANGED <<ended, closed, workerVars, drainVars, shutdownVars>>
+  /\ UNCHANGED <<ended, closed, leaving, wpc, held, runVars, ending, drainVars, shutdownVars>>
 
 \* The context ends before there is an answer.
 GiveUp(t) ==
   /\ pc[t] = "waiting" /\ t \in ended /\ t \in SetOf(callers)
   /\ callers' = IF Mistake = "stay" THEN callers ELSE Without(callers, t)
   /\ pc' = [pc EXCEPT ![t] = "out"] /\ Finish(t, "refused")
-  /\ UNCHANGED <<ended, ready, behind, closed, idle, coming, ahead, workerVars, drainVars, shutdownVars>>
+  /\ UNCHANGED <<ended, ready, behind, closed, counts, ahead, workerVars, drainVars, shutdownVars>>
 
 \* A caller that Shutdown refused goes on.
 Answer(t) ==
@@ -177,7 +188,8 @@ EndContext(t) ==
 \* A worker: next, run and settle
 
 \* next. It ends the task of w, admits one caller, and takes a task. got is that task,
-\* or "sleep" or "end". who is the caller, or "nobody".
+\* or "sleep", or "rest" if its goroutine ends. who is the caller, or "nobody". A worker
+\* that leaves after a sweep still takes a task if there is one.
 \*
 \* The code does not look at each caller each time. It remembers those who wait for a
 \* busy key. The result is the same: the first one for whom there is room.
@@ -203,39 +215,53 @@ Next1(w, got, who, calls) ==
       c       == CHOOSE t \in new : TRUE
       r2      == IF new = {} THEN r1 ELSE AcceptR(c, r1, active1)
       b2      == IF new = {} THEN b1 ELSE AcceptB(c, b1, active1)
-      come    == IF back THEN coming ELSE coming - 1
+  IN \E leaves \in BOOLEAN :
+  LET come    == IF back \/ leaves THEN coming ELSE coming - 1
+      rests   == r2 = <<>> /\ (closed \/ leaves)
   IN
-  /\ back \/ (wpc[w] = "asleep" /\ coming > 0)
+  /\ back => ~leaves
+  /\ ~back => wpc[w] = "asleep" /\ (IF leaves THEN leaving > 0 ELSE coming > 0)
+  /\ leaving' = IF leaves THEN leaving - 1 ELSE leaving
   /\ who = IF new = {} THEN "nobody" ELSE c
   /\ callers' = IF new = {} THEN callers ELSE Without(callers, c)
   /\ pc' = IF new = {} THEN pc ELSE [pc EXCEPT ![c] = "in"]
   /\ IF new = {} THEN UNCHANGED ahead ELSE NoteAhead(c, b1, active1)
   /\ behind' = b2
-  /\ IF r2 = <<>>
-     THEN /\ got = IF closed THEN "end" ELSE "sleep"
+  /\ IF r2 = <<>> \/ (leaves /\ Mistake = "leave blind")
+     THEN /\ got = IF rests \/ leaves THEN "rest" ELSE "sleep"
           /\ ~calls
-          /\ WGoto(w, IF closed THEN "end" ELSE "asleep") /\ held' = [held EXCEPT ![w] = NoTask]
-          /\ ready' = r2 /\ coming' = come /\ idle' = IF closed THEN idle ELSE idle + 1
+          /\ WGoto(w, "asleep") /\ held' = [held EXCEPT ![w] = NoTask]
+          /\ ready' = r2 /\ coming' = come /\ UNCHANGED live
+          /\ IF got = "rest" THEN resting' = resting + 1 /\ ending' = ending + 1 /\ UNCHANGED idle
+                            ELSE idle' = idle + 1 /\ UNCHANGED <<resting, ending>>
      ELSE /\ got = Head(r2)
           /\ WGoto(w, "took") /\ held' = [held EXCEPT ![w] = Head(r2)]
           /\ ready' = Tail(r2)
-          /\ Call(Tail(r2), idle, come, calls)
+          /\ Call(Tail(r2), come, calls) /\ UNCHANGED ending
   /\ UNCHANGED <<ended, closed, runVars, drainVars, shutdownVars, taskVars>>
 
-\* Work returns. The last worker to leave the Drain closes idle.
-Gone(w) ==
-  /\ wpc[w] = "end"
-  /\ WGoto(w, "gone")
+\* sweep. The code chooses the number n, from what the pool needed since the last sweep.
+\* It is safe for each number.
+Sweep(n) ==
+  /\ ~closed /\ n <= idle /\ Mistake # "no sweep"
+  /\ idle' = idle - n /\ leaving' = leaving + n
+  /\ UNCHANGED <<callerVars, ready, behind, callers, closed, coming, resting, ahead, workerVars, drainVars, shutdownVars, taskVars>>
+
+\* w.Ended. The last one that leaves the Drain closes Drain.idle. A new goroutine can
+\* already run for the same worker.
+Gone ==
+  /\ ending > 0
+  /\ ending' = ending - 1
   /\ live' = live - 1
   /\ idleCloses' = IF live = 1 \/ Mistake = "idle" THEN idleCloses + 1 ELSE idleCloses
-  /\ UNCHANGED <<callerVars, schedVars, held, registered, hit, canceled, forced, cut, shutdownVars, taskVars>>
+  /\ UNCHANGED <<callerVars, schedVars, wpc, held, runVars, canceled, forced, cut, shutdownVars, taskVars>>
 
 \* The look at t.ctx.Err().
 CheckTask(w, ok) ==
   /\ wpc[w] = "took" /\ ok = (held[w] \notin ended)
   /\ IF ok THEN WGoto(w, "checked") /\ UNCHANGED taskVars
            ELSE WGoto(w, "settled") /\ Finish(held[w], "refused")
-  /\ UNCHANGED <<callerVars, schedVars, held, runVars, drainVars, shutdownVars>>
+  /\ UNCHANGED <<callerVars, schedVars, held, runVars, lives, drainVars, shutdownVars>>
 
 \* Drain.Start. A task whose context cannot end starts at once.
 CheckDrain(w, ok) ==
@@ -246,21 +272,21 @@ CheckDrain(w, ok) ==
           /\ UNCHANGED <<finished, outcome, cut>>
      ELSE /\ WGoto(w, "settled") /\ Finish(held[w], "dropped")
           /\ cut' = (cut \/ Mistake # "forget")
-  /\ UNCHANGED <<callerVars, schedVars, held, runVars, canceled, forced, idleCloses, shutdownVars>>
+  /\ UNCHANGED <<callerVars, schedVars, held, runVars, lives, canceled, forced, idleCloses, shutdownVars>>
 
 \* w.register.
 Register(w) ==
   /\ wpc[w] = "ready"
   /\ registered' = registered \cup {w}
   /\ WGoto(w, "registered")
-  /\ UNCHANGED <<callerVars, schedVars, held, hit, live, drainVars, shutdownVars, taskVars>>
+  /\ UNCHANGED <<callerVars, schedVars, held, hit, lives, drainVars, shutdownVars, taskVars>>
 
 \* The second look at Drain.Ctx: Shutdown may have missed the new context.
 CheckAgain(w, ok) ==
   /\ wpc[w] = "registered" /\ ok = ~canceled
   /\ hit' = IF ok \/ Mistake = "no second look" THEN hit ELSE hit \cup {held[w]}
   /\ WGoto(w, "running")
-  /\ UNCHANGED <<callerVars, schedVars, held, registered, live, drainVars, shutdownVars, taskVars>>
+  /\ UNCHANGED <<callerVars, schedVars, held, registered, lives, drainVars, shutdownVars, taskVars>>
 
 \* The pool has canceled the context that the function of t got.
 PoolCanceled(t) == t \in hit \/ (t \notin Cancelable /\ canceled)
@@ -273,14 +299,14 @@ FunctionEnds(w, how) ==
   /\ how = "stopped" => PoolCanceled(held[w])
   /\ outcome' = [outcome EXCEPT ![held[w]] = how]
   /\ WGoto(w, IF held[w] \in Cancelable THEN "returned" ELSE "settling")
-  /\ UNCHANGED <<callerVars, schedVars, held, runVars, drainVars, shutdownVars, started, finished>>
+  /\ UNCHANGED <<callerVars, schedVars, held, runVars, lives, drainVars, shutdownVars, started, finished>>
 
 \* w.unregister, deferred.
 Unregister(w) ==
   /\ wpc[w] = "returned"
   /\ registered' = registered \ {w}
   /\ WGoto(w, "settling")
-  /\ UNCHANGED <<callerVars, schedVars, held, hit, live, drainVars, shutdownVars, taskVars>>
+  /\ UNCHANGED <<callerVars, schedVars, held, hit, lives, drainVars, shutdownVars, taskVars>>
 
 \* settle: Drain.End, and then the result becomes visible. After a Goexit, Keep starts
 \* a new goroutine for the worker. It knows the task of the old one, so it is one step
@@ -291,22 +317,25 @@ Settle(w, failed) ==
   /\ cut' = (cut \/ (canceled /\ (failed \/ Mistake = "note all")))
   /\ Finish(t, outcome[t])
   /\ WGoto(w, IF outcome[t] = "goexit" /\ Mistake = "no new worker" THEN "dead" ELSE "settled")
-  /\ UNCHANGED <<callerVars, schedVars, held, runVars, canceled, forced, idleCloses, shutdownVars>>
+  /\ UNCHANGED <<callerVars, schedVars, held, runVars, lives, canceled, forced, idleCloses, shutdownVars>>
 
 -----------------------------------------------------------------------------
 \* Shutdown and Drain.Await
 
 SGoto(s, where) == spc' = [spc EXCEPT ![s] = where]
 
-\* close. A second call finds no caller and no worker that sleeps.
+\* close. A second call finds no caller and no worker that sleeps. The first one takes the
+\* pool itself out of the Drain.
 Close(s) ==
   /\ spc[s] = "new"
   /\ closed' = TRUE
   /\ callers' = <<>>
   /\ pc' = [t \in Tasks |-> IF t \in SetOf(callers) THEN "refused" ELSE pc[t]]
   /\ IF Mistake = "wake nobody" THEN UNCHANGED <<idle, coming>> ELSE idle' = 0 /\ coming' = coming + idle
+  /\ live' = IF closed /\ Mistake # "leave twice" THEN live ELSE live - 1
+  /\ idleCloses' = IF live = 1 /\ live' = 0 THEN idleCloses + 1 ELSE idleCloses
   /\ SGoto(s, "closed")
-  /\ UNCHANGED <<ended, ready, behind, ahead, workerVars, drainVars, late, at, result, taskVars>>
+  /\ UNCHANGED <<ended, ready, behind, leaving, resting, ahead, wpc, held, runVars, ending, canceled, forced, cut, late, at, result, taskVars>>
 
 \* The call comes to the select.
 Await(s) ==
@@ -333,7 +362,7 @@ Stop(w) == \E s \in Shutdowns :
   /\ hit' = IF w \in registered THEN hit \cup {held[w]} ELSE hit
   /\ at' = [at EXCEPT ![s] = w + 1]
   /\ SGoto(s, IF w = Workers THEN "stopped" ELSE "stopping")
-  /\ UNCHANGED <<callerVars, schedVars, wpc, held, registered, live, drainVars, late, result, taskVars>>
+  /\ UNCHANGED <<callerVars, schedVars, wpc, held, registered, lives, drainVars, late, result, taskVars>>
 
 \* Await returns after idle is closed. Its deferred cancel comes after all work.
 Return(s, failed) ==
@@ -348,7 +377,7 @@ Return(s, failed) ==
 -----------------------------------------------------------------------------
 Outcomes == {"ok", "failed", "goexit", "stopped"}
 Answers  == {"closed", "in", "full", "waiting"}
-Gets     == Tasks \cup {"sleep", "end"}
+Gets     == Tasks \cup {"sleep", "rest"}
 Whos     == Tasks \cup {"nobody"}
 
 CallerStep(t) ==
@@ -359,7 +388,7 @@ WorkerNext(w) == \E got \in Gets, who \in Whos, calls \in BOOLEAN : Next1(w, got
 WorkerStep(w) ==
   \/ WorkerNext(w)
   \/ \E b \in BOOLEAN : CheckTask(w, b) \/ CheckDrain(w, b) \/ CheckAgain(w, b) \/ Settle(w, b)
-  \/ Gone(w) \/ Register(w) \/ Unregister(w)
+  \/ Register(w) \/ Unregister(w)
   \/ \E how \in Outcomes : FunctionEnds(w, how)
 ShutdownStep(s) ==
   \/ Await(s) \/ Cancel(s)
@@ -368,6 +397,7 @@ ShutdownStep(s) ==
 Next ==
   \/ \E t \in Tasks : CallerStep(t) \/ EndContext(t)
   \/ \E w \in Ids : WorkerStep(w) \/ Stop(w)
+  \/ Gone \/ \E n \in 0..Workers : Sweep(n)
   \/ \E s \in Shutdowns : Close(s) \/ TimeOut(s) \/ ShutdownStep(s)
 
 \* Everything goes on, but nobody has to call Shutdown or to end a context.
@@ -375,17 +405,19 @@ Fairness ==
   /\ \A t \in Tasks : WF_vars(CallerStep(t))
   /\ \A w \in Ids : WF_vars(WorkerStep(w)) /\ WF_vars(Stop(w))
   /\ \A s \in Shutdowns : WF_vars(ShutdownStep(s))
+  /\ WF_vars(Gone) /\ WF_vars(idle > 0 /\ Sweep(idle))
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 -----------------------------------------------------------------------------
 TypeOK ==
   /\ pc \in [Tasks -> {"new", "open", "waiting", "in", "refused", "out"}]
   /\ wpc \in [Ids -> {"asleep", "took", "checked", "ready", "registered", "running", "returned",
-                      "settling", "settled", "dead", "end", "gone"}]
+                      "settling", "settled", "dead"}]
   /\ spc \in [Shutdowns -> {"new", "closed", "waiting", "stopping", "stopped", "done"}]
   /\ held \in [Ids -> Tasks \cup {NoTask}]
-  /\ live \in 0..Workers
-  /\ idle >= 0 /\ coming >= 0 /\ idle + coming = Free
+  /\ idle >= 0 /\ coming >= 0 /\ leaving >= 0 /\ resting >= 0
+  /\ idle + coming + leaving + resting = Free
+  /\ live = Cardinality(Ids) - resting + ending + (IF closed THEN 0 ELSE 1)
   /\ closed => callers = <<>>
 
 Running == {w \in Ids : wpc[w] = "running"}
@@ -408,8 +440,8 @@ KeyOrder == \A t \in InHand : \A u \in ahead[t] : finished[u] = 1
 NothingLost ==
   \A t \in Tasks : pc[t] = "in" => finished[t] = 1 \/ t \in InHand \cup SetOf(ready) \cup SetOf(behind)
 
-\* If a task is ready and a worker sleeps, a worker is on its way.
-NoIdleWorker == ready # <<>> /\ idle > 0 => coming > 0
+\* If a task is ready and a worker sleeps or rests, a worker is on its way.
+NoIdleWorker == ready # <<>> /\ idle + resting > 0 => coming + leaving > 0
 
 \* A task waits for its key only while an earlier one of it is ready or in a worker.
 BusyKey == \A t \in SetOf(behind) : Busy(t, Active)
@@ -426,7 +458,7 @@ CallersInOrder ==
 
 \* A worker that admits a caller does not sleep before it wakes this caller.
 AnswerFirst ==
-  [][\A w \in Ids : wpc[w] = "settled" /\ wpc'[w] \in {"asleep", "end"} =>
+  [][\A w \in Ids : wpc[w] = "settled" /\ wpc'[w] = "asleep" =>
        \A t \in Tasks : pc[t] = "waiting" => pc'[t] # "in"]_vars
 
 Returned(s) == spc[s] = "done"
@@ -434,7 +466,7 @@ Returned(s) == spc[s] = "done"
 \* When Shutdown returns, nothing runs, and each accepted task has its result.
 NothingLeft ==
   (\E s \in Shutdowns : Returned(s)) =>
-    /\ \A w \in Ids : wpc[w] = "gone"
+    /\ resting = Cardinality(Ids) /\ ending = 0
     /\ ready = <<>> /\ behind = <<>>
     /\ \A t \in Tasks : pc[t] = "in" => finished[t] = 1
 
@@ -462,4 +494,7 @@ TasksEnd     == \A t \in Tasks : (pc[t] # "new" /\ Ends) ~> finished[t] = 1
 OthersEnd ==
   Cardinality(Stuck) < Workers =>
     \A t \in Tasks : (pc[t] # "new" /\ Same(t) \cap Stuck = {}) ~> finished[t] = 1
+
+\* After all the work, no goroutine is left, also if nobody calls Shutdown.
+NothingForgotten == (\A t \in Tasks : finished[t] = 1) ~> (resting = Cardinality(Ids) /\ ending = 0)
 =============================================================================

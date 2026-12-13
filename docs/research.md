@@ -30,35 +30,16 @@ This file has the facts behind the design of tick. Use it before you write somet
 
 We read the next fact in the source but did not test it. When the queue of pond is full, the caller waits on the context of the pool. So a caller cannot cancel its own wait.
 
-## Benchmarks
+## The cost of the chained style of Effect
 
-The cost of one task with almost no work. These are the results of three runs, and they change much between runs.
-
-| Method | Time | Allocations |
-|---|---|---|
-| pond `Go`, 16 workers, queue of 1024 | 89-113 ns | 0 |
-| conc pool, limit 16 | 344-430 ns | 0 |
-| `errgroup`, limit 16 | 567-631 ns | 1 |
-| plain `go` with a `sync.WaitGroup` | 650-768 ns | 1 |
-| conc `WaitGroup` | 600-1014 ns | 1 |
-| pond `Submit`, 16 workers, queue of 1024 | 861-945 ns | 6 |
-
-The cost to start 8 tasks and wait for them:
-
-| Method | Time | Allocations |
-|---|---|---|
-| conc `WaitGroup` | 2.3-2.6 us | 9 |
-| conc pool, limit 4 | 4.0-4.3 us | 11 |
-| pond group | 6.8-7.1 us | 45 |
-
-The cost of five steps that depend on each other. This shows the price of the chained style of Effect:
+Five steps that depend on each other, with almost no work:
 
 | Method | Time | Allocations |
 |---|---|---|
 | Plain calls | 10-11 ns | 0 |
 | Lazy chained values (`FlatMap`) | 246-265 ns | 9 |
 
-A call to a network or a database usually costs much more than all of these. The main gain of tick is fewer bugs. Batches can also make a program faster.
+For the speed of conc and pond, see [benchmarks.md](benchmarks.md).
 
 ## Ideas from Effect
 

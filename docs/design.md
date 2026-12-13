@@ -37,6 +37,8 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Third round of features | `ForEach`, `MapAll`, `Collect`, `StreamTasks`, `Try` |
 | The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
 | `Try` | Always calls the function, also if the context has ended |
+| Speed | At least as fast as conc for the same work, and without more allocations. The contract comes first. [benchmarks.md](benchmarks.md) has the cases where tick is slower |
+| Models | Each scheduler has a [model](../models/README.md) in TLA+, and GitHub checks it |
 | Unsafe code | None. No `unsafe` and no `go:linkname`, also if they are faster |
 | Documents | Simple English, and one README for each package |
 

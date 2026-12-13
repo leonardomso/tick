@@ -126,6 +126,27 @@ if p, ok := errors.AsType[*tick.PanicError](err); ok {
 - **Use a new `Run` for nested work.** A task that calls `Go` on its own full group waits for itself.
 - **Add details to your errors.** tick returns the error of a task without changes. It adds the name of the task only to panics and to tasks that never ran.
 
+## Benchmarks
+
+The time and the allocations of the same work, with 4 CPUs. Lower is better:
+
+| Work | tick | [conc](https://github.com/sourcegraph/conc) | Plain goroutines |
+|---|---|---|---|
+| One small task | **238 ns**, 1 | 567 ns, 2 | 421 ns, 1 |
+| 8 small tasks | 5.3 us, 12 | 6.8 us, 29 | **2.8 us**, 9 |
+| `Map`, 1000 small items | **17 us**, 11 | 21 us, 23 | 18 us, 34 |
+| `ForEach`, 1000 small items | 13 us, 11 | 12 us, 20 | |
+| `MapAll`, 1000 small items | **31 us**, 13 | 1832 us, 4341 | |
+| `Collect`, 1000 small tasks | **270 us**, 2008 | 1972 us, 4341 | |
+| `Stream`, 1000 small items | **196 us**, 32 | 840 us, 3041 | 559 us, 53 |
+| `StreamTasks`, 1000 small tasks | **345 us**, 1037 | 855 us, 3041 | |
+
+A row without a bold number has no clear winner. conc has no function like `MapAll`, so that row uses its result pool. For groups, the table has the conc pool with a context, as in tick.
+
+- These tasks do almost nothing, so the table shows only the cost of the library. With real work, the difference is small.
+- tick is not always the fastest. Plain goroutines win for a few tiny tasks, and pond wins for pool tasks without a result.
+- [docs/benchmarks.md](docs/benchmarks.md) has all the numbers, the cases where tick is slower, and the way to measure.
+
 ## Requirements
 
 tick needs Go 1.27 and uses only the standard library. It has no release yet, so names can still change.
@@ -134,7 +155,6 @@ tick needs Go 1.27 and uses only the standard library. It has no release yet, so
 
 - `go doc -all github.com/leonardomso/tick`: the exact behavior of each function. It also works for each package above.
 - [docs/guide.md](docs/guide.md): how to **combine** the parts. Read it before you combine wrappers, handle an error from tick, or write a service that must shut down.
-- [docs/benchmarks.md](docs/benchmarks.md): the **cost** of each part, compared with conc, pond and `errgroup`.
 - [GLOSSARY.md](GLOSSARY.md): the **words** of this project.
 - [AGENTS.md](AGENTS.md): how to **change** tick.
 

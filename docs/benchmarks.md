@@ -1,10 +1,10 @@
 # Benchmarks
 
-This file has the cost of each part of tick, and the list of past attempts to make it faster. [bench](../bench/README.md) explains how to measure.
+This file has the cost of each part of tick, and the list of [past attempts](#past-attempts) to make it faster. [bench](../bench/README.md) explains how to measure.
 
 - **Date**: 2026-12-12, with Go 1.27.5.
 - **Machine**: a virtual Linux server with 4 CPUs (AMD EPYC). Other programs share its hardware.
-- **Numbers**: the median of ten runs of 200 ms. Most numbers change by 10 to 30% between runs.
+- **Numbers**: the median of ten runs of 200 ms, with 4 CPUs if the text does not say more. Most numbers change by 10 to 30% between runs.
 - **Versions**: conc at `5f936abd7ae8`, pond v2.7.3.
 
 ## Summary
@@ -22,6 +22,23 @@ tick is slower in these cases:
 - **`ForEach`**: 1.4 times as long as conc with 1 CPU, and the same with 4. conc has no errors and no context there.
 - **64 tasks of about 30 us, with 4 CPUs**: 12% longer than conc. With 16 tasks, or with 1 CPU, there is no difference.
 
+## With 1 CPU
+
+The order of the methods can change with 1 CPU, because no work runs at the same time:
+
+| Work | tick | conc | Plain goroutines |
+|---|---|---|---|
+| One small task | 190 ns | 385 ns | 962 ns |
+| 8 small tasks | 3.5 us | 4.3 us | 2.0 us |
+| `Map`, 1000 small items | 13.6 us | 13.9 us | 13.7 us |
+| `ForEach`, 1000 small items | 11.0 us | 7.8 us | |
+| `MapAll`, 1000 small items | 24 us | 1573 us | |
+| `Collect`, 1000 small tasks | 226 us | 1703 us | |
+| `Stream`, 1000 small items | 106 us | 624 us | 371 us |
+| `StreamTasks`, 1000 small tasks | 209 us | 598 us | |
+
+The other tables in this file are for 4 CPUs.
+
 ## Groups
 
 | Method | One small task in an open group | Allocations | Start 8 small tasks and wait | Allocations |
@@ -29,6 +46,7 @@ tick is slower in these cases:
 | **tick `Run`** | 238 ns | 1 | 5.3 us | 12 |
 | plain `go` with a `sync.WaitGroup` | 421 ns | 1 | 2.8 us | 9 |
 | conc pool, no errors or context | 456 ns | 0 | | |
+| conc `WaitGroup`, no limit, errors or context | | | 3.0 us | 9 |
 | conc pool with a context | 567 ns | 2 | 6.8 us | 29 |
 | `errgroup` | 572 ns | 1 | 5.4 us | 12 |
 | pond group | | | 8.6 us | 45 |
@@ -54,7 +72,7 @@ A `Try` of a tiny function takes 17 ns without an allocation. `panics.Try` of co
 | **tick `StreamTasks`**, in order | 345 us | 1037 |
 | plain goroutines, in order | 559 us | 53 |
 | `errgroup` | 677 us | 2007 |
-| conc `stream`, in order | 840 us | 3041 |
+| conc `stream`, in order | 840 to 855 us | 3041 |
 | conc result pool with a context | 1832 to 1972 us | 4341 |
 
 With 100 items of 30,000 loop steps each, `Map` takes 731 us and conc takes 749 us. This is not a clear difference.
@@ -85,6 +103,26 @@ The time of a call through a wrapper. The call itself takes 3 ns:
 | `Timeout` | 530 ns | 4 | 539 ns |
 | `Hedge`, when the first copy is fast enough | 621 ns | 5 | 420 ns |
 | `Share`, one caller | 1368 ns | 5 | 989 ns |
+
+## Before and after
+
+The gain of the work on speed in December 2026. Both versions ran in turns on the same machine. "Before" is commit `971d655`.
+
+| Work | Before | After | Change | Change with 1 CPU | Allocations |
+|---|---|---|---|---|---|
+| One small task | 565 ns | 238 ns | -58% | -60% | 1 to 1 |
+| 8 small tasks | 6.5 us | 5.3 us | -20% | -35% | 17 to 12 |
+| `Map`, 1000 small items | 29.7 us | 17.3 us | -42% | -45% | 14 to 11 |
+| `Stream`, 1000 small items | 1188 us | 196 us | -84% | -88% | 2577 to 32 |
+| `Race` of 2 tasks | 2.7 us | 1.9 us | -28% | -32% | 9 to 5 |
+| `Race` of 8 tasks | 6.4 us | 4.3 us | -33% | -45% | 21 to 11 |
+| `Pool.Go`, context that cannot end | 417 ns | 320 ns | -23% | -17% | 1 to 1 |
+| `Pool.Go`, context that can end | 885 ns | 390 ns | -56% | -48% | 2 to 1 |
+| `Breaker` | 21 ns | 15 ns | -27% | -21% | 0 |
+| `Breaker`, with 4 CPUs at once | 71 ns | 26 ns | -63% | | 0 |
+| `RateLimiter`, when a turn is free | 56 ns | 42 ns | -25% | no clear change | 0 |
+
+`Map` with slow items, `Retry`, `Timeout`, `Share` and `Batcher` have no clear change in time. `Hedge` is 7% faster with 1 CPU, and has no clear change with 4.
 
 ## Past attempts
 

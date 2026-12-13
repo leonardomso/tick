@@ -38,7 +38,11 @@ _Avoid_: Parent, supervisor
 
 **Group**:
 Tasks that start together, end together, and succeed or fail as one.
-_Avoid_: Scope, nursery, wait group
+_Avoid_: Nursery, wait group
+
+**Scope**:
+A group whose owner is a value, such as a client with a start and a stop, and not a function. Its owner must close it.
+_Avoid_: Supervisor, lifecycle
 
 **Body**:
 The function that starts the tasks of a group. It belongs to the group, so a cancel of the group also asks the body to stop.
@@ -76,6 +80,10 @@ _Avoid_: Cache, singleflight
 The end of a pool or a batcher: nothing new is accepted, and what was accepted is finished.
 _Avoid_: Close, stop
 
+**Drain**:
+A shutdown of a pool that cancels nothing. If it has no more time, it returns, and the tasks go on.
+_Avoid_: Flush, graceful stop
+
 ### Limits
 
 **Limit**:
@@ -93,6 +101,10 @@ _Avoid_: Slot, seat
 **Turn**:
 Permission to start under a rate limit. Unlike a slot, it is not given back.
 _Avoid_: Token, permit
+
+**Trial**:
+A call that an open breaker lets pass after its cooldown, to see if the service works again.
+_Avoid_: Probe, half-open call
 
 ### Endings
 

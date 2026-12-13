@@ -19,7 +19,11 @@ Each part of tick keeps these four rules. All other documents use their names.
 |---|---|
 | Oldest Go version | 1.27, because `Group.Go` is a generic method |
 | A task fails | The group fails and cancels the other tasks, also if the caller handled the error |
-| Collect all errors | `RunAll`, a separate function. A panic still cancels at once |
+| Collect all errors | `RunAll`, a separate function. A panic still cancels at once. `RunJoin` also returns all errors, but the first one cancels, as in `Run`. Three names are easier to read than a setting |
+| Work that belongs to a value, and not to a function | `Open` returns a `Scope`. `Run` comes first in all documents, because nobody can forget to close it. A `Scope` has no finalizer that closes it, because tick could only guess the moment |
+| What `Scope.Close` returns | All failures, as `RunJoin`. The owner of a scope has no other place to see the later ones |
+| `Scope.Cancel` | A normal stop. Tasks that end with the error of their context are then no failures. The end of the context of `Close` cuts work, so it is an error |
+| `Go` after `Scope.Close` | A task with an error, and no panic. The two calls can come at the same time, and nobody can avoid that. The error is reported if nobody reads it |
 | Names of tasks | Required |
 | `Task.Wait` | Returns `(T, error)` |
 | Panic in the body of `Run` | `Run` waits for the tasks and returns a `PanicError` |
@@ -30,6 +34,12 @@ Each part of tick keeps these four rules. All other documents use their names.
 | A time above 0 and below 1us in a setting | Panics at the call. `10` is a time of 10ns in Go, and compiles where `10*time.Millisecond` was the intention. `Timeout` accepts it, because its time is often computed. So does `StuckAfter`, whose reports show the mistake |
 | `Retry` with more than one attempt and no `Backoff` | Panics at the call. Many callers that try again at once can overload a service |
 | Retry | Our own, and small |
+| `RetryPolicy.Delay` | Replaces the wait of `Backoff`, without its maximum and without a random part. The service knows better when to come back |
+| The state of a `Breaker` | `State` is for people and metrics. `Allow` and `Wrap` decide, because only they can take the trial in one step |
+| `Breaker.Allow` | Returns a value with `Record`, and not a function. A trial without a `Record` ends after one `Cooldown`. If not, one forgotten call would close the service for ever. A trial of `Wrap` always ends, so it has no such time |
+| `OnChange` of a `Breaker` | Runs without the lock, one call at a time and in order. So it can use the breaker, and a log shows the true history. The model `changes` checks this |
+| A pool that must return in time | `Pool.Drain`, a second method. `Shutdown` keeps its promise that no goroutine stays behind. A setting of `Shutdown` would make that promise depend on another line of code |
+| A pool without a limit of workers | `Workers: int(tick.NoLimit)`. The caller must write it, so the limit is still chosen |
 | An error of a pool task that nobody read | Goes to `Hook.Lost` or the log, when the garbage collector finds the task. The caller can call `Wait` at any later time, so nobody can know it earlier. Only a failed task pays for it, with 4 allocations and about 1 microsecond. The report runs on a goroutine without an owner. It is the only one in tick, because the task has no owner any more |
 | Metrics and traces | `Hook`, a struct of optional functions in the context. A new field does not break users. OpenTelemetry is a separate module |
 | Base of the other parts | `Map`, `Loop` and `Stream` run on a `Group`. So one scheduler decides when work starts |
@@ -53,6 +63,14 @@ Each part of tick keeps these four rules. All other documents use their names.
 
 | Topic | Behavior | Reason |
 |---|---|---|
+| A cancel, and an error that says more than the cancel | The failure in it counts. In `errors.Join(ctx.Err(), errFlush)`, the cancel is no news and `errFlush` is. An error with two `%w` is kept as a whole | A cancel must never hide a failure. Earlier versions dropped the whole error |
+| A cancel, and a task that adds words to the error of its context | `Run` returns the words of the first task, and adds the cause if it is not there | "copy table users: context canceled" says more than "context canceled" |
+| An error that is joined with `ErrStop` | The loop stops, and the rest of the error is a failure | `ErrStop` says only that the loop must stop |
+| The context of a pool task ends while the task is in the queue | The task leaves the queue at once, and its place is free | A canceled task must not make the pool refuse others |
+| A task of a key leaves the queue | The tasks of the key behind it keep their order | It was only one of them |
+| The garbage collector takes a task while `Wait` reads its error | No report | The caller has the error. The model `lost` checks this |
+| A `Drain` whose context ends | Returns at once, and cancels nothing. The tasks in the queue still run | The owner keeps the goroutines, and can call `Shutdown` later |
+| `WaitForAnswer` of a `Batcher`, and a caller who leaves before the start | Returns at once with `ErrNotStarted`. Only a batch that runs makes it wait | Then each other error is that of the batch, and the caller always knows |
 | The context ends after all work is done | No error | The work is complete. An error means that work was cut |
 | The body wraps the first failure | `Run` returns the wrapped error | It keeps the details that the caller added |
 | `PanicError` | Does not unwrap to the value | `panic(ctx.Err())` must not look like a cancel |
@@ -68,7 +86,8 @@ Each part of tick keeps these four rules. All other documents use their names.
 | A pool or a batcher without work | Has no goroutine, also if its owner never calls `Shutdown`. A pool keeps them for one or two seconds after the last task | A forgotten pool must not leak. A goroutine that ends at once made a task with a large stack 9 times slower, because the next one had to grow its stack again |
 | A very large `Queue` | Works, because the queue takes memory only for tasks that wait | No setting fails without a reason |
 | `batch.New` | Takes a `Limit` | Chosen limits |
-| The context of a batch or a shared call | Has no values of the callers | One call serves many callers. One tenant must not act for another |
+| The context of a batch or a shared call | Has no values of the callers, unless the program asks for those of the first one with `FirstCaller` | One call serves many callers. One tenant must not act for another. But a trace needs the values, so the owner can choose them |
+| The first caller of a batch, for `FirstCaller` | The first one that still waits when the batch starts | A caller who left has no item in the batch |
 | `Share` | Has no `Limit` and no `Shutdown` | Each call has a caller that waits, so there are never more calls than callers |
 | Calls of a `Share` that wait for each other | The last one gets `share.ErrCycle` | If not, they would wait without end |
 | An item of a `Stream` fails while an earlier item runs | The earlier item finishes first | The reader sees the same result each time |
@@ -126,7 +145,9 @@ To wake a worker costs more than a tiny task. So after a tiny task, a group call
 
 tick never calls `runtime.Gosched`. On an idle machine it can make tiny tasks faster. But if all CPUs are busy, the goroutine waits behind all the others, for up to 20 ms and more. [benchmarks.md](benchmarks.md#busy-cpus) has the numbers.
 
-After the body has returned, workers end and do not wait for more tasks.
+After the body has returned, workers end and do not wait for more tasks. A `Scope` has no body, so its workers never wait. A scope without tasks then holds no goroutine.
+
+`outcome` has three modes: keep the first failure, keep all, or keep all and cancel. `Split` in `internal/core` divides an error into what is news and what the cancel explains. `Run`, `Loop`, `Pool`, `Share` and `Batcher` all use it, so a failure beside a cancel means the same everywhere.
 
 `Run` waits only for the end of its context. A cancel ends it, and so does the last task. After a cancel, the group looks at its list of running tasks once, when `StuckAfter` has passed. It needs only one look, because no task starts after a cancel. The place of a task in that list is a part of the task, so the list needs no memory. Workers change it under the lock that they already hold.
 
@@ -165,6 +186,8 @@ After the body has returned, workers end and do not wait for more tasks.
 - A list has the tasks that can run. A task that waits for its key is in no list: the task before it knows it. So workers never see it.
 - A map has the last task of each key in use. The last task of a key removes the key.
 - A task needs a place in the queue only if no worker is free for it, or if it waits for its key.
+- A task that waits leaves the queue when its context ends. It knows its number in the list, so this takes no search. It leaves a gap, and the list closes its gaps before it grows. A task that runs at once does not watch its context for this, so it costs nothing.
+- `Shutdown` waits for a task that leaves in this way, until the task has its result.
 - After a tiny task, the pool calls only one worker at a time, in the same way as a group.
 - A worker gets its goroutine with its first task. Each second, `sweep` ends the goroutines that the pool did not need since the last time. The timer runs only while a worker sleeps. So nothing keeps a forgotten pool in memory.
 

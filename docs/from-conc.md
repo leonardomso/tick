@@ -17,7 +17,9 @@ Stay with conc if your tasks cannot fail, need no context, and are very short. `
 | `conc.WaitGroup` | [`Run`](../README.md#run), with `NoLimit` |
 | `pool.New()` | [`Run`](../README.md#run) |
 | `pool.New().WithErrors()`, `.WithContext(ctx)` | [`RunAll`](../README.md#runall) |
-| `.WithCancelOnError()`, `.WithFailFast()` | [`Run`](../README.md#run) |
+| `.WithCancelOnError()` | [`RunJoin`](../README.md#runjoin), which also returns every error |
+| `.WithFailFast()` | [`Run`](../README.md#run) |
+| A pool in a field of a struct | [`Open`](../README.md#open), or [`pool`](../pool/README.md) if the tasks do not depend on each other |
 | `.WithMaxGoroutines(n)` | The limit, which each function has |
 | `pool.NewWithResults[T]()` | [`CollectAll`](../README.md#collectall) |
 | The same, with `.WithFailFast()` | [`Collect`](../README.md#collect) |

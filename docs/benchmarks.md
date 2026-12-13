@@ -20,7 +20,7 @@ tick is slower in these cases:
 - **8 tiny tasks**: `Run` takes 2 times as long as plain goroutines. It also has a limit, a context, names and errors.
 - **Many tasks of about 30 us in a group, with 4 CPUs**: 64 tasks take 28% longer than with conc, and 16 tasks 11%. With 1 CPU, or with tasks that sleep, there is no difference. `Map` does not have this cost.
 - **`Race` of 2 tiny tasks**: 2 times as long as plain goroutines. With 8 tasks there is no difference.
-- **`Pool.Go`**: 1.5 times as long as `Go` of pond, which gives no result. With a result, pond takes more than 3 times as long as tick.
+- **`Pool.Go`**: 1.6 times as long as `Go` of pond, which gives no result. With a result, pond takes more than 3 times as long as tick.
 
 ## With 1 CPU
 
@@ -37,9 +37,9 @@ The order of the methods can change with 1 CPU, because no work runs at the same
 | `Stream`, 1000 small items | 94 us | 436 us | 310 us |
 | `StreamUnordered`, 1000 small items | 93 us | | 332 us |
 | `StreamTasks`, 1000 small tasks | 177 us | 449 us | |
-| `Pool.Go` | 97 ns | | |
+| `Pool.Go` | 123 ns | | |
 
-`Go` of pond takes 64 ns, and 314 ns with a result. The other tables in this file are for 4 CPUs.
+`Go` of pond takes 61 ns, and 353 ns with a result. The other tables in this file are for 4 CPUs.
 
 ## Groups
 
@@ -97,13 +97,15 @@ If a few items are slow, `StreamUnordered` is much faster than an ordered stream
 
 | Method | Time | Allocations |
 |---|---|---|
-| pond `Go`, no result | 219 ns | 0 |
-| **tick `Pool.Go`**, context that cannot end | 329 ns | 1 |
-| **tick `Pool.Go`**, context that can end | 420 ns | 2 |
-| **tick `Pool.GoKey`**, 100 keys | 558 ns | 1 |
-| pond `Submit`, with a result | 1124 ns | 6 |
+| pond `Go`, no result | 141 ns | 0 |
+| **tick `Pool.Go`**, context that cannot end | 232 ns | 1 |
+| **tick `Pool.Go`**, context that can end, with a full queue | 672 ns | 5 |
+| **tick `Pool.GoKey`**, 100 keys | 448 ns | 1 |
+| pond `Submit`, with a result | 733 ns | 6 |
 | **tick `Batcher`**, 200 callers, round trip of about 1 ms | 11 us for each call | 0 |
 | The same calls one by one | 1048 us for each call | 3 |
+
+A task that waits in the queue watches its context, so that it can leave the queue at once. This costs about 380 ns and 3 allocations, and only if its context can end. A task that a free worker takes at once does not pay for it.
 
 A pool task that fails takes about 1 us longer than one that succeeds, and 4 allocations more. This is the price to [find each lost error](guide.md#find-each-lost-error).
 

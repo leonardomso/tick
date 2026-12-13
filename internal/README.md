@@ -4,7 +4,7 @@ These packages hold the code of `tick`, and what the public packages share. Go s
 
 | Package | What it does | Use it when |
 |---|---|---|
-| `group` | The code of `tick.Run`, `tick.RunAll`, `tick.Collect`, `tick.CollectAll`, `tick.Try` and `tick.Group` | You change them, or you build something on a group |
+| `group` | The code of `tick.Run`, `tick.RunAll`, `tick.RunJoin`, `tick.Open`, `tick.Collect`, `tick.CollectAll`, `tick.Try` and `tick.Group` | You change them, or you build something on a group |
 | `item` | The code of `tick.Map`, `tick.MapAll`, `tick.ForEach` and `tick.ForEachIndex`, and the queue of a stream | You change them |
 | `stream` | The code of `tick.Stream`, `tick.StreamUnordered` and `tick.StreamTasks` | You change them |
 | `race` | The code of `tick.Race` | You change it |
@@ -31,7 +31,10 @@ Why it exists: each public package must keep the same [contract](../docs/design.
 | Check a limit | `CheckLimit`, or `CheckStreamLimit` if the limit also bounds unread results. Never add to a limit, because `NoLimit` is the largest `int` |
 | Check a function that the program gives to a constructor or a wrapper | `CheckFunc` |
 | Say that work never ran | `NotStarted` |
-| Say why a context ended | `Canceled` |
+| Say why a context ended | `Canceled`, or `CanceledAs` to keep the words of the task |
+| Ignore the end of a context, but keep a failure beside it | `BesideCancel`. Never drop an error only because it matches `context.Canceled` |
+| Take one known error out of a joined one | `Without` |
+| Give work the values of one caller, but not its end | `ValuesContext` |
 | Compare with an error of a user | `Matches`, and not `errors.Is`, which panics if the target cannot be compared |
 | Call the methods of a user's error safely | `TryMethods`, where a panic still belongs to the function that returned the error |
 | Report a panic that nobody might read | `ReportAll` |

@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.3.0](https://github.com/leonardomso/tick/compare/v0.2.0...v0.3.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* **pool:** A task whose context ends in the queue ends at once, and not when a worker is free. The error of a pool task that has a failure beside the cancel is now reported as lost if nobody reads it.
+* **group:** After a cancel, the error of Run, RunAll, Collect and CollectAll also has a failure that a task returned together with the error of its context, and the words that a task added to it.
+* **loop:** Loop and Every fail the group with an error that is joined with ErrStop or with the error of the context. Return only ErrStop, or only ctx.Err(), to end without an error.
+
+### Features
+
+* add Open and Scope, a group that lives in a struct ([4ff29ad](https://github.com/leonardomso/tick/commit/4ff29ad6a6f188d9ddfe7ac30c9d642ee6fd9941))
+* add RunJoin, which cancels at the first failure and returns every error ([4ff29ad](https://github.com/leonardomso/tick/commit/4ff29ad6a6f188d9ddfe7ac30c9d642ee6fd9941))
+* **batch:** add WaitForAnswer and Values to the policy ([549e182](https://github.com/leonardomso/tick/commit/549e18202d151a0c0e1aa81219d2ba8aefe8dd2b))
+* **guard:** add RetryPolicy.Delay, for a service that says when to come back ([0b61f4f](https://github.com/leonardomso/tick/commit/0b61f4ff14264ac8a94cbba421612250c9ae9a73))
+* **guard:** show the state of a breaker, and use it without a function ([0b61f4f](https://github.com/leonardomso/tick/commit/0b61f4ff14264ac8a94cbba421612250c9ae9a73))
+* **pool:** add Drain, which waits without a cancel ([18eeef9](https://github.com/leonardomso/tick/commit/18eeef9cb66980d2c55f09906fc2ca54ba2441ce))
+* **pool:** count the accepted, dropped and refused tasks, and allow tick.NoLimit workers ([18eeef9](https://github.com/leonardomso/tick/commit/18eeef9cb66980d2c55f09906fc2ca54ba2441ce))
+* **share:** add NewWith, whose policy can give a call the values of its first caller ([549e182](https://github.com/leonardomso/tick/commit/549e18202d151a0c0e1aa81219d2ba8aefe8dd2b))
+
+
+### Bug Fixes
+
+* **core:** never report an error as lost while a caller reads it ([7c46741](https://github.com/leonardomso/tick/commit/7c46741370aa8cc0e1755fbe26e5a7f649fd2b2f))
+* **group:** keep what a canceled task says ([4ff29ad](https://github.com/leonardomso/tick/commit/4ff29ad6a6f188d9ddfe7ac30c9d642ee6fd9941))
+* **loop:** keep a failure that is joined with ErrStop or with a cancel ([01a50db](https://github.com/leonardomso/tick/commit/01a50dbd1842dc9f6858596541baad0516802e0c))
+* **pool:** free the place of a canceled task at once ([18eeef9](https://github.com/leonardomso/tick/commit/18eeef9cb66980d2c55f09906fc2ca54ba2441ce))
+* **share:** keep a failure beside the cancel for the last caller that leaves ([549e182](https://github.com/leonardomso/tick/commit/549e18202d151a0c0e1aa81219d2ba8aefe8dd2b))
+
 ## [0.2.0](https://github.com/leonardomso/tick/compare/v0.1.0...v0.2.0) (2026-12-13)
 
 

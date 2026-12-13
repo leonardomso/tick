@@ -5,7 +5,6 @@ package contest
 import (
 	"context"
 	"errors"
-	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -238,14 +237,12 @@ func (c *Contest[T]) await(n int, orOver bool) {
 // The context ends for one of two reasons: a cancel, or the end of the last copy. So this
 // goroutine needs nothing else to wait for both.
 func (c *Contest[T]) awaitAll() {
-	c.yield()
 	if c.live > 0 && c.ctx.Err() == nil {
 		c.last = true
 		c.mu.Unlock()
 		<-c.ctx.Done()
 		c.mu.Lock()
 	}
-	c.yield() // the other copies have just been canceled, so they often end now
 	if c.live == 0 {
 		return
 	}
@@ -261,15 +258,6 @@ func (c *Contest[T]) awaitAll() {
 	c.mu.Unlock()
 	watch.Stop()
 	c.mu.Lock()
-}
-
-// yield lets the copies run if there are any. c.mu is held, but not during that.
-func (c *Contest[T]) yield() {
-	if c.live > 0 {
-		c.mu.Unlock()
-		runtime.Gosched()
-		c.mu.Lock()
-	}
 }
 
 // running returns the name of each copy that runs, without the use of timer.

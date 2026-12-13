@@ -104,7 +104,7 @@ If you ignore the task, nobody reads its error. Handle the error inside the func
 
 Call `Shutdown` once, when no more work will come. It refuses new tasks and finishes the tasks in the queue.
 
-Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the running tasks and drops the tasks in the queue. It still waits for the running tasks, so they must watch their context.
+Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the running tasks and drops the tasks in the queue. It still waits for the running tasks, so they must watch their context. If a task ignores the cancel, the hook or the log gets the name of the pool after 10 seconds. The [guide](../docs/guide.md#find-each-stuck-task) explains these reports.
 
 | What happened after the cancel | `Shutdown` returns |
 |---|---|

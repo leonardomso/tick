@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+
+	"github.com/leonardomso/tick/internal/core"
 )
 
 // scheduler decides which task may run, and on which goroutine. It knows nothing
@@ -15,9 +17,10 @@ import (
 // already grown is cheaper than a new one.
 //
 // To wake a goroutine costs more than a tiny task. So no more workers are on their
-// way to ready than there are CPUs, and only one if the last task was tiny. When a
-// worker takes a task and others remain, it calls the next worker before it runs its
-// own task. So each ready task gets a worker, even if all the others never end.
+// way to ready than there are CPUs, and only one if the last task was tiny. But if
+// the workers come late, each ready task calls one; see core.Calls. When a worker
+// takes a task and others remain, it calls the next worker before it runs its own
+// task. So each ready task gets a worker, even if all the others never end.
 type scheduler struct {
 	limit   int
 	start   func()                  // the code of a new worker, in one closure for all of them
@@ -25,13 +28,14 @@ type scheduler struct {
 	workers sync.WaitGroup
 
 	mu      sync.Mutex
-	users   int         // the body, the tasks that have not ended, and those of Enter
-	held    int         // slots that tasks hold
-	ready   taskQueue   // tasks that hold a slot and have no worker yet
-	running runner      // the first of the tasks that workers have
-	coming  int         // workers that will look at ready soon
-	cpus    int32       // 0 if not known yet. An int32, so that a group needs less memory
-	idle    int32       // workers that wait for wake
+	users   int       // the body, the tasks that have not ended, and those of Enter
+	held    int       // slots that tasks hold
+	ready   taskQueue // tasks that hold a slot and have no worker yet
+	running runner    // the first of the tasks that workers have
+	coming  int       // workers that will look at ready soon
+	cpus    int32     // 0 if not known yet. An int32, so that a group needs less memory
+	idle    int32     // workers that wait for wake
+	calls   core.Calls
 	over    atomic.Bool // closed, for a look without the lock
 	tiny    bool        // the last task ended before a worker could come
 	ending  bool        // the body has returned
@@ -39,7 +43,6 @@ type scheduler struct {
 	waits   bool        // the owner waits until ended is called
 	wake    sync.Cond
 
-	yielding    int     // calls of Go that let the workers run first
 	first, last *caller // calls of Go that wait for a slot
 	spare       *caller // to use again
 }
@@ -156,14 +159,6 @@ const (
 // submit gives t a slot, and waits for one if there is none.
 func (s *scheduler) submit(ctx context.Context, t runner) answer {
 	s.mu.Lock()
-	if s.held == s.limit {
-		// Tasks are often tiny. To let a worker end them costs less than to wait.
-		s.yielding++
-		s.mu.Unlock()
-		runtime.Gosched()
-		s.mu.Lock()
-		s.yielding--
-	}
 	if s.closed {
 		s.mu.Unlock()
 		return tooLate
@@ -203,8 +198,11 @@ func (s *scheduler) admit(t runner) signal {
 
 // call finds a worker for the tasks in ready, if not enough are coming.
 func (s *scheduler) call() signal {
-	if s.coming >= s.ready.size || s.coming > 0 && (s.tiny || s.coming >= s.numCPU()) {
+	if s.coming >= s.ready.size || s.coming > 0 && (s.coming >= s.numCPU() || s.tiny && s.calls.Soon()) {
 		return signal{}
+	}
+	if s.coming == 0 && s.tiny {
+		s.calls.Called()
 	}
 	s.coming++
 	if s.idle > 0 {
@@ -232,9 +230,6 @@ func (s *scheduler) send(sig signal) {
 	}
 	if sig.caller != nil {
 		sig.caller.admitted <- struct{}{}
-		// The caller is now next on this CPU. A long task here would keep it from
-		// giving more work to the other ones.
-		runtime.Gosched()
 	}
 }
 
@@ -300,6 +295,7 @@ func (s *scheduler) next(last taken) taken {
 		release = s.mustRelease()
 	} else {
 		s.coming--
+		s.calls.Came()
 	}
 	if done && s.ready.head == nil && !s.ending && !s.closed {
 		s.idle++
@@ -308,6 +304,7 @@ func (s *scheduler) next(last taken) taken {
 		done = false
 		if !s.closed {
 			s.coming--
+			s.calls.Came()
 		}
 	}
 	if s.ready.head == nil {
@@ -323,26 +320,9 @@ func (s *scheduler) next(last taken) taken {
 	sig := s.call()
 	sig.caller = admitted
 	s.stepTake(t.task, done)
-	dry := done && s.yielding > 0 && s.runsDry()
 	s.mu.Unlock()
 	s.send(sig)
-	if dry {
-		runtime.Gosched()
-	}
 	return t
-}
-
-// runsDry reports whether a worker must let a caller of Go give more work before it runs
-// its own task. If not, the workers could end all the tasks in ready while that caller
-// waits for a CPU, and then have nothing to do.
-func (s *scheduler) runsDry() bool {
-	if s.ready.head == nil && !s.tiny {
-		return true
-	}
-	// If each CPU has a task, no new worker can come. So tiny can be wrong. With more
-	// callers, another one gives work in the meantime.
-	cpus := s.numCPU()
-	return cpus > 1 && s.yielding == 1 && s.first == nil && s.ready.size < cpus && s.held-s.ready.size >= cpus
 }
 
 // release gives back the slot of a task that has ended. The first caller that waits

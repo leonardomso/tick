@@ -36,10 +36,10 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Second round of features | `Race`, `Hedge`, `Share`, `Breaker`, `Stream`, `Every`, `Pool.Stats`, `RateLimiter` |
 | Third round of features | `ForEach`, `MapAll`, `Collect`, `StreamTasks`, `Try` |
 | A failure in `StreamUnordered` | The first failure in time is the last value. It cancels the other calls and ends the stream |
-| Fourth round of features | `CollectAll`, `ForEachIndex`, `PerCPU`, `NoLimit`, `StreamUnordered` |
+| Fourth round of features | `CollectAll`, `ForEachIndex`, `PerCPU`, `NoLimit`, `StreamUnordered`, `Pool.GoKey`, `Hook.Stuck` |
 | `NoLimit` in a stream | Panics. The limit of a stream also bounds the results that wait for the reader |
 | The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
-| A task that ignores its cancel | tick names it, through `Hook.Stuck` or the log, after `Hook.StuckAfter`. This is on by default, with 10 seconds. It is true wherever tick waits for canceled work, but `Pool.Shutdown` does not have it yet. tick still waits |
+| A task that ignores its cancel | tick names it, through `Hook.Stuck` or the log, after `Hook.StuckAfter`. This is on by default, with 10 seconds. It is true wherever tick waits for canceled work. tick still waits |
 | `Timeout` and stuck tasks | No report, because it would cost a timer for each call. The group around it reports |
 | `Try` | Always calls the function, also if the context has ended |
 | Speed | At least as fast as conc for the same work, and without more allocations. The contract comes first. [benchmarks.md](benchmarks.md) has the cases where tick is slower |
@@ -120,7 +120,9 @@ Each part has its package in `internal`. Names such as `Exec` and `Drain` are in
 
 A worker that takes a task while others remain first calls the next worker. So every ready task gets a worker, even if no other task ends. The last one to leave closes the group.
 
-A `Go` at a full group first yields, because a tiny task can end at once. If all CPUs run tasks, that caller gets no CPU soon. So a worker yields to it while a few tasks are still ready. If not, the CPUs would run out of work.
+To wake a worker costs more than a tiny task. So after a tiny task, a group calls only one worker at a time. `Calls` in `internal/core` measures how long such a worker needs to come. If it comes late, all CPUs are busy, and each task gets its own worker for some time.
+
+tick never calls `runtime.Gosched`. On an idle machine it can make tiny tasks faster. But if all CPUs are busy, the goroutine waits behind all the others, for up to 20 ms and more. [benchmarks.md](benchmarks.md#busy-cpus) has the numbers.
 
 After the body has returned, workers end and do not wait for more tasks.
 
@@ -148,7 +150,7 @@ After the body has returned, workers end and do not wait for more tasks.
 - The group cancels its tasks on each failure, as that of `Run` does. The queue stores the failure and cancels the group in one step, so no result can come in between.
 - If `items` fails, the queue closes after the results that are ready at that moment.
 
-**Race and Hedge.** `contest.Contest` starts the copies, finds the winner and waits for all copies. `Race` gives it a limit, and `Hedge` a delay. The first copy of `Hedge` runs on the goroutine of the caller. If it calls `Goexit`, the deferred `Close` ends the contest. The caller yields before it waits, because short copies then end at once. To look for stuck copies, `Hedge` sets the timer of its copies again.
+**Race and Hedge.** `contest.Contest` starts the copies, finds the winner and waits for all copies. `Race` gives it a limit, and `Hedge` a delay. The first copy of `Hedge` runs on the goroutine of the caller. If it calls `Goexit`, the deferred `Close` ends the contest. To look for stuck copies, `Hedge` sets the timer of its copies again.
 
 **Breaker.** While it is closed and counts no failure, calls read only one atomic value. Every change happens under the lock.
 
@@ -161,7 +163,7 @@ After the body has returned, workers end and do not wait for more tasks.
 - A list has the tasks that can run. A task that waits for its key is in no list: the task before it knows it. So workers never see it.
 - A map has the last task of each key in use. The last task of a key removes the key.
 - A task needs a place in the queue only if no worker is free for it, or if it waits for its key.
-- The lock is held for a shorter time than it takes to wake a goroutine. So a goroutine that finds it taken first lets others run.
+- After a tiny task, the pool calls only one worker at a time, in the same way as a group.
 
 A task whose context can end gets a `taskContext`. It makes a real context only if somebody asks for `Done`, or if the pool cancels the task.
 

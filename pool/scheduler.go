@@ -16,9 +16,10 @@ import (
 // waits in callers.
 //
 // To wake a goroutine costs more than a tiny task. So no more workers are on their
-// way to ready than there are CPUs, and only one if the last task was tiny. When a
-// worker takes a task and others remain, it calls the next worker before it runs its
-// own task. So each ready task gets a worker, even if all the others never end.
+// way to ready than there are CPUs, and only one if the last task was tiny. But if
+// the workers come late, each ready task calls one; see core.Calls. When a worker
+// takes a task and others remain, it calls the next worker before it runs its own
+// task. So each ready task gets a worker, even if all the others never end.
 type scheduler struct {
 	queue int // the places
 
@@ -32,6 +33,7 @@ type scheduler struct {
 	free   int // workers without a task
 	idle   int // those of them that wait for wake
 	coming int // those of them that will look at ready soon
+	calls  core.Calls
 	cpus   int
 	tiny   bool // the last task ended before a worker could come
 	wake   sync.Cond
@@ -39,7 +41,13 @@ type scheduler struct {
 
 // job is a poolTask of any result type, or a keyed. So the scheduler knows if a task
 // has a key without a look at the memory of the task.
-type job interface{ run(p *Pool, w *poolWorker) }
+type job interface {
+	run(p *Pool, w *poolWorker)
+	// owner returns the context and the hook of the caller. The task has them until
+	// forget, which a worker calls under the lock of the scheduler.
+	owner() (context.Context, *core.Hook)
+	forget()
+}
 
 // keyed is a task with a key.
 type keyed struct {
@@ -49,7 +57,9 @@ type keyed struct {
 	wanted bool   // callers.passed has gone by a caller who waits for this key
 }
 
-func (k *keyed) run(p *Pool, w *poolWorker) { k.task.run(p, w) }
+func (k *keyed) run(p *Pool, w *poolWorker)           { k.task.run(p, w) }
+func (k *keyed) owner() (context.Context, *core.Hook) { return k.task.owner() }
+func (k *keyed) forget()                              { k.task.forget() }
 
 // open starts with all workers on their way.
 func (s *scheduler) open(workers, queue int) {
@@ -57,18 +67,6 @@ func (s *scheduler) open(workers, queue int) {
 	s.cpus = runtime.GOMAXPROCS(0)
 	s.wake.L = &s.mu
 	s.keys = map[any]*keyed{}
-}
-
-// lock lets the owner of the lock run, and goes to sleep only if that does not help.
-// The lock is held for a shorter time than it takes to wake a goroutine.
-func (s *scheduler) lock() {
-	for range 12 {
-		if s.mu.TryLock() {
-			return
-		}
-		runtime.Gosched()
-	}
-	s.mu.Lock()
 }
 
 // waiting is the number of places that are taken.
@@ -123,14 +121,7 @@ func (s *scheduler) release(k *keyed) {
 // submit accepts t or returns the reason why not. Without wait, this reason can be
 // ErrFull.
 func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
-	var end <-chan struct{}
-	s.lock()
-	if wait && !s.fits(t) && !s.closed {
-		s.mu.Unlock()
-		end = ctx.Done()  // code of the user, so without the lock
-		runtime.Gosched() // tasks are often tiny, and then this costs less than to wait
-		s.lock()
-	}
+	s.mu.Lock()
 	switch {
 	case s.closed:
 		s.stepSubmit(t, "closed", false)
@@ -155,7 +146,7 @@ func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
 	s.mu.Unlock()
 	select {
 	case <-c.answered:
-	case <-end:
+	case <-ctx.Done():
 		if s.giveUp(c) {
 			return core.Canceled(ctx)
 		}
@@ -170,7 +161,7 @@ func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
 
 // giveUp reports whether c left before it got an answer.
 func (s *scheduler) giveUp(c *caller) bool {
-	s.lock()
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c.left {
 		return false
@@ -182,8 +173,11 @@ func (s *scheduler) giveUp(c *caller) bool {
 
 // call reports whether to wake a worker for the tasks in ready.
 func (s *scheduler) call() bool {
-	if s.idle == 0 || s.coming >= s.ready.size || s.coming > 0 && (s.tiny || s.coming >= s.cpus) {
+	if s.idle == 0 || s.coming >= s.ready.size || s.coming > 0 && (s.coming >= s.cpus || s.tiny && s.calls.Soon()) {
 		return false
+	}
+	if s.coming == 0 && s.tiny {
+		s.calls.Called()
 	}
 	s.idle--
 	s.coming++
@@ -193,19 +187,20 @@ func (s *scheduler) call() bool {
 // next ends the task that w had, and returns its next one. It returns nil if w must
 // end.
 func (s *scheduler) next(w *poolWorker) job { //nolint:ireturn // a task has any result type
-	s.lock()
+	s.mu.Lock()
 	var admitted *caller
-	if w.busy {
-		w.busy = false
+	if last := w.task; last != nil {
+		last.forget()
+		w.task = nil
 		s.tiny = s.coming > 0
 		s.free++
-		if w.keyed != nil {
-			s.release(w.keyed)
-			w.keyed = nil
+		if k, ok := last.(*keyed); ok {
+			s.release(k)
 		}
 		admitted = s.admit()
 	} else {
 		s.coming--
+		s.calls.Came()
 	}
 	for s.ready.size == 0 {
 		if s.closed {
@@ -217,11 +212,11 @@ func (s *scheduler) next(w *poolWorker) job { //nolint:ireturn // a task has any
 		s.stepNext(w, "sleep", nil, admitted, false)
 		s.wake.Wait()
 		s.coming--
+		s.calls.Came()
 	}
 	t := s.ready.pop()
 	s.free--
-	w.busy = true
-	w.keyed, _ = t.(*keyed)
+	w.task = t
 	call := s.call()
 	s.stepNext(w, "", t, admitted, call)
 	s.mu.Unlock()
@@ -274,7 +269,7 @@ func (s *scheduler) firstReady() *caller {
 
 // close refuses all callers. The workers end when ready is empty.
 func (s *scheduler) close() {
-	s.lock()
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
 	s.coming += s.idle

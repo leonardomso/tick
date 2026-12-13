@@ -5,7 +5,6 @@ package group
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"sync"
 
 	"github.com/leonardomso/tick/internal/core"
@@ -123,7 +122,6 @@ func (g *Group) Finish(err error) error {
 // await waits for the tasks. The context ends for one of two reasons: a cancel, or the
 // end of the last task. So this goroutine needs nothing else to wait for both.
 func (g *Group) await() {
-	runtime.Gosched() // if the tasks end now, this goroutine does not have to stop
 	if g.scheduler.isOpen() {
 		<-g.outcome.ctx.Done()
 		if g.scheduler.isOpen() {

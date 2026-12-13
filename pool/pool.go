@@ -46,15 +46,15 @@ type Pool struct {
 
 	_ [64]byte // the fields above never change, so they do not share a cache line with the lock
 
-	tasks scheduler
+	tasks   scheduler
+	watched bool // a Shutdown has canceled the tasks, and looks for stuck ones; under the lock
 }
 
 // poolWorker has the context of its current task, so that Shutdown can cancel it.
 // It also has the counts of its tasks, which only the worker itself writes.
 type poolWorker struct {
 	pool    *Pool
-	busy    bool                        // it has a task; under the lock of the scheduler
-	keyed   *keyed                      // of this task, or nil; also under the lock
+	task    job                         // nil if it has none; under the lock of the scheduler
 	current atomic.Pointer[taskContext] // nil if the context of the task cannot end
 
 	started, completed, failed atomic.Int64
@@ -144,7 +144,7 @@ func (p *Pool) Stats() Stats {
 	}
 	// Tasks that start while this reads would add up to more than the workers.
 	s.Running = min(int(started-s.Completed-s.Failed), len(p.workers))
-	p.tasks.lock()
+	p.tasks.mu.Lock()
 	defer p.tasks.mu.Unlock()
 	s.Queued = p.tasks.waiting()
 	return s
@@ -164,6 +164,7 @@ func (p *Pool) Stats() Stats {
 func (p *Pool) Go[T any](ctx context.Context, f func(context.Context) (T, error)) *tick.Task[T] {
 	t := newPoolTask(ctx, f)
 	if err := p.submit(ctx, t, true); err != nil {
+		t.forget()
 		t.refuse(p, err)
 	}
 	return &t.Task
@@ -207,6 +208,7 @@ func (p *Pool) GoKey[K comparable, T any](ctx context.Context, key K, f func(con
 	}
 	t := newKeyedTask(ctx, key, f)
 	if err := p.submit(ctx, &t.keyed, true); err != nil {
+		t.forget()
 		t.refuse(p, err)
 	}
 	return &t.Task
@@ -246,18 +248,54 @@ func (p *Pool) submit(ctx context.Context, t job, wait bool) error {
 // the queue. It still waits for the running tasks, so that no goroutine stays
 // behind. It returns an error if it dropped a task, or if a task failed after the
 // cancel. A task that still returns without an error was not cut. If all of them
-// do, Shutdown returns nil.
+// do, Shutdown returns nil. If a task ignores the cancel, Stuck of its [tick.Hook]
+// gets the name of the pool.
 //
 // You can call Shutdown more than once. Each call returns an error if one of
 // them cut work. A task of the pool must not call it, because it would wait for
 // itself.
 func (p *Pool) Shutdown(ctx context.Context) error {
 	p.tasks.close()
-	return p.drain.Await(ctx, fmt.Sprintf("pool %q", p.name), func() {
+	var watches []*core.Watch
+	err := p.drain.Await(ctx, fmt.Sprintf("pool %q", p.name), func() {
 		for i := range p.workers {
 			p.workers[i].stop(ErrClosed)
 		}
+		watches = p.watch()
 	})
+	for _, w := range watches {
+		w.Stop()
+	}
+	return err
+}
+
+// watch looks for stuck tasks after a cancel. Each task has its own hook, so each one has
+// its own watch. If another Shutdown does that already, watch returns none.
+func (p *Pool) watch() []*core.Watch {
+	p.tasks.mu.Lock()
+	defer p.tasks.mu.Unlock()
+	if p.watched {
+		return nil
+	}
+	p.watched = true
+	var watches []*core.Watch
+	for i := range p.workers {
+		w := &p.workers[i]
+		t := w.task
+		if t == nil {
+			continue
+		}
+		ctx, hook := t.owner()
+		watches = append(watches, core.WatchStuck(&valuesContext{Context: p.drain.Ctx, values: ctx}, hook, func() []string {
+			p.tasks.mu.Lock()
+			defer p.tasks.mu.Unlock()
+			if w.task != t {
+				return nil
+			}
+			return []string{p.name}
+		}))
+	}
+	return watches
 }
 
 func (w *poolWorker) Work(struct{}) {
@@ -350,8 +388,12 @@ func (t *poolTask[T]) refuse(p *Pool, reason error) {
 }
 
 // release finishes the task. The caller may keep it, so it must not keep what f
-// and ctx hold.
+// holds. For the context, see forget.
 func (t *poolTask[T]) release() {
-	t.f, t.ctx = nil, nil
+	t.f = nil
 	core.Finish(&t.Task)
 }
+
+func (t *poolTask[T]) owner() (context.Context, *core.Hook) { return t.ctx, t.hook }
+
+func (t *poolTask[T]) forget() { t.ctx = nil }

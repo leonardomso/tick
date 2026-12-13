@@ -35,6 +35,7 @@ Why it exists: each public package must keep the same [contract](../docs/design.
 | Compare with an error of a user | `Matches`, and not `errors.Is`, which panics if the target cannot be compared |
 | Call the methods of a user's error safely | `TryMethods`, where a panic still belongs to the function that returned the error |
 | Report a panic that nobody might read | `ReportAll` |
+| Report an error that nobody read | `WatchError`, before `Finish` |
 | Wait for canceled work | `WatchStuck` before the wait, and `Stop` after it. It names the tasks that ignore the cancel |
 | Keep a worker alive after `runtime.Goexit` | `Keep` |
 | Follow accepted work until `Shutdown` returns | `Drain` |

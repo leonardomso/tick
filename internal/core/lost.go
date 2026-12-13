@@ -1,0 +1,63 @@
+package core
+
+import (
+	"context"
+	"log/slog"
+	"runtime"
+	"sync/atomic"
+)
+
+// lostError is the error of a failed task until somebody reads it. It stands in the
+// task for the real error, so a task that succeeds pays nothing for it.
+type lostError struct {
+	err  error // of the task
+	read atomic.Bool
+
+	ctx  context.Context
+	hook *Hook
+	name string
+}
+
+func (l *lostError) Error() string { return l.err.Error() }
+
+// WatchError reports the error of t if the garbage collector finds t before anybody has
+// read that error. Call it before [Finish], and only for an error that no other way
+// reports. ctx must not lead to t, because t would then never be garbage.
+func WatchError[T any](ctx context.Context, hook *Hook, name string, t *Task[T]) {
+	l := &lostError{err: t.err, ctx: ctx, hook: hook, name: name}
+	t.err = l
+	runtime.AddCleanup(t, func(l *lostError) {
+		if !l.read.Load() {
+			go l.report() // the hook can block, and then no other cleanup of the program would run
+		}
+	}, l)
+}
+
+// seen returns the real error of a task, for a caller that reads it.
+func seen(err error) error {
+	if l, ok := err.(*lostError); ok { //nolint:errorlint // only a task has it, and never inside another error
+		if l.read.CompareAndSwap(false, true) {
+			l.ctx, l.hook = nil, nil // nobody needs them now, and the caller can keep the task for long
+		}
+		return l.err
+	}
+	return err
+}
+
+func (l *lostError) report() {
+	if l.hook == nil || l.hook.Lost == nil {
+		l.log()
+		return
+	}
+	defer func() {
+		if v := recover(); v != nil {
+			l.log()
+			logPanic(l.ctx, newPanicError(l.name, v))
+		}
+	}()
+	l.hook.Lost(l.ctx, TaskInfo{Name: l.name}, l.err)
+}
+
+func (l *lostError) log() {
+	slog.ErrorContext(l.ctx, "tick: nobody read the error of a task", "task", l.name, "error", l.err)
+}

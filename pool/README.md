@@ -149,7 +149,9 @@ The context covers the wait for room, the time in the queue, and the run. If it 
 | [`ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrClosed) | `Shutdown` was called before the task, or `Shutdown` had to cancel the task |
 | [`tick.ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted) | The task never ran, so it is safe to try again |
 
-If you ignore the task, nobody reads its error. Handle the error inside the function. A panic is always reported, through `tick.Hook` or the log.
+If you ignore the task, handle its error inside the function. A panic is always reported, through `tick.Hook` or the log.
+
+Do you forget that? Then tick reports the [lost error](../docs/guide.md#find-each-lost-error) too. But this report comes late, and not at all if the program ends first.
 
 ## Shut down
 

@@ -613,6 +613,7 @@ Use this `ctx` for all your work. Nested work gets the hook from it. Each field 
 | `TaskStart` | Before a task runs. It returns the context for the task |
 | `TaskEnd` | After a task ended, with its error |
 | `Panicked` | After a panic that [might otherwise stay hidden](docs/guide.md#find-each-panic). Without it, the panic goes to the log |
+| `Lost` | When a task of a pool failed, and [nobody read its error](docs/guide.md#find-each-lost-error). Without it, the log gets the error |
 | `Stuck` | When a task [ignores its cancel](#find-a-task-that-hangs). Without it, the log gets a warning |
 | `StuckAfter` | Not a function: how long tick waits before it calls `Stuck`. 0 means 10 seconds |
 

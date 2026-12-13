@@ -120,6 +120,10 @@ _Avoid_: Skipped, dropped, rejected
 The reason for work that was not started although its context had not ended, such as a full pool or an open breaker.
 _Avoid_: Rejection, denial
 
+**Lost error**:
+The error of a task that was dropped before anybody read it.
+_Avoid_: Unhandled error, ignored error, swallowed error
+
 **Stuck**:
 A task that still runs a long time after its cancel, while its owner waits for it. It does not end because it ignores its context.
 _Avoid_: Hung, blocked, leaked, zombie
@@ -131,5 +135,5 @@ A set of callbacks that sees tasks start, end, panic and get stuck.
 _Avoid_: Listener, observer, middleware
 
 **Report**:
-A fact handed to the hook, or else to the log, because no caller is certain to see it. It is a panic or a stuck task.
+A fact handed to the hook, or else to the log, because no caller is certain to see it. It is a panic, a lost error or a stuck task.
 _Avoid_: Alert, notification

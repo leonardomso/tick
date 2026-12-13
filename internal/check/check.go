@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -179,6 +180,7 @@ type Logs struct {
 
 	mu    sync.Mutex
 	tasks []string
+	lost  []string
 }
 
 // CaptureLogs sends the messages of the default logger to the result until the test ends.
@@ -199,14 +201,26 @@ func (l *Logs) Handle(_ context.Context, r slog.Record) error { //nolint:gocriti
 	defer l.mu.Unlock()
 	r.Attrs(func(a slog.Attr) bool {
 		if a.Key == "task" {
-			l.tasks = append(l.tasks, a.Value.String())
+			if strings.HasPrefix(r.Message, "tick: nobody read") {
+				l.lost = append(l.lost, a.Value.String())
+			} else {
+				l.tasks = append(l.tasks, a.Value.String())
+			}
 		}
 		return true
 	})
 	return nil
 }
 
-// Count is the number of messages so far.
+// Lost has the tasks whose errors nobody read. They come from the garbage collector, so
+// some can be from an earlier test. Use a name that no other test has.
+func (l *Logs) Lost() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.lost)
+}
+
+// Count is the number of messages so far, without those of Lost.
 func (l *Logs) Count() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()

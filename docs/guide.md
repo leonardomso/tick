@@ -60,6 +60,23 @@ The second way is for these panics:
 
 One panic can be reported twice. For example, a pool task waits for a batch, and the batch panics. Then the batch and the pool each report it.
 
+## Find each lost error
+
+A pool sends the mails of your shop. One day each mail fails, and nobody knows, because the code ignores the task that `Go` returns.
+
+tick looks for such tasks. If a task failed, and your program dropped it without a call of `Wait`, `Hook.Lost` gets the error. Without a hook, the log gets it.
+
+| What happened to the task | Report |
+|---|---|
+| It failed, and nobody read the error | Yes |
+| `Go` was called after `Shutdown`, so the task never ran | Yes |
+| It panicked | `Hook.Panicked` gets it at once |
+| Its own context ended | No, because the caller did that |
+
+The garbage collector of Go finds these tasks. So a report can come minutes later, and it does not come if the program ends first. Use it to find a mistake, and not to handle errors. For errors that you expect, write the code in the function of the task.
+
+Only a [`Pool`](../pool/README.md) needs this. In a group, each error reaches the caller of [`Run`](../README.md#run).
+
 ## Find each stuck task
 
 A stuck task is one that ignores its cancel. Go cannot stop it, so its owner waits for it, and your program seems to hang. After 10 seconds tick names the task. Without a hook, the log gets a warning with the name.

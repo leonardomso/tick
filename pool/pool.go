@@ -175,13 +175,13 @@ func (p *Pool) Stats() Stats {
 // such work, pass [context.WithoutCancel].
 //
 // You can ignore the returned task. A panic is always reported, through
-// [tick.Hook] or the log. An ordinary error is only in the task and in the
-// TaskEnd function of the hook.
+// [tick.Hook] or the log. If nobody reads an ordinary error, tick reports it too, but
+// late; see Lost of the hook. So handle an error that matters in f.
 func (p *Pool) Go[T any](ctx context.Context, f func(context.Context) (T, error)) *tick.Task[T] {
 	t := newPoolTask(ctx, f)
 	if err := p.submit(ctx, t, true); err != nil {
-		t.forget()
 		t.refuse(p, err)
+		t.forget()
 	}
 	return &t.Task
 }
@@ -224,8 +224,8 @@ func (p *Pool) GoKey[K comparable, T any](ctx context.Context, key K, f func(con
 	}
 	t := newKeyedTask(ctx, key, f)
 	if err := p.submit(ctx, &t.keyed, true); err != nil {
-		t.forget()
 		t.refuse(p, err)
+		t.forget()
 	}
 	return &t.Task
 }
@@ -393,14 +393,26 @@ func (t *poolTask[T]) settle(w *poolWorker) {
 	if err != nil {
 		w.failed.Add(1)
 		core.ReportAll(t.ctx, t.hook, err)
+		t.watchError(w.pool, err)
 	} else {
 		w.completed.Add(1)
 	}
 }
 
 func (t *poolTask[T]) refuse(p *Pool, reason error) {
-	core.Fail(&t.Task, core.NotStarted(p.name, reason))
+	err := core.NotStarted(p.name, reason)
+	core.Fail(&t.Task, err)
+	t.watchError(p, err)
 	t.release()
+}
+
+// watchError makes sure that err does not get lost. Nobody can miss a panic, which is
+// reported already, or the end of the context that the caller gave.
+func (t *poolTask[T]) watchError(p *Pool, err error) {
+	if _, panicked := core.AsPanic(err); panicked || core.MeaningOf(t.ctx, err) == core.Echo {
+		return
+	}
+	core.WatchError(t.ctx, t.hook, p.name, &t.Task)
 }
 
 // release finishes the task. The caller may keep it, so it must not keep what f

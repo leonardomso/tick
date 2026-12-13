@@ -37,6 +37,7 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Third round of features | `ForEach`, `MapAll`, `Collect`, `StreamTasks`, `Try` |
 | A failure in `StreamUnordered` | The first failure in time is the last value. It cancels the other calls and ends the stream |
 | Fourth round of features | `CollectAll`, `ForEachIndex`, `PerCPU`, `NoLimit`, `StreamUnordered`, `Pool.GoKey`, `Hook.Stuck` |
+| The item of a result in `StreamUnordered` | The reader does not get it. It has the same type as `Stream`, so you can change one to the other. A function that needs the item returns it too |
 | `NoLimit` in a stream | Panics. The limit of a stream also bounds the results that wait for the reader |
 | The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
 | A task that ignores its cancel | tick names it, through `Hook.Stuck` or the log, after `Hook.StuckAfter`. This is on by default, with 10 seconds. It is true wherever tick waits for canceled work. tick still waits |

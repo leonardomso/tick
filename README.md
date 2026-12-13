@@ -38,7 +38,7 @@ The `go` statement starts a goroutine and gives you nothing back. You must then 
 | Package | Use it to |
 |---|---|
 | `tick` (this page) | Run tasks that end before their caller returns |
-| [`tick/pool`](pool/README.md) | Run tasks that continue after their caller returns |
+| [`tick/pool`](pool/README.md) | Run tasks that continue after their caller returns, and keep the order for each key |
 | [`tick/batch`](batch/README.md) | Join many small calls into a few large calls |
 | [`tick/share`](share/README.md) | Join calls for the same key into one call |
 | [`tick/guard`](guard/README.md) | Protect a call with a timeout, retries, a hedge, a breaker or a rate limit |
@@ -162,19 +162,19 @@ The time and the allocations of the same work, with 4 CPUs. Lower is better:
 
 | Work | tick | [conc](https://github.com/sourcegraph/conc) | Plain goroutines |
 |---|---|---|---|
-| One small task | **238 ns**, 1 | 567 ns, 2 | 421 ns, 1 |
-| 8 small tasks | 5.3 us, 12 | 6.8 us, 29 | **2.8 us**, 9 |
-| `Map`, 1000 small items | **17 us**, 11 | 21 us, 23 | 18 us, 34 |
-| `ForEach`, 1000 small items | 13 us, 11 | 12 us, 20 | |
-| `MapAll`, 1000 small items | **31 us**, 13 | 1832 us, 4341 | |
-| `Collect`, 1000 small tasks | **270 us**, 2008 | 1972 us, 4341 | |
-| `Stream`, 1000 small items | **196 us**, 32 | 840 us, 3041 | 559 us, 53 |
-| `StreamTasks`, 1000 small tasks | **345 us**, 1037 | 855 us, 3041 | |
+| One small task | **135 ns**, 1 | 299 ns, 2 | 246 ns, 1 |
+| 8 small tasks | 3.5 us, 14 | 3.4 us, 29 | **1.7 us**, 9 |
+| `Map`, 1000 small items | 10 us, 12 | 24 us, 23 | 9 us, 34 |
+| `ForEach`, 1000 small items | **8 us**, 11 | 18 us, 20 | |
+| `MapAll`, 1000 small items | **17 us**, 14 | 1062 us, 4398 | |
+| `Collect`, 1000 small tasks | **195 us**, 2009 | 1057 us, 4391 | |
+| `Stream`, 1000 small items | **159 us**, 32 | 502 us, 3041 | 399 us, 53 |
+| `StreamTasks`, 1000 small tasks | **208 us**, 1037 | 503 us, 3041 | |
 
 A row without a bold number has no clear winner. conc has no function like `MapAll`, so that row uses its result pool. For groups, the table has the conc pool with a context, as in tick.
 
 - These tasks do almost nothing, so the table shows only the cost of the library. With real work, the difference is small.
-- tick is not always the fastest. Plain goroutines win for a few tiny tasks, and pond wins for pool tasks without a result.
+- tick is not always the fastest. Plain goroutines win for a few tiny tasks, conc wins for many tasks of about 30 us in a group, and pond wins for pool tasks without a result.
 - [docs/benchmarks.md](docs/benchmarks.md) has all the numbers, the cases where tick is slower, and the way to measure.
 
 ## Requirements

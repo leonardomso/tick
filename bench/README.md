@@ -37,6 +37,8 @@ A change counts only if `benchstat` shows a difference, with at least six runs o
 | `unordered_test.go` | `StreamUnordered` and `Stream`, with tiny items and with one slow item in ten |
 | `collect_test.go` | `Collect` and `Try` |
 | `race_test.go` | `Race` |
+| `pool_test.go` | The pool, also with keys, with many callers and with slow tasks |
+| `busy_test.go` | Groups, `Map` and the pool while other goroutines use all CPUs. Run it for each change of a scheduler |
 | `fan_test.go` | Groups with tasks that compute or sleep |
 | `conc_test.go` | Nothing. It has the tested code of [docs/from-conc.md](../docs/from-conc.md) |
 | `floor_test.go` | The same work without tick, which is the lowest possible cost, and calls from many goroutines at once |

@@ -43,16 +43,16 @@ type cleanup struct {
 }
 
 // Run is tick.Run.
-func Run[R any](ctx context.Context, limit int, f func(*Group) (R, error)) (R, error) {
+func Run[R any](ctx context.Context, limit int, f func(context.Context, *Group) (R, error)) (R, error) {
 	return run(ctx, limit, false, "Run", f)
 }
 
 // RunAll is tick.RunAll.
-func RunAll[R any](ctx context.Context, limit int, f func(*Group) (R, error)) (R, error) {
+func RunAll[R any](ctx context.Context, limit int, f func(context.Context, *Group) (R, error)) (R, error) {
 	return run(ctx, limit, true, "RunAll", f)
 }
 
-func run[R any](ctx context.Context, limit int, collect bool, name string, f func(*Group) (R, error)) (result R, err error) {
+func run[R any](ctx context.Context, limit int, collect bool, name string, f func(context.Context, *Group) (R, error)) (result R, err error) {
 	core.CheckLimit(limit)
 	g := New(ctx, limit, collect)
 	returned := false
@@ -79,7 +79,7 @@ func run[R any](ctx context.Context, limit int, collect bool, name string, f fun
 		err = g.Finish(err)
 		finished = true
 	}()
-	result, err = f(g)
+	result, err = f(g.Context(), g)
 	core.TryMethods(err) // a panic in them is one of f
 	returned = true
 	return result, err

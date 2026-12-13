@@ -188,7 +188,7 @@ func BenchmarkParallel(b *testing.B) {
 	})
 	b.Run("group", func(b *testing.B) {
 		b.ReportAllocs()
-		_, _ = tick.Run(b.Context(), limit, func(g *tick.Group) (none, error) {
+		_, _ = tick.Run(b.Context(), limit, func(_ context.Context, g *tick.Group) (none, error) {
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
 					g.Go("work", task)

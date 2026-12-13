@@ -21,11 +21,11 @@ func (fieldError) Error() string { return "field" }
 // compares the two.
 func TestErrorWithAFieldThatCannotBeCompared(t *testing.T) {
 	want := fieldError{[]int{1}}
-	for name, run := range map[string]func(context.Context, tick.Limit, func(*tick.Group) (int, error)) (int, error){
+	for name, run := range map[string]func(context.Context, tick.Limit, func(context.Context, *tick.Group) (int, error)) (int, error){
 		"Run": tick.Run[int], "RunAll": tick.RunAll[int],
 	} {
 		check.Bubble(t, name, func(t *testing.T) {
-			_, err := run(t.Context(), 2, func(g *tick.Group) (int, error) {
+			_, err := run(t.Context(), 2, func(_ context.Context, g *tick.Group) (int, error) {
 				first := g.Go("first", check.Failure(want))
 				second := g.Go("second", func(context.Context) (int, error) { return first.Wait() })
 				return second.Wait()
@@ -36,7 +36,7 @@ func TestErrorWithAFieldThatCannotBeCompared(t *testing.T) {
 		})
 		check.Bubble(t, name+" with such a cause", func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
-			_, err := run(ctx, 1, func(g *tick.Group) (int, error) {
+			_, err := run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) {
 				task := g.Go("t", func(ctx context.Context) (int, error) { <-ctx.Done(); return 0, context.Cause(ctx) })
 				synctest.Wait()
 				cancel(want)
@@ -69,14 +69,14 @@ func TestErrorWhoseMethodPanics(t *testing.T) {
 	for _, method := range []string{"Unwrap", "Is", "As"} {
 		broken, value := fmt.Errorf("wrapped: %w", &brokenError{method}), "broken "+method
 		check.Bubble(t, method+" is a panic of the task", func(t *testing.T) {
-			_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (int, error) {
+			_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (int, error) {
 				g.Go("wait", check.UntilCanceled)
 				return g.Go("bad", check.Failure(broken)).Wait()
 			})
 			check.PanicError(t, err, "bad", value)
 		})
 		check.Bubble(t, method+" is a panic of the body", func(t *testing.T) {
-			_, err := tick.RunAll(t.Context(), 1, func(g *tick.Group) (int, error) {
+			_, err := tick.RunAll(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 				g.Go("wait", check.UntilCanceled)
 				return 0, broken
 			})
@@ -87,14 +87,14 @@ func TestErrorWhoseMethodPanics(t *testing.T) {
 			check.PanicError(t, err, "m[0]", value)
 		})
 		check.Bubble(t, method+" is a panic of the loop", func(t *testing.T) {
-			_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+			_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 				tick.Loop(g, "l", tick.RestartPolicy{}, func(context.Context) error { return broken })
 				return 0, nil
 			})
 			check.PanicError(t, err, "l", value)
 		})
 		check.Bubble(t, method+" is a panic of the cleanup", func(t *testing.T) {
-			_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+			_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 				g.Cleanup("c", func(context.Context) error { return broken })
 				return 0, nil
 			})
@@ -102,7 +102,7 @@ func TestErrorWhoseMethodPanics(t *testing.T) {
 		})
 		check.Bubble(t, method+" in the cause of the caller is still a cancel", func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
-			_, err := tick.Run(ctx, 2, func(g *tick.Group) (int, error) {
+			_, err := tick.Run(ctx, 2, func(_ context.Context, g *tick.Group) (int, error) {
 				g.Go("a", check.UntilCanceled)
 				g.Go("b", func(ctx context.Context) (int, error) { <-ctx.Done(); return 0, check.ErrBoom })
 				synctest.Wait()

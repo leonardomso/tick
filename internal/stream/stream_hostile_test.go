@@ -633,7 +633,9 @@ func TestStreamSeveralFailures(t *testing.T) {
 			if n != 2 {
 				return check.UntilCanceled(ctx)
 			}
-			return tick.Run(ctx, 1, func(g *tick.Group) (int, error) { return g.Go("inner", check.Panicking("bad")).Wait() })
+			return tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) {
+				return g.Go("inner", check.Panicking("bad")).Wait()
+			})
 		}))
 		check.PanicError(t, err, "inner", "bad")
 		check.Elapsed(t, start, 0)

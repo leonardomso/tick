@@ -25,6 +25,7 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Panic in the body of `Run` | `Run` waits for the tasks and returns a `PanicError` |
 | `Goexit` in the body or a cleanup | `Run` cannot return. If a task panicked, `Run` raises that panic again |
 | Limit below 1, or `Go` after `Run` returned | Panic |
+| A mistake of the caller | tick makes it impossible if the types can. If not, it panics at the call, then it reports, and last it documents. A document protects only those who read it |
 | Retry | Our own, and small |
 | Metrics and traces | `Hook`, a struct of optional functions in the context. A new field does not break users. OpenTelemetry is a separate module |
 | Base of the other parts | `Map`, `Loop` and `Stream` run on a `Group`. So one scheduler decides when work starts |
@@ -34,7 +35,8 @@ Each part of tick keeps these four rules. All other documents use their names.
 | A failure in `StreamUnordered` | The first failure in time is the last value. It cancels the other calls and ends the stream |
 | The item of a result in `StreamUnordered` | The reader does not get it. It has the same type as `Stream`, so you can change one to the other. A function that needs the item returns it too |
 | `NoLimit` in a stream | Panics. The limit of a stream also bounds the results that wait for the reader |
-| The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
+| The body of `Run`, `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves. If `Run` gave only the group, the body would use the outer context. Then it would not see a failure, and `Run` would return late |
+| A function without a result | Returns `None`, an alias of `struct{}`. A second form of `Run` and `Go` without a result would double the names. A result must go through a return value, because a shared variable invites a data race |
 | A task that ignores its cancel | tick names it, through `Hook.Stuck` or the log, after `Hook.StuckAfter`. This is on by default, with 10 seconds. It is true wherever tick waits for canceled work. tick still waits |
 | `Timeout` and stuck tasks | No report, because it would cost a timer for each call. The group around it reports |
 | `Try` | Always calls the function, also if the context has ended |

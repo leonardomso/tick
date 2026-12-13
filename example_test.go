@@ -29,7 +29,11 @@ func ExampleRun() {
 		return 3, nil
 	}
 
-	report, err := tick.Run(ctx, 8, func(g *tick.Group) (string, error) {
+	renderPage := func(_ context.Context, name string, count int) (string, error) {
+		return fmt.Sprintf("%s: %d visits", name, count), nil
+	}
+
+	loadPage := func(ctx context.Context, g *tick.Group) (string, error) {
 		user := g.Go("load-user", loadUser)
 		visits := g.Go("load-visits", loadVisits)
 
@@ -43,10 +47,12 @@ func ExampleRun() {
 			return "", err
 		}
 
-		return fmt.Sprintf("%s: %d visits", name, count), nil
-	})
+		return renderPage(ctx, name, count)
+	}
 
-	fmt.Println(report, err)
+	page, err := tick.Run(ctx, 8, loadPage)
+
+	fmt.Println(page, err)
 	// Output: Ada: 3 visits <nil>
 }
 
@@ -61,13 +67,15 @@ func ExampleWithHook() {
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	defer cancel()
-	_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
-		g.Go("export", func(context.Context) (struct{}, error) {
+	exportAll := func(_ context.Context, g *tick.Group) (tick.None, error) {
+		g.Go("export", func(context.Context) (tick.None, error) {
 			time.Sleep(200 * time.Millisecond) // does not look at its context
-			return struct{}{}, nil
+			return tick.None{}, nil
 		})
-		return struct{}{}, nil
-	})
+		return tick.None{}, nil
+	}
+
+	_, err := tick.Run(ctx, 1, exportAll)
 
 	fmt.Println(err)
 	// Output:
@@ -92,16 +100,18 @@ func ExampleGroup_Cleanup() {
 		return nil
 	}
 
-	_, err := tick.Run(ctx, 4, func(g *tick.Group) (struct{}, error) {
+	writeRows := func(_ context.Context, g *tick.Group) (tick.None, error) {
 		g.Cleanup("close-file", closeFile) // runs after the last write
 
 		for _, row := range rows {
-			g.Go("write-row", func(ctx context.Context) (struct{}, error) {
-				return struct{}{}, write(ctx, row)
+			g.Go("write-row", func(ctx context.Context) (tick.None, error) {
+				return tick.None{}, write(ctx, row)
 			})
 		}
-		return struct{}{}, nil
-	})
+		return tick.None{}, nil
+	}
+
+	_, err := tick.Run(ctx, 4, writeRows)
 
 	fmt.Println(err)
 	// Output:
@@ -142,9 +152,11 @@ func ExampleRun_panic() {
 		panic("division by zero")
 	}
 
-	_, err := tick.Run(ctx, 2, func(g *tick.Group) (int, error) {
+	divideOnce := func(_ context.Context, g *tick.Group) (int, error) {
 		return g.Go("divide", divide).Wait()
-	})
+	}
+
+	_, err := tick.Run(ctx, 2, divideOnce)
 
 	if p, ok := errors.AsType[*tick.PanicError](err); ok {
 		fmt.Println("task:", p.Task)
@@ -165,14 +177,16 @@ func ExampleRunAll() {
 		return fmt.Errorf("%s is down", service)
 	}
 
-	_, err := tick.RunAll(ctx, 5, func(g *tick.Group) (struct{}, error) {
+	checkAll := func(_ context.Context, g *tick.Group) (tick.None, error) {
 		for _, service := range services {
-			g.Go("check", func(ctx context.Context) (struct{}, error) {
-				return struct{}{}, check(ctx, service)
+			g.Go("check", func(ctx context.Context) (tick.None, error) {
+				return tick.None{}, check(ctx, service)
 			})
 		}
-		return struct{}{}, nil
-	})
+		return tick.None{}, nil
+	}
+
+	_, err := tick.RunAll(ctx, 5, checkAll)
 
 	fmt.Println(err)
 	// Unordered output:
@@ -488,10 +502,12 @@ func ExampleLoop() {
 		ResetAfter: time.Hour,
 	}
 
-	_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
+	startWriter := func(_ context.Context, g *tick.Group) (tick.None, error) {
 		tick.Loop(g, "writer", policy, writeNext)
-		return struct{}{}, nil
-	})
+		return tick.None{}, nil
+	}
+
+	_, err := tick.Run(ctx, 1, startWriter)
 
 	fmt.Println(err)
 	// Output:
@@ -514,10 +530,12 @@ func ExampleEvery() {
 		return nil
 	}
 
-	_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
+	startHeartbeat := func(_ context.Context, g *tick.Group) (tick.None, error) {
 		tick.Every(g, "heartbeat", interval, tick.RestartPolicy{}, heartbeat)
-		return struct{}{}, nil
-	})
+		return tick.None{}, nil
+	}
+
+	_, err := tick.Run(ctx, 1, startHeartbeat)
 
 	fmt.Println(err)
 	// Output:
@@ -543,7 +561,7 @@ func Example_sideTask() {
 		return "12 orders", nil
 	}
 
-	report, err := tick.Run(ctx, 2, func(g *tick.Group) (string, error) {
+	work := func(_ context.Context, g *tick.Group) (string, error) {
 		tick.Every(g, "keep-lock", time.Second, tick.RestartPolicy{}, keepLock)
 
 		report, err := g.Go("write-report", writeReport).Wait()
@@ -553,7 +571,9 @@ func Example_sideTask() {
 
 		stop() // the report is complete, so keep-lock can end
 		return report, nil
-	})
+	}
+
+	report, err := tick.Run(ctx, 2, work)
 
 	fmt.Println(report, err)
 	// Output: 12 orders <nil>
@@ -649,7 +669,7 @@ func Example_service() {
 	}
 
 	// One slot for each of the three long tasks: http, http-stop and refresh.
-	_, err := tick.Run(ctx, 3, func(g *tick.Group) (struct{}, error) {
+	serve := func(ctx context.Context, g *tick.Group) (tick.None, error) {
 		// The batcher is registered first, so it stops last.
 		writer := batch.New("save", save,
 			batch.MaxSize(500),
@@ -662,7 +682,7 @@ func Example_service() {
 		g.Cleanup("stop-jobs", within(2*time.Second, jobs.Shutdown))
 
 		handle := func(w http.ResponseWriter, r *http.Request) {
-			saveVisit := func(ctx context.Context) (struct{}, error) {
+			saveVisit := func(ctx context.Context) (tick.None, error) {
 				return writer.Do(ctx, r.URL.Path)
 			}
 
@@ -676,7 +696,7 @@ func Example_service() {
 
 		listener, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
 		if err != nil {
-			return struct{}{}, err
+			return tick.None{}, err
 		}
 		server := &http.Server{
 			Handler:           http.HandlerFunc(handle),
@@ -688,22 +708,24 @@ func Example_service() {
 		}
 		stopServer := within(2*time.Second, server.Shutdown)
 
-		g.Go("http", func(context.Context) (struct{}, error) {
+		g.Go("http", func(context.Context) (tick.None, error) {
 			err := server.Serve(listener)
 			if errors.Is(err, http.ErrServerClosed) {
-				return struct{}{}, nil
+				return tick.None{}, nil
 			}
-			return struct{}{}, err
+			return tick.None{}, err
 		})
-		g.Go("http-stop", func(ctx context.Context) (struct{}, error) {
+		g.Go("http-stop", func(ctx context.Context) (tick.None, error) {
 			<-ctx.Done()
-			return struct{}{}, stopServer(context.WithoutCancel(ctx))
+			return tick.None{}, stopServer(context.WithoutCancel(ctx))
 		})
 
 		policy := tick.RestartPolicy{MaxPanics: 3}
 		tick.Every(g, "refresh", time.Second, policy, refresh)
-		return struct{}{}, nil
-	})
+		return tick.None{}, nil
+	}
+
+	_, err := tick.Run(ctx, 3, serve)
 
 	fmt.Println("stopped:", err)
 	// Output: stopped: <nil>

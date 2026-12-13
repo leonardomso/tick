@@ -56,15 +56,17 @@ wg.Wait()
 ```
 
 ```go
-loadTask := func(context.Context) (struct{}, error) {
+loadTask := func(context.Context) (tick.None, error) {
 	load()
-	return struct{}{}, nil
+	return tick.None{}, nil
 }
 
-_, err := tick.Run(ctx, tick.NoLimit, func(g *tick.Group) (struct{}, error) {
+loadAll := func(_ context.Context, g *tick.Group) (tick.None, error) {
 	g.Go("load", loadTask)
-	return struct{}{}, nil
-})
+	return tick.None{}, nil
+}
+
+_, err := tick.Run(ctx, tick.NoLimit, loadAll)
 ```
 
 ### Stop at the first failure

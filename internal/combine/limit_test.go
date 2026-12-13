@@ -20,8 +20,8 @@ import (
 // n times.
 func functions() map[string]func(ctx context.Context, limit tick.Limit, n int, f func(context.Context) (int, error)) error {
 	type task = func(context.Context) (int, error)
-	body := func(n int, f task) func(*tick.Group) (int, error) {
-		return func(g *tick.Group) (int, error) {
+	body := func(n int, f task) func(context.Context, *tick.Group) (int, error) {
+		return func(_ context.Context, g *tick.Group) (int, error) {
 			for range n {
 				g.Go("t", f)
 			}

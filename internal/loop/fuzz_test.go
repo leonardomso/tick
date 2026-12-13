@@ -206,7 +206,7 @@ func fuzzLoop(t *testing.T, s *script) {
 		}
 		return nil
 	}
-	_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+	_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 		if r.interval > 0 {
 			tick.Every(g, "l", r.interval, r.policy, body)
 		} else {

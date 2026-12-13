@@ -26,9 +26,9 @@ func TestHook(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _ = tick.RunAll(tick.WithHook(t.Context(), hook), 1, func(g *tick.Group) (int, error) {
+	_, _ = tick.RunAll(tick.WithHook(t.Context(), hook), 1, func(_ context.Context, g *tick.Group) (int, error) {
 		g.Go("ok", func(ctx context.Context) (int, error) {
-			return tick.Run(ctx, 1, func(g *tick.Group) (int, error) {
+			return tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) {
 				return g.Go("child", func(context.Context) (int, error) { return 1, nil }).Wait()
 			})
 		})

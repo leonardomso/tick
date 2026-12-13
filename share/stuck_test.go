@@ -23,7 +23,7 @@ func TestStuck(t *testing.T) {
 	check.Bubble(t, "when the last caller leaves", func(t *testing.T) {
 		stuck := check.NewStuck()
 		s := share.New("load", slow)
-		_, err := tick.Run(t.Context(), 3, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 			for i := range 3 {
 				g.Go("caller", func(context.Context) (int, error) {
 					_, _ = s.Do(timed(t, stuck.Hook(), time.Duration(i+1)*time.Second), 1)

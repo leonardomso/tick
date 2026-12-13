@@ -19,8 +19,10 @@ import (
 )
 
 func TestRun(t *testing.T) {
+	errFirst := errors.New("first")
+
 	check.Bubble(t, "each task has its own type", func(t *testing.T) {
-		got, err := tick.Run(t.Context(), 2, func(g *tick.Group) (string, error) {
+		got, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (string, error) {
 			n := g.Go("n", check.Value(7))
 			s := g.Go("s", check.Value("x"))
 			nv, err := n.Wait()
@@ -36,9 +38,33 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	check.Bubble(t, "the body sees the first failure", func(t *testing.T) {
+		start := time.Now()
+		_, err := tick.Run(t.Context(), 2, func(ctx context.Context, g *tick.Group) (check.None, error) {
+			g.Go("fails", check.Failure(errFirst))
+			<-ctx.Done()
+			check.Is(t, context.Cause(ctx), errFirst)
+			return check.None{}, ctx.Err()
+		})
+		check.Is(t, err, errFirst)
+		check.Elapsed(t, start, 0)
+	})
+
+	check.Bubble(t, "RunAll tells the body about a panic only", func(t *testing.T) {
+		_, err := tick.RunAll(t.Context(), 2, func(ctx context.Context, g *tick.Group) (check.None, error) {
+			_, _ = g.Go("fails", check.Failure(errFirst)).Wait()
+			check.Nil(t, ctx.Err())
+			g.Go("panics", func(context.Context) (check.None, error) { panic("bug") })
+			<-ctx.Done()
+			return check.None{}, nil
+		})
+		check.Is(t, err, errFirst)
+		check.PanicError(t, err, "panics", "bug")
+	})
+
 	check.Bubble(t, "waits for every task", func(t *testing.T) {
 		start := time.Now()
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("slow", check.After(time.Second))
 			return check.None{}, nil
 		})
@@ -49,7 +75,7 @@ func TestRun(t *testing.T) {
 	check.Bubble(t, "never exceeds the limit", func(t *testing.T) {
 		var running, highest atomic.Int64
 		start := time.Now()
-		_, err := tick.Run(t.Context(), 3, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 			for range 9 {
 				g.Go("count", func(context.Context) (check.None, error) {
 					n := running.Add(1)
@@ -71,7 +97,7 @@ func TestRun(t *testing.T) {
 
 	check.Bubble(t, "a task can start a task after the body returned", func(t *testing.T) {
 		var ran atomic.Bool
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("outer", func(context.Context) (check.None, error) {
 				time.Sleep(time.Second)
 				g.Go("inner", func(context.Context) (check.None, error) { ran.Store(true); return check.None{}, nil })
@@ -87,7 +113,7 @@ func TestRun(t *testing.T) {
 
 	check.Bubble(t, "the context ends when Run returns", func(t *testing.T) {
 		var ctx context.Context
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			return g.Go("keep", func(c context.Context) (check.None, error) { ctx = c; return check.None{}, nil }).Wait()
 		})
 		check.Nil(t, err)
@@ -98,7 +124,7 @@ func TestRun(t *testing.T) {
 func TestRunFailure(t *testing.T) {
 	check.Bubble(t, "cancels the siblings with the failure as cause", func(t *testing.T) {
 		var cause error
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("sibling", func(ctx context.Context) (check.None, error) {
 				<-ctx.Done()
 				cause = context.Cause(ctx)
@@ -114,7 +140,7 @@ func TestRunFailure(t *testing.T) {
 	})
 
 	check.Bubble(t, "fails the group even if the caller handled it", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			_, _ = g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			return check.None{}, nil
 		})
@@ -123,7 +149,7 @@ func TestRunFailure(t *testing.T) {
 
 	check.Bubble(t, "returns only the first", func(t *testing.T) {
 		second := errors.New("second")
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("late", func(ctx context.Context) (check.None, error) { <-ctx.Done(); return check.None{}, second })
 			synctest.Wait()
 			g.Go("first", check.Failure(check.ErrBoom))
@@ -135,7 +161,7 @@ func TestRunFailure(t *testing.T) {
 	})
 
 	check.Bubble(t, "of the body cancels the tasks", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("wait", check.UntilCanceled)
 			synctest.Wait()
 			return check.None{}, check.ErrBoom
@@ -146,7 +172,7 @@ func TestRunFailure(t *testing.T) {
 	})
 
 	check.Bubble(t, "keeps the context that the body added", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			_, err := g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			return check.None{}, fmt.Errorf("load user: %w", err)
 		})
@@ -156,7 +182,7 @@ func TestRunFailure(t *testing.T) {
 	})
 
 	check.Bubble(t, "is returned rather than a task that did not start", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			_, _ = g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			_, err := g.Go("late", check.Value(1)).Wait()
 			check.Is(t, err, tick.ErrNotStarted)
@@ -173,7 +199,7 @@ func TestRunFailure(t *testing.T) {
 func TestRunPanic(t *testing.T) {
 	check.Bubble(t, "cancels the siblings at once", func(t *testing.T) {
 		start := time.Now()
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("sibling", check.UntilCanceled)
 			synctest.Wait()
 			g.Go("bad", check.Panicking("boom"))
@@ -186,7 +212,7 @@ func TestRunPanic(t *testing.T) {
 	})
 
 	check.Bubble(t, "after another failure is not dropped", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("late", func(ctx context.Context) (check.None, error) { <-ctx.Done(); panic("late") })
 			synctest.Wait()
 			g.Go("first", check.Failure(check.ErrBoom))
@@ -197,7 +223,7 @@ func TestRunPanic(t *testing.T) {
 	})
 
 	check.Bubble(t, "is returned once, even through a second task", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			release := make(chan check.None)
 			bad := g.Go("bad", func(context.Context) (int, error) { <-release; panic("p") })
 			g.Go("reader", func(context.Context) (int, error) { return bad.Wait() })
@@ -211,9 +237,9 @@ func TestRunPanic(t *testing.T) {
 	})
 
 	check.Bubble(t, "in a nested group is not dropped", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("outer", func(ctx context.Context) (check.None, error) {
-				return tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+				return tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 					g.Go("inner", func(ctx context.Context) (check.None, error) { <-ctx.Done(); panic("late") })
 					return check.None{}, nil
 				})
@@ -226,7 +252,7 @@ func TestRunPanic(t *testing.T) {
 	})
 
 	check.Bubble(t, "is told apart from a cancel", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("bad", check.Panicking(context.Canceled))
 			return check.None{}, nil
 		})
@@ -236,7 +262,7 @@ func TestRunPanic(t *testing.T) {
 
 	check.Bubble(t, "in the body waits for the tasks", func(t *testing.T) {
 		ended := false
-		got, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+		got, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			g.Go("wait", func(ctx context.Context) (check.None, error) {
 				<-ctx.Done()
 				time.Sleep(time.Second)
@@ -259,7 +285,7 @@ func TestRunCancel(t *testing.T) {
 	check.Bubble(t, "Go returns at once when the group is full", func(t *testing.T) {
 		ctx, cancel := context.WithCancelCause(t.Context())
 		ran := false
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("hold", func(ctx context.Context) (check.None, error) {
 				<-ctx.Done()
 				time.Sleep(time.Minute)
@@ -282,7 +308,7 @@ func TestRunCancel(t *testing.T) {
 	check.Bubble(t, "a task never starts after it", func(t *testing.T) {
 		// The worker and the cancel become ready together.
 		for range 200 {
-			_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 				g.Go("bad", check.Failure(check.ErrBoom))
 				g.Go("late", func(_ context.Context) (check.None, error) { t.Error("ran"); return check.None{}, nil })
 				return check.None{}, nil
@@ -295,7 +321,7 @@ func TestRunCancel(t *testing.T) {
 		// With one processor, the worker cannot run before the body waits.
 		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 		ctx, cancel := context.WithCancel(t.Context())
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			task := g.Go("late", func(context.Context) (check.None, error) { t.Error("ran"); return check.None{}, nil })
 			cancel()
 			return task.Wait()
@@ -306,7 +332,7 @@ func TestRunCancel(t *testing.T) {
 
 	check.Bubble(t, "is not a failure if all the work is done", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
-		got, err := tick.Run(ctx, 1, func(g *tick.Group) (int, error) {
+		got, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) {
 			v, err := g.Go("done", check.Value(3)).Wait()
 			cancel()
 			return v, err
@@ -319,7 +345,7 @@ func TestRunCancel(t *testing.T) {
 
 	check.Bubble(t, "is returned with a failure that follows it", func(t *testing.T) {
 		ctx, cancel := context.WithCancelCause(t.Context())
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("bad", func(ctx context.Context) (check.None, error) { <-ctx.Done(); return check.None{}, check.ErrBoom })
 			synctest.Wait()
 			cancel(cause)
@@ -332,7 +358,7 @@ func TestRunCancel(t *testing.T) {
 
 	check.Bubble(t, "keeps the context that the body added", func(t *testing.T) {
 		ctx, cancel := context.WithCancelCause(t.Context())
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			cancel(cause)
 			_, err := g.Go("late", check.Value(1)).Wait()
 			return check.None{}, fmt.Errorf("load plan: %w", err)
@@ -347,7 +373,7 @@ func TestRunCancel(t *testing.T) {
 	check.Bubble(t, "matches the error and the cause, whichever the body returns", func(t *testing.T) {
 		for _, read := range []func(context.Context) error{context.Context.Err, context.Cause} {
 			ctx, cancel := context.WithCancelCause(t.Context())
-			_, err := tick.Run(ctx, 1, func(*tick.Group) (check.None, error) {
+			_, err := tick.Run(ctx, 1, func(context.Context, *tick.Group) (check.None, error) {
 				cancel(cause)
 				return check.None{}, read(ctx)
 			})
@@ -359,7 +385,7 @@ func TestRunCancel(t *testing.T) {
 	check.Bubble(t, "by a deadline matches DeadlineExceeded", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (int, error) { return g.Go("wait", check.UntilCanceled).Wait() })
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) { return g.Go("wait", check.UntilCanceled).Wait() })
 		check.Is(t, err, context.DeadlineExceeded)
 		check.NotIs(t, err, context.Canceled)
 	})
@@ -370,7 +396,7 @@ func TestRunAll(t *testing.T) {
 
 	check.Bubble(t, "lets every task finish and returns each error once", func(t *testing.T) {
 		finished := false
-		_, err := tick.RunAll(t.Context(), 4, func(g *tick.Group) (check.None, error) {
+		_, err := tick.RunAll(t.Context(), 4, func(_ context.Context, g *tick.Group) (check.None, error) {
 			var tasks []*tick.Task[int]
 			for _, e := range errs {
 				tasks = append(tasks, g.Go("bad", check.Failure(e)))
@@ -395,7 +421,7 @@ func TestRunAll(t *testing.T) {
 
 	check.Bubble(t, "a panic still cancels, joined with the errors", func(t *testing.T) {
 		start := time.Now()
-		_, err := tick.RunAll(t.Context(), 3, func(g *tick.Group) (check.None, error) {
+		_, err := tick.RunAll(t.Context(), 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 			_, _ = g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			g.Go("wait", check.UntilCanceled)
 			g.Go("panic", check.Panicking("p"))
@@ -409,7 +435,7 @@ func TestRunAll(t *testing.T) {
 
 	check.Bubble(t, "reports a cancel once", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
-		_, err := tick.RunAll(ctx, 3, func(g *tick.Group) (check.None, error) {
+		_, err := tick.RunAll(ctx, 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 			_, _ = g.Go("bad", check.Failure(check.ErrBoom)).Wait()
 			g.Go("a", check.UntilCanceled)
 			g.Go("b", check.UntilCanceled)
@@ -427,7 +453,7 @@ func TestGoexit(t *testing.T) {
 	exit := func(context.Context) (int, error) { runtime.Goexit(); return 0, nil }
 
 	check.Bubble(t, "in a task is a failure, and the worker is replaced", func(t *testing.T) {
-		_, err := tick.RunAll(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.RunAll(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			_, err := g.Go("exit", exit).Wait()
 			check.Is(t, err, tick.ErrGoexit)
 			v, err := g.Go("next", check.Value(1)).Wait()
@@ -445,7 +471,7 @@ func TestGoexit(t *testing.T) {
 		done := make(chan check.None)
 		go func() {
 			defer close(done)
-			_, _ = tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+			_, _ = tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 				g.Cleanup("c", func(context.Context) error { order = append(order, "cleanup"); return nil })
 				g.Go("wait", func(ctx context.Context) (check.None, error) {
 					<-ctx.Done()
@@ -478,7 +504,7 @@ func TestCleanup(t *testing.T) {
 				return nil
 			}
 		}
-		_, err := tick.Run(context.WithValue(t.Context(), key{}, "v"), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(context.WithValue(t.Context(), key{}, "v"), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Cleanup("1", record("1"))
 			g.Cleanup("2", record("2"))
 			g.Go("bad", func(context.Context) (check.None, error) {
@@ -496,7 +522,7 @@ func TestCleanup(t *testing.T) {
 
 	check.Bubble(t, "errors and panics are returned and stop nothing", func(t *testing.T) {
 		ran := false
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Cleanup("last", func(context.Context) error { ran = true; return nil })
 			g.Cleanup("panics", func(context.Context) error { panic("p") })
 			g.Cleanup("fails", func(context.Context) error { return check.ErrBoom })
@@ -512,9 +538,9 @@ func TestCleanup(t *testing.T) {
 
 func TestNestedWork(t *testing.T) {
 	check.Bubble(t, "in its own group does not deadlock", func(t *testing.T) {
-		got, err := tick.Run(t.Context(), 1, func(g *tick.Group) (int, error) {
+		got, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (int, error) {
 			return g.Go("outer", func(ctx context.Context) (int, error) {
-				return tick.Run(ctx, 1, func(g *tick.Group) (int, error) { return g.Go("inner", check.Value(5)).Wait() })
+				return tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) { return g.Go("inner", check.Value(5)).Wait() })
 			}).Wait()
 		})
 		check.Nil(t, err)
@@ -526,7 +552,7 @@ func TestNestedWork(t *testing.T) {
 	check.Bubble(t, "in the same full group is freed by a cancel", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (int, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (int, error) {
 			return g.Go("outer", func(context.Context) (int, error) { return g.Go("inner", check.Value(5)).Wait() }).Wait()
 		})
 		check.Is(t, err, context.DeadlineExceeded)
@@ -534,7 +560,7 @@ func TestNestedWork(t *testing.T) {
 }
 
 func TestGroupMisuse(t *testing.T) {
-	body := func(*tick.Group) (check.None, error) { return check.None{}, nil }
+	body := func(context.Context, *tick.Group) (check.None, error) { return check.None{}, nil }
 	for _, limit := range []tick.Limit{0, -1} {
 		check.Panics(t, func() { _, _ = tick.Run(t.Context(), limit, body) })
 		check.Panics(t, func() { _, _ = tick.RunAll(t.Context(), limit, body) })
@@ -543,7 +569,7 @@ func TestGroupMisuse(t *testing.T) {
 		})
 	}
 	var g *tick.Group
-	_, err := tick.Run(t.Context(), 1, func(inner *tick.Group) (check.None, error) { g = inner; return check.None{}, nil })
+	_, err := tick.Run(t.Context(), 1, func(_ context.Context, inner *tick.Group) (check.None, error) { g = inner; return check.None{}, nil })
 	check.Nil(t, err)
 	check.Panics(t, func() { g.Go("late", check.Value(1)) })
 	check.Panics(t, func() { g.Cleanup("late", func(context.Context) error { return nil }) })
@@ -551,7 +577,7 @@ func TestGroupMisuse(t *testing.T) {
 
 func TestTaskWaitContext(t *testing.T) {
 	check.Bubble(t, "stops waiting and leaves the task alone", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			task := g.Go("slow", check.After(time.Minute))
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
@@ -576,7 +602,7 @@ func TestGroupLateTasks(t *testing.T) {
 	check.Bubble(t, "all run", func(t *testing.T) {
 		for range 3000 {
 			var ran atomic.Int64
-			_, err := tick.Run(t.Context(), 3, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(t.Context(), 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 				for range 2 {
 					g.Go("outer", func(context.Context) (check.None, error) {
 						for range 4 {
@@ -602,7 +628,7 @@ func TestGroupStress(t *testing.T) {
 		for i := range 500 {
 			ctx, cancel := context.WithCancel(t.Context())
 			var started, ended atomic.Int64
-			_, _ = tick.Run(ctx, tick.Limit(1+i%7), func(g *tick.Group) (check.None, error) {
+			_, _ = tick.Run(ctx, tick.Limit(1+i%7), func(_ context.Context, g *tick.Group) (check.None, error) {
 				for n := range 20 {
 					g.Go("task", func(context.Context) (check.None, error) {
 						started.Add(1)
@@ -634,7 +660,7 @@ func TestGroupStress(t *testing.T) {
 func TestWaitContextCause(t *testing.T) {
 	check.Bubble(t, "matches the cause of its context", func(t *testing.T) {
 		cause := errors.New("because")
-		_, err := tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			task := g.Go("slow", check.After(time.Minute))
 			ctx, cancel := context.WithCancelCause(t.Context())
 			cancel(cause)
@@ -649,7 +675,7 @@ func TestWaitContextCause(t *testing.T) {
 
 func TestRunAllListsAPanicOnce(t *testing.T) {
 	check.Bubble(t, "also when another task returns it", func(t *testing.T) {
-		_, err := tick.RunAll(t.Context(), 3, func(g *tick.Group) (check.None, error) {
+		_, err := tick.RunAll(t.Context(), 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 			up := make(chan struct{})
 			g.Go("a", func(context.Context) (int, error) { <-up; panic("a") })
 			b := g.Go("b", func(ctx context.Context) (int, error) { close(up); <-ctx.Done(); panic("b") })
@@ -664,10 +690,10 @@ func TestRunAllListsAPanicOnce(t *testing.T) {
 
 func TestNestedGoexitAfterASiblingPanicked(t *testing.T) {
 	check.Bubble(t, "is a Goexit, not a second panic", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("sibling", func(context.Context) (int, error) { time.Sleep(time.Second); panic("p") })
 			inner := g.Go("inner", func(ctx context.Context) (int, error) {
-				return tick.Run(ctx, 1, func(*tick.Group) (int, error) { <-ctx.Done(); runtime.Goexit(); return 0, nil })
+				return tick.Run(ctx, 1, func(context.Context, *tick.Group) (int, error) { <-ctx.Done(); runtime.Goexit(); return 0, nil })
 			})
 			_, err := inner.Wait()
 			check.Is(t, err, tick.ErrGoexit)
@@ -679,9 +705,9 @@ func TestNestedGoexitAfterASiblingPanicked(t *testing.T) {
 
 func TestNewPanicBesideItsCause(t *testing.T) {
 	check.Bubble(t, "is not lost", func(t *testing.T) {
-		_, err := tick.Run(t.Context(), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(t.Context(), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("outer", func(ctx context.Context) (check.None, error) {
-				return tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+				return tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 					g.Cleanup("close", func(context.Context) error { panic("second") })
 					return g.Go("wait", func(ctx context.Context) (check.None, error) {
 						<-ctx.Done()
@@ -707,7 +733,7 @@ func TestCleanupGoexitEndsContext(t *testing.T) {
 		defer cancel()
 		var ctx context.Context
 		go func() {
-			_, _ = tick.Run(parent, 1, func(g *tick.Group) (check.None, error) {
+			_, _ = tick.Run(parent, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 				g.Cleanup("exit", func(context.Context) error { runtime.Goexit(); return nil })
 				return g.Go("keep", func(c context.Context) (check.None, error) { ctx = c; return check.None{}, nil }).Wait()
 			})
@@ -727,7 +753,7 @@ func TestPanicWithGoexitInRun(t *testing.T) {
 	for _, where := range []string{"body", "cleanup"} {
 		t.Run(where, func(t *testing.T) {
 			if os.Getenv("TICK_CRASH") == "1" {
-				_, _ = tick.Run(t.Context(), 1, func(g *tick.Group) (check.None, error) {
+				_, _ = tick.Run(t.Context(), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 					_, _ = g.Go("hidden", check.Panicking("do not lose this")).Wait()
 					if where == "body" {
 						runtime.Goexit()

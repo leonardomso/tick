@@ -794,7 +794,7 @@ func TestStreamAfterTheReaderLeft(t *testing.T) {
 		base := tick.WithHook(t.Context(), &tick.Hook{Panicked: func(context.Context, *tick.PanicError) { panics.Add(1) }})
 		ctx, cancel := context.WithCancelCause(base)
 		defer cancel(nil)
-		_, bug := tick.Run(t.Context(), 1, func(*tick.Group) (int, error) { panic("elsewhere") })
+		_, bug := tick.Run(t.Context(), 1, func(context.Context, *tick.Group) (int, error) { panic("elsewhere") })
 		f := func(ctx context.Context, n int) (int, error) {
 			if n == 0 {
 				return 0, nil

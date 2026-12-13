@@ -27,8 +27,8 @@ func cancelAfter(t *testing.T, d time.Duration, hook *tick.Hook) context.Context
 }
 
 // ignoring starts a task for each duration, which ignores its context for that time.
-func ignoring(durations ...time.Duration) func(*tick.Group) (check.None, error) {
-	return func(g *tick.Group) (check.None, error) {
+func ignoring(durations ...time.Duration) func(context.Context, *tick.Group) (check.None, error) {
+	return func(_ context.Context, g *tick.Group) (check.None, error) {
 		for _, d := range durations {
 			g.Go(d.String(), check.After(d))
 		}
@@ -57,7 +57,7 @@ func TestStuck(t *testing.T) {
 	check.Bubble(t, "after a failure and after a panic", func(t *testing.T) {
 		for name, run := range map[string]func(context.Context, *testing.T) error{
 			"failure": func(ctx context.Context, _ *testing.T) error {
-				_, err := tick.Run(ctx, 3, func(g *tick.Group) (check.None, error) {
+				_, err := tick.Run(ctx, 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 					g.Go("slow", check.After(time.Minute))
 					g.Go("bad", func(context.Context) (int, error) { time.Sleep(2 * time.Second); return 0, check.ErrBoom })
 					return check.None{}, nil
@@ -65,7 +65,7 @@ func TestStuck(t *testing.T) {
 				return err
 			},
 			"failure of the body": func(ctx context.Context, _ *testing.T) error {
-				_, err := tick.Run(ctx, 3, func(g *tick.Group) (check.None, error) {
+				_, err := tick.Run(ctx, 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 					g.Go("slow", check.After(time.Minute))
 					time.Sleep(2 * time.Second)
 					return check.None{}, check.ErrBoom
@@ -73,7 +73,7 @@ func TestStuck(t *testing.T) {
 				return err
 			},
 			"panic": func(ctx context.Context, _ *testing.T) error {
-				_, err := tick.RunAll(ctx, 3, func(g *tick.Group) (check.None, error) {
+				_, err := tick.RunAll(ctx, 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 					g.Go("slow", check.After(time.Minute))
 					g.Go("bad", func(context.Context) (int, error) { time.Sleep(2 * time.Second); panic(check.ErrBoom) })
 					return check.None{}, nil
@@ -94,7 +94,7 @@ func TestStuck(t *testing.T) {
 		ctx := tick.WithHook(t.Context(), stuck.Hook())
 		_, err := tick.Run(ctx, 3, ignoring(time.Hour, 2*time.Hour))
 		check.Nil(t, err)
-		_, err = tick.RunAll(ctx, 3, func(g *tick.Group) (check.None, error) { // an error cancels nothing here
+		_, err = tick.RunAll(ctx, 3, func(_ context.Context, g *tick.Group) (check.None, error) { // an error cancels nothing here
 			g.Go("slow", check.After(time.Hour))
 			return check.None{}, check.ErrBoom
 		})
@@ -104,7 +104,7 @@ func TestStuck(t *testing.T) {
 
 	check.Bubble(t, "not for a task that ends with its cancel", func(t *testing.T) {
 		stuck := check.NewStuck()
-		_, err := tick.Run(cancelAfter(t, time.Second, stuck.Hook()), 3, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(cancelAfter(t, time.Second, stuck.Hook()), 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("good", check.UntilCanceled)
 			g.Go("slow", func(ctx context.Context) (int, error) {
 				<-ctx.Done()
@@ -120,7 +120,7 @@ func TestStuck(t *testing.T) {
 
 	check.Bubble(t, "the time starts when the body has returned", func(t *testing.T) {
 		stuck := check.NewStuck()
-		_, err := tick.Run(cancelAfter(t, time.Second, stuck.Hook()), 3, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(cancelAfter(t, time.Second, stuck.Hook()), 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("slow", check.After(time.Hour))
 			time.Sleep(time.Minute) // the body ignores the cancel too, and tick cannot name it
 			return check.None{}, nil
@@ -131,9 +131,9 @@ func TestStuck(t *testing.T) {
 
 	check.Bubble(t, "each owner names its own task", func(t *testing.T) {
 		stuck := check.NewStuck()
-		_, err := tick.Run(cancelAfter(t, time.Second, stuck.Hook()), 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(cancelAfter(t, time.Second, stuck.Hook()), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("outer", func(ctx context.Context) (check.None, error) {
-				return tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+				return tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 					g.Go("inner", check.After(time.Hour))
 					return check.None{}, nil
 				})
@@ -146,7 +146,7 @@ func TestStuck(t *testing.T) {
 
 	check.Bubble(t, "a task that other tasks started", func(t *testing.T) {
 		stuck := check.NewStuck()
-		_, err := tick.Run(cancelAfter(t, 5*time.Second, stuck.Hook()), 4, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(cancelAfter(t, 5*time.Second, stuck.Hook()), 4, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("first", func(context.Context) (int, error) {
 				g.Go("second", check.After(time.Hour))
 				time.Sleep(2 * time.Second)
@@ -170,7 +170,7 @@ func TestStuckList(t *testing.T) {
 			release := make(chan struct{})
 			ctx, cancel := context.WithCancel(tick.WithHook(t.Context(), stuck.Hook()))
 			time.AfterFunc(time.Minute, func() { close(release) })
-			_, err := tick.Run(ctx, 5, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(ctx, 5, func(_ context.Context, g *tick.Group) (check.None, error) {
 				for i, name := range names {
 					ends := gone&(1<<i) != 0
 					if !ends {
@@ -253,7 +253,7 @@ func TestStuckAfter(t *testing.T) {
 
 	check.Bubble(t, "without a hook, the log has it after 10 seconds", func(t *testing.T) {
 		logs := check.CaptureLogs(t)
-		_, err := tick.Run(cancelAfter(t, time.Second, nil), 2, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(cancelAfter(t, time.Second, nil), 2, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("slow", check.After(time.Hour))
 			time.AfterFunc(11*time.Second-1, func() {
 				if logs.Count() != 0 {
@@ -364,7 +364,7 @@ func TestKeptTask(t *testing.T) {
 	for _, order := range [][]int{{1, 2, 3}, {2, 1, 3}, {3, 2, 1}, {2, 3, 1}} { // the one that is kept is the second
 		check.Bubble(t, fmt.Sprint(order), func(t *testing.T) {
 			others = nil
-			_, err := tick.Run(t.Context(), 3, func(g *tick.Group) (check.None, error) {
+			_, err := tick.Run(t.Context(), 3, func(_ context.Context, g *tick.Group) (check.None, error) {
 				var tasks []*tick.Task[*[1 << 20]byte]
 				for _, seconds := range order {
 					tasks = append(tasks, g.Go("t", func(context.Context) (*[1 << 20]byte, error) {

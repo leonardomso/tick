@@ -206,7 +206,7 @@ func round(t *testing.T) int64 {
 	var requests atomic.Int64
 	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(rand.IntN(200))*time.Millisecond)
 	defer cancel()
-	_, err := tick.Run(context.WithoutCancel(ctx), 32, func(g *tick.Group) (check.None, error) {
+	_, err := tick.Run(context.WithoutCancel(ctx), 32, func(_ context.Context, g *tick.Group) (check.None, error) {
 		for range 31 {
 			g.Go("client", func(context.Context) (check.None, error) {
 				for ctx.Err() == nil {

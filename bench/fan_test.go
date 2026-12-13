@@ -37,7 +37,7 @@ func BenchmarkFan(b *testing.B) {
 			b.Run(fmt.Sprintf("tick-%s%d", task.name, n), func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					_, _ = tick.Run(b.Context(), most, func(g *tick.Group) (none, error) {
+					_, _ = tick.Run(b.Context(), most, func(_ context.Context, g *tick.Group) (none, error) {
 						for range n {
 							g.Go("work", task.f)
 						}

@@ -18,7 +18,7 @@ import (
 
 // everyRun runs f under Every in a group of one, and returns the error of Run.
 func everyRun(ctx context.Context, interval time.Duration, policy tick.RestartPolicy, f func(context.Context) error) error {
-	_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+	_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 		tick.Every(g, "every", interval, policy, f)
 		return check.None{}, nil
 	})

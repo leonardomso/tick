@@ -75,7 +75,7 @@ func TestRetry(t *testing.T) {
 		calls := 0
 		_, err := guard.Retry(guard.RetryPolicy{Attempts: 3}, func(ctx context.Context) (int, error) {
 			calls++
-			return tick.Run(ctx, 1, func(*tick.Group) (int, error) { panic("p") })
+			return tick.Run(ctx, 1, func(context.Context, *tick.Group) (int, error) { panic("p") })
 		})(t.Context())
 		check.PanicError(t, err, "Run", "p")
 		if calls != 1 {
@@ -133,7 +133,7 @@ func TestRetryErrorKeepsWhatItHides(t *testing.T) {
 		p := pool.New("p", 1, 1)
 		defer check.Shutdown(t, p)
 		_, err := p.Go(ctx, guard.Retry(guard.RetryPolicy{Attempts: 2}, boom(func(context.Context) (int, error) {
-			_, bug := tick.Run(context.Background(), 1, func(*tick.Group) (int, error) { panic("bug") })
+			_, bug := tick.Run(context.Background(), 1, func(context.Context, *tick.Group) (int, error) { panic("bug") })
 			return 0, errors.Join(tick.ErrNotStarted, bug)
 		}))).Wait()
 		check.PanicError(t, err, "Run", "bug")

@@ -33,6 +33,9 @@ const NoLimit Limit = core.NoLimit
 // or a disk, can have a higher limit.
 func PerCPU() Limit { return Limit(runtime.GOMAXPROCS(0)) }
 
+// None is the result of a function that has no result. Return None{} and the error.
+type None = struct{}
+
 // Task is a started task, and later its result. It is safe for concurrent use.
 //
 //   - Wait() (T, error) waits for the task to finish, and returns its result.
@@ -181,7 +184,11 @@ func (g *Group) Cleanup(name string, f func(context.Context) error) {
 }
 
 // Run calls f with a new group, waits for every task of the group, and returns
-// the result of f.
+// the result of f. Return [None] if there is no result.
+//
+// The context that f gets is the context of the group, as in each task. Use it for
+// everything that f calls or waits for, and not ctx. If not, f does not see that a
+// task failed, and Run returns late.
 //
 // The first failure, of a task or of f, cancels the context of the group. Run
 // returns that failure, even if f handled it. If f returns an error that wraps
@@ -193,23 +200,23 @@ func (g *Group) Cleanup(name string, f func(context.Context) error) {
 //
 // If a task ignores the end of its context, Run waits for it, and Stuck of the [Hook]
 // gets its name. Run starts to wait when f has returned. So if f itself ignores the end
-// of ctx, there is no report. This is also true while f waits in Wait of a [Task]. Use
-// WaitContext there.
+// of its context, there is no report. This is also true while f waits in Wait of a
+// [Task]. Use WaitContext there.
 //
 // If f panics, Run waits for the tasks and returns a [PanicError]. If f or a
 // cleanup calls [runtime.Goexit], Run cannot return. If a task has panicked
 // too, Run then raises that panic again, so that it is not lost.
 //
 // Run panics if limit is below 1.
-func Run[R any](ctx context.Context, limit Limit, f func(*Group) (R, error)) (R, error) {
-	return group.Run(ctx, int(limit), func(g *group.Group) (R, error) { return f((*Group)(g)) })
+func Run[R any](ctx context.Context, limit Limit, f func(context.Context, *Group) (R, error)) (R, error) {
+	return group.Run(ctx, int(limit), func(ctx context.Context, g *group.Group) (R, error) { return f(ctx, (*Group)(g)) })
 }
 
 // RunAll is like [Run], but a failure does not cancel the other tasks. It
 // returns every error, combined with [errors.Join]. A panic is a bug and not an
 // expected failure, so it still cancels the group at once.
-func RunAll[R any](ctx context.Context, limit Limit, f func(*Group) (R, error)) (R, error) {
-	return group.RunAll(ctx, int(limit), func(g *group.Group) (R, error) { return f((*Group)(g)) })
+func RunAll[R any](ctx context.Context, limit Limit, f func(context.Context, *Group) (R, error)) (R, error) {
+	return group.RunAll(ctx, int(limit), func(ctx context.Context, g *group.Group) (R, error) { return f(ctx, (*Group)(g)) })
 }
 
 // Map calls f for each item, at most limit at a time. It returns the results in

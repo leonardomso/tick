@@ -18,7 +18,7 @@ import (
 
 func TestLoop(t *testing.T) {
 	run := func(ctx context.Context, policy tick.RestartPolicy, f func(context.Context) error) error {
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			tick.Loop(g, "loop", policy, f)
 			return check.None{}, nil
 		})
@@ -126,7 +126,7 @@ func TestEveryExtremeDurations(t *testing.T) {
 		var r check.Reports
 		ctx, cancel := context.WithTimeout(tick.WithHook(t.Context(), r.Hook()), 200*year)
 		defer cancel()
-		_, _ = tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, _ = tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			tick.Every(g, "e", interval, policy, func(context.Context) error {
 				if n++; n > 5 {
 					return tick.ErrStop
@@ -155,7 +155,7 @@ func TestLoopCanceledDuringBackoff(t *testing.T) {
 	check.Bubble(t, "does not return the panic that it has reported", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(tick.WithHook(t.Context(), &tick.Hook{Panicked: func(context.Context, *tick.PanicError) {}}), time.Second)
 		defer cancel()
-		_, err := tick.Run(ctx, 1, func(g *tick.Group) (check.None, error) {
+		_, err := tick.Run(ctx, 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			tick.Loop(g, "l", tick.RestartPolicy{MaxPanics: 5, Backoff: tick.Backoff{Min: time.Hour}}, func(context.Context) error { panic("p") })
 			return check.None{}, nil
 		})

@@ -144,7 +144,7 @@ Each line is there for a reason, and it is easy to forget one. With tick it is o
 A page needs a user and a number of visits. They come from two services, and the page should not wait for one and then for the other. Start both, and then read both results:
 
 ```go
-report, err := tick.Run(ctx, 8, func(g *tick.Group) (string, error) {
+loadPage := func(ctx context.Context, g *tick.Group) (string, error) {
 	user := g.Go("load-user", loadUser)
 	visits := g.Go("load-visits", loadVisits)
 
@@ -158,9 +158,13 @@ report, err := tick.Run(ctx, 8, func(g *tick.Group) (string, error) {
 		return "", err
 	}
 
-	return fmt.Sprintf("%s: %d visits", name, count), nil
-})
+	return renderPage(ctx, name, count)
+}
+
+page, err := tick.Run(ctx, 8, loadPage)
 ```
+
+`loadPage` is the body of the group. It gets two things: a context, which ends at the first failure, and the group, which starts tasks. Give this context to everything that the body calls, such as `renderPage`. With the outer context, the body would not see that a task has failed, and `Run` would return late.
 
 Each task keeps its own type, so `name` is a string and `count` is an int. If one task fails, `Run` cancels the other one. It returns when both have ended.
 
@@ -176,35 +180,41 @@ A task has two methods:
 The tasks often share something that you must close after the last one, such as a file. Register that with `g.Cleanup`:
 
 ```go
-_, err := tick.Run(ctx, 4, func(g *tick.Group) (struct{}, error) {
+writeRows := func(_ context.Context, g *tick.Group) (tick.None, error) {
 	g.Cleanup("close-file", closeFile) // runs after the last write
 
 	for _, row := range rows {
-		g.Go("write-row", func(ctx context.Context) (struct{}, error) {
-			return struct{}{}, write(ctx, row)
+		g.Go("write-row", func(ctx context.Context) (tick.None, error) {
+			return tick.None{}, write(ctx, row)
 		})
 	}
-	return struct{}{}, nil
-})
+	return tick.None{}, nil
+}
+
+_, err := tick.Run(ctx, 4, writeRows)
 ```
+
+A function that has no result returns `tick.None{}` and its error.
 
 Cleanups run after all the tasks, also after a failure or a panic. The last one runs first, as with `defer`. Their context never ends, so set a timeout inside if a cleanup can hang.
 
-Reference: [`tick.Run`](https://pkg.go.dev/github.com/leonardomso/tick#Run), [`tick.Group`](https://pkg.go.dev/github.com/leonardomso/tick#Group), [`Group.Go`](https://pkg.go.dev/github.com/leonardomso/tick#Group.Go), [`Group.Cleanup`](https://pkg.go.dev/github.com/leonardomso/tick#Group.Cleanup), [`tick.Task`](https://pkg.go.dev/github.com/leonardomso/tick#Task)
+Reference: [`tick.Run`](https://pkg.go.dev/github.com/leonardomso/tick#Run), [`tick.Group`](https://pkg.go.dev/github.com/leonardomso/tick#Group), [`Group.Go`](https://pkg.go.dev/github.com/leonardomso/tick#Group.Go), [`Group.Cleanup`](https://pkg.go.dev/github.com/leonardomso/tick#Group.Cleanup), [`tick.Task`](https://pkg.go.dev/github.com/leonardomso/tick#Task), [`tick.None`](https://pkg.go.dev/github.com/leonardomso/tick#None)
 
 ### RunAll
 
 You check five services before a release. Three of them are down. With `Run` you see one problem, fix it, and then see the next one. `RunAll` lets each task finish and returns all the errors:
 
 ```go
-_, err := tick.RunAll(ctx, 5, func(g *tick.Group) (struct{}, error) {
+checkAll := func(_ context.Context, g *tick.Group) (tick.None, error) {
 	for _, service := range services {
-		g.Go("check", func(ctx context.Context) (struct{}, error) {
-			return struct{}{}, check(ctx, service)
+		g.Go("check", func(ctx context.Context) (tick.None, error) {
+			return tick.None{}, check(ctx, service)
 		})
 	}
-	return struct{}{}, nil
-})
+	return tick.None{}, nil
+}
+
+_, err := tick.RunAll(ctx, 5, checkAll)
 ```
 
 A panic still stops the other tasks, because it is a bug.
@@ -463,10 +473,12 @@ policy := tick.RestartPolicy{
 	ResetAfter: time.Hour,
 }
 
-_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
+startWriter := func(_ context.Context, g *tick.Group) (tick.None, error) {
 	tick.Loop(g, "writer", policy, writeNext)
-	return struct{}{}, nil
-})
+	return tick.None{}, nil
+}
+
+_, err := tick.Run(ctx, 1, startWriter)
 ```
 
 `g` is the group of a [`Run`](#run). What your function returns decides what happens next:
@@ -507,10 +519,12 @@ heartbeat := func(context.Context) error {
 	return nil
 }
 
-_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
+startHeartbeat := func(_ context.Context, g *tick.Group) (tick.None, error) {
 	tick.Every(g, "heartbeat", interval, tick.RestartPolicy{}, heartbeat)
-	return struct{}{}, nil
-})
+	return tick.None{}, nil
+}
+
+_, err := tick.Run(ctx, 1, startHeartbeat)
 ```
 
 The first call is at once. If a call takes longer than the interval, `Every` skips the times that it missed. Errors, panics and the slot work as in [`Loop`](#loop).

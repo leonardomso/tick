@@ -66,7 +66,7 @@ func BenchmarkBusy(b *testing.B) {
 		})
 		run("tick-8", func(b *testing.B) {
 			for b.Loop() {
-				_, _ = tick.Run(b.Context(), 4, func(g *tick.Group) (none, error) {
+				_, _ = tick.Run(b.Context(), 4, func(_ context.Context, g *tick.Group) (none, error) {
 					for range 8 {
 						g.Go("work", task)
 					}
@@ -90,7 +90,7 @@ func BenchmarkBusy(b *testing.B) {
 			})
 		}
 		run("tick-group-callers", func(b *testing.B) {
-			_, _ = tick.Run(context.Background(), 4, func(g *tick.Group) (none, error) {
+			_, _ = tick.Run(context.Background(), 4, func(_ context.Context, g *tick.Group) (none, error) {
 				callers(b, func() { _, _ = g.Go("work", task).Wait() })
 				return none{}, nil
 			})

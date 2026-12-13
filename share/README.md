@@ -6,6 +6,7 @@ Package `share` joins calls for the same key into one call, as `singleflight` do
 
 - Use [`share.New`](#example) once for each kind of call, when the program starts.
 - Use [`Do`](#example) in each caller, with the key of what it needs.
+- Use [`share.NewWith`](#keep-the-trace-of-a-request) if the trace of a request must show the call.
 - Read [what happens when a caller leaves](#what-happens-when-a-caller-leaves) if your callers have short deadlines.
 - Read [calls inside calls](#calls-inside-calls) if your function needs the result of another key.
 
@@ -57,6 +58,25 @@ A caller that comes during the cancel starts a new call. It does not get the can
 
 If the call ignores its cancel, the last caller waits for it. After 10 seconds, the hook or the log gets the name of the `Share`. The [guide](../docs/guide.md#find-each-stuck-task) explains these reports.
 
+## Keep the trace of a request
+
+One request is slow, and you open its trace. The call is not in it, because a call belongs to many requests and has no values of them. `NewWith` takes a `Policy`, whose `Values` can give the call the values of the caller that started it:
+
+```go
+users := share.NewWith("load-user", loadUser, share.Policy{
+	Values: share.FirstCaller,
+})
+```
+
+| `Values` | The context of a call has |
+|---|---|
+| [`NoValues`](https://pkg.go.dev/github.com/leonardomso/tick/share#NoValues) | Only the hook of the first caller. This is the default, also for `New` |
+| [`FirstCaller`](https://pkg.go.dev/github.com/leonardomso/tick/share#FirstCaller) | All the values of the first caller. It does not have the deadline or the cancel |
+
+Use these values only for logs and traces. The other callers get the same result. If your function reads the tenant from the context, a caller gets the data of another tenant.
+
+Reference: [`share.NewWith`](https://pkg.go.dev/github.com/leonardomso/tick/share#NewWith), [`share.Policy`](https://pkg.go.dev/github.com/leonardomso/tick/share#Policy), [`share.Values`](https://pkg.go.dev/github.com/leonardomso/tick/share#Values)
+
 ## Calls inside calls
 
 The price of a set depends on the price of one cup. So the call for one key asks for another key. This works, also between two different `Share`s:
@@ -95,7 +115,7 @@ Reference: [`share.ErrCycle`](https://pkg.go.dev/github.com/leonardomso/tick/sha
 ## Rules
 
 - **Put everything that changes the answer in the key.** If the answer depends on the tenant, the key needs the tenant. If not, one tenant gets the data of another tenant.
-- **Do not read values from the context in your function.** The call serves many callers, so its context has no values from them.
+- **Do not read values from the context in your function.** The call serves many callers, so its context has no values from them. The [values of the first caller](#keep-the-trace-of-a-request) are only for logs and traces.
 - **Treat the result as read-only.** All callers get the same value. If it is a pointer, a slice or a map, a change is visible to all of them.
 
 A `Share` needs no shutdown and no limit. It runs a call only while a caller waits for it.

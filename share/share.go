@@ -36,8 +36,9 @@ var ErrCycle = errors.New("tick: shared calls wait for each other")
 // A Share needs no [tick.Limit]. Each call has at least one caller that waits
 // in [Share.Do]. So there are never more calls than callers.
 type Share[K comparable, T any] struct {
-	name string
-	f    func(context.Context, K) (T, error)
+	name  string
+	f     func(context.Context, K) (T, error)
+	first bool // Values is FirstCaller
 
 	mu    sync.Mutex
 	calls map[K]*call[T]
@@ -58,7 +59,7 @@ type call[T any] struct {
 // root is the first context of a call. It is a part of the call, so that it needs no
 // memory of its own.
 type root struct {
-	context.Context // has only the hook
+	context.Context // has only the hook, or the values of the first caller
 
 	node node
 }
@@ -70,13 +71,44 @@ func (r *root) Value(key any) any {
 	return r.Context.Value(key)
 }
 
+// Policy has the settings of a [Share]. Its zero value is that of [New].
+type Policy struct {
+	// Values says which values the context of a call has. The default is [NoValues].
+	Values Values
+}
+
+// Values says which values the context of a call has, next to its [tick.Hook].
+type Values uint8
+
+const (
+	// NoValues gives a call no values, because it belongs to several callers.
+	NoValues Values = iota
+	// FirstCaller gives a call the values of the caller that started it, such as the trace
+	// of its request. It takes neither the cancel nor the deadline of that caller.
+	//
+	// The other callers get the same result. So f must not take a user, a tenant or a
+	// permission from the context. Put them in the key.
+	FirstCaller
+)
+
 // New returns a Share that calls f for a key. The name appears in panics and in
 // the [tick.Hook].
 //
 // New panics if f is nil.
 func New[K comparable, T any](name string, f func(context.Context, K) (T, error)) *Share[K, T] {
 	core.CheckFunc("share.New", f == nil)
-	return &Share[K, T]{name: name, f: f, calls: make(map[K]*call[T])}
+	return NewWith(name, f, Policy{})
+}
+
+// NewWith is like [New], with settings.
+//
+// NewWith panics if f is nil, or if policy.Values is none of the constants.
+func NewWith[K comparable, T any](name string, f func(context.Context, K) (T, error), policy Policy) *Share[K, T] {
+	core.CheckFunc("share.NewWith", f == nil)
+	if policy.Values > FirstCaller {
+		panic(fmt.Sprintf("tick: share.Policy.Values must be NoValues or FirstCaller, got %d", policy.Values))
+	}
+	return &Share[K, T]{name: name, f: f, first: policy.Values == FirstCaller, calls: make(map[K]*call[T])}
 }
 
 // Do returns the result of f for key. If a call for key is running, Do joins it
@@ -100,8 +132,8 @@ func New[K comparable, T any](name string, f func(context.Context, K) (T, error)
 //
 // # The context of f
 //
-// One call serves several callers, so its context has no values of ctx. It has
-// only the [tick.Hook] of the first caller.
+// One call serves several callers, so its context has no values of ctx, unless Values of
+// the [Policy] says so. It has the [tick.Hook] of the first caller.
 //
 // # Calls inside calls
 //
@@ -161,7 +193,9 @@ func (s *Share[K, T]) join(ctx context.Context, caller *node, key K, d *int) (*c
 		return c, true
 	}
 	base, hook := context.Background(), core.HookFrom(ctx)
-	if hook != nil {
+	if s.first {
+		base = context.WithoutCancel(ctx)
+	} else if hook != nil {
 		base = tick.WithHook(base, hook)
 	}
 	c := &call[T]{root: root{Context: base}, hook: hook, callers: 1, done: make(chan struct{})}
@@ -232,9 +266,8 @@ func (s *Share[K, T]) leave(ctx context.Context, key K, c *call[T], d *int) erro
 			return nil
 		}
 		s.traceTake(d, true)
-		if core.MeaningOf(c.ctx, c.err) == core.NewPanic || errors.Is(c.err, core.ErrGoexit) {
-			// More went wrong than the cancel, for example in a hook.
-			err = fmt.Errorf("%w: %w", err, core.MarkRan(true, c.err))
+		if failure := core.BesideCancel(c.ctx, c.err); failure != nil { // more went wrong than the cancel
+			err = fmt.Errorf("%w: %w", err, core.MarkRan(true, failure))
 		}
 		return fmt.Errorf("tick: shared call %q was canceled: %w", s.name, err)
 	}

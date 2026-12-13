@@ -30,7 +30,7 @@ func TestBatcherConforms(t *testing.T) {
 		seed := rand.Uint64()
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 			r := rand.New(rand.NewPCG(seed, 0))
-			s := setup{size: 1 + r.IntN(3), wait: r.IntN(3), limit: 1 + r.IntN(2), callers: 2 + r.IntN(6), shutdowns: 1 + r.IntN(2)}
+			s := setup{size: 1 + r.IntN(3), wait: r.IntN(3), limit: 1 + r.IntN(2), callers: 2 + r.IntN(6), shutdowns: 1 + r.IntN(2), stay: r.IntN(2) == 0}
 			steps := trace.Record(func() {
 				if i%2 == 0 {
 					s.run(r) // the scheduler of Go chooses the order
@@ -50,7 +50,10 @@ func TestBatcherConforms(t *testing.T) {
 	}
 }
 
-type setup struct{ size, wait, limit, callers, shutdowns int }
+type setup struct {
+	size, wait, limit, callers, shutdowns int
+	stay                                  bool
+}
 
 // pause waits a short time, or not at all.
 func pause(n int) {
@@ -82,7 +85,7 @@ func (s setup) run(r *rand.Rand) {
 			return items, context.Cause(ctx)
 		}
 		return items, nil
-	}, batch.Policy{MaxSize: s.size, MaxWait: time.Duration(s.wait) * 20 * time.Microsecond, Limit: tick.Limit(s.limit)})
+	}, batch.Policy{MaxSize: s.size, MaxWait: time.Duration(s.wait) * 20 * time.Microsecond, Limit: tick.Limit(s.limit), WaitForAnswer: s.stay})
 
 	var wg sync.WaitGroup
 	for i := range s.callers {
@@ -140,9 +143,10 @@ CONSTANTS
   Wait = %s
   Limit = %d
   Shutdowns = {%s}
+  Stay = %s
   Mistake = "none"
 INVARIANT Promises
-`, names("c", s.callers), s.size, strings.ToUpper(strconv.FormatBool(s.wait > 0)), s.limit, names("s", s.shutdowns))
+`, names("c", s.callers), s.size, strings.ToUpper(strconv.FormatBool(s.wait > 0)), s.limit, names("s", s.shutdowns), strings.ToUpper(strconv.FormatBool(s.stay)))
 	file := filepath.Join(t.TempDir(), "Run.cfg")
 	check.Nil(t, os.WriteFile(file, []byte(config), 0o600))
 	return file

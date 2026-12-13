@@ -699,3 +699,24 @@ func TestShareHookInTheCall(t *testing.T) {
 		}
 	})
 }
+
+// The call has the trace of the request that started it.
+func ExampleNewWith() {
+	type traceKey struct{}
+	ctx := context.WithValue(context.Background(), traceKey{}, "trace 7")
+	loadUser := func(ctx context.Context, id string) (string, error) {
+		fmt.Println("load in", ctx.Value(traceKey{}))
+		return "user " + id, nil
+	}
+
+	users := share.NewWith("load-user", loadUser, share.Policy{
+		Values: share.FirstCaller,
+	})
+
+	user, err := users.Do(ctx, "42")
+
+	fmt.Println(user, err)
+	// Output:
+	// load in trace 7
+	// user 42 <nil>
+}

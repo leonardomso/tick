@@ -186,6 +186,13 @@ func BenchmarkMap1000(b *testing.B) {
 			_, _ = tick.Map(b.Context(), limit, "square", items, square)
 		}
 	})
+	b.Run("tick-map-hook", func(b *testing.B) { // a hook that only reports panics
+		b.ReportAllocs()
+		ctx := tick.WithHook(b.Context(), &tick.Hook{Panicked: func(context.Context, *tick.PanicError) {}})
+		for b.Loop() {
+			_, _ = tick.Map(ctx, limit, "square", items, square)
+		}
+	})
 }
 
 // A hundred items of about 10us of CPU work each: the cost of tick should not

@@ -106,14 +106,26 @@ func TestForEachIndex(t *testing.T) {
 // A worker treats its first item and the others apart. The hook must see all of them.
 func TestForEachHookSeesEachItem(t *testing.T) {
 	const items = 50
-	var starts, calls atomic.Int64
-	ctx := tick.WithHook(t.Context(), &tick.Hook{
-		TaskStart: func(ctx context.Context, _ tick.TaskInfo) context.Context { starts.Add(1); return ctx },
-	})
-	check.Nil(t, tick.ForEach(ctx, 2, "t", make([]int, items), func(context.Context, int) error { calls.Add(1); return nil }))
-	check.Nil(t, tick.ForEachIndex(ctx, 2, "t", items, func(context.Context, int) error { calls.Add(1); return nil }))
-	if starts.Load() != 2*items || calls.Load() != 2*items {
-		t.Fatalf("the hook saw %d starts of %d calls, want %d", starts.Load(), calls.Load(), 2*items)
+	var calls atomic.Int64
+	once := func(context.Context, int) error { calls.Add(1); return nil }
+	for name, hook := range map[string]func(saw *atomic.Int64) *tick.Hook{
+		"only TaskStart": func(saw *atomic.Int64) *tick.Hook {
+			return &tick.Hook{TaskStart: func(ctx context.Context, _ tick.TaskInfo) context.Context { saw.Add(1); return ctx }}
+		},
+		"only TaskEnd": func(saw *atomic.Int64) *tick.Hook {
+			return &tick.Hook{TaskEnd: func(context.Context, tick.TaskInfo, error) { saw.Add(1) }}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var saw atomic.Int64
+			calls.Store(0)
+			ctx := tick.WithHook(t.Context(), hook(&saw))
+			check.Nil(t, tick.ForEach(ctx, 2, "t", make([]int, items), once))
+			check.Nil(t, tick.ForEachIndex(ctx, 2, "t", items, once))
+			if saw.Load() != 2*items || calls.Load() != 2*items {
+				t.Fatalf("the hook saw %d of %d calls, want %d", saw.Load(), calls.Load(), 2*items)
+			}
+		})
 	}
 }
 

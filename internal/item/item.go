@@ -23,7 +23,7 @@ const slow = 2 * time.Microsecond
 // as a tiny item. The order of the fields matters for tiny items too.
 type work[T, R any] struct {
 	group   *group.Group
-	hook    *core.Hook
+	hook    *core.Hook // nil if it does not see each item
 	name    string
 	f       func(context.Context, T) (R, error) // of Map and MapAll
 	items   []T
@@ -44,7 +44,9 @@ type work[T, R any] struct {
 func (w *work[T, R]) do(ctx context.Context, limit int) error {
 	w.highest = min(int64(limit), w.size)
 	w.group = group.New(ctx, limit, w.keep != nil)
-	w.hook = w.group.Hook()
+	if hook := w.group.Hook(); core.SeesTasks(hook) {
+		w.hook = hook
+	}
 	w.worker = w.run
 	w.group.Spawn(w.name, w.worker)
 	return w.group.Finish(nil)

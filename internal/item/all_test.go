@@ -72,7 +72,7 @@ func TestForEach(t *testing.T) {
 	})
 }
 
-// observed runs f with a hook and without one, because a worker treats them apart.
+// observed runs f without a hook and with two kinds of them, because a worker treats them apart.
 func observed(t *testing.T, name string, f func(t *testing.T, ctx context.Context)) {
 	t.Helper()
 	check.Bubble(t, name, func(t *testing.T) { f(t, t.Context()) })
@@ -86,6 +86,9 @@ func observed(t *testing.T, name string, f func(t *testing.T, ctx context.Contex
 		if starts.Load() != ends.Load() {
 			t.Errorf("the hook saw %d starts and %d ends", starts.Load(), ends.Load())
 		}
+	})
+	check.Bubble(t, name+", with a hook for panics", func(t *testing.T) {
+		f(t, tick.WithHook(t.Context(), &tick.Hook{Panicked: func(context.Context, *tick.PanicError) {}}))
 	})
 }
 

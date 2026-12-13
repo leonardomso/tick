@@ -14,7 +14,7 @@ models/check.sh gate          # one folder
 go test -tags ticktrace -run Conforms ./...
 ```
 
-Set `TICK_CONFORM_RUNS=500` to compare more recorded runs of `guard`, `Group`, `Map` and the streams. A test skips a run if everystate gives up on it, because too many states match.
+Set `TICK_CONFORM_RUNS=500` to compare more recorded runs of `guard`, `Pool`, `Group`, `Map` and the streams. A test skips a run if everystate gives up on it, because too many states match.
 
 You need everystate only for this. Users of tick do not need it.
 
@@ -41,7 +41,7 @@ You need everystate only for this. Users of tick do not need it.
 | [loop](loop/Loop.tla) | `Loop` and `Every` in [internal/loop](../internal/loop/loop.go) |
 | [stream](stream/Stream.tla) | The scheduler in [internal/stream](../internal/stream/stream.go), with `Queue` in [internal/item](../internal/item/queue.go). [View.tla](stream/View.tla) is what users see |
 | [unordered](unordered/Unordered.tla) | The same two packages for `StreamUnordered`. A result takes the next free place, and the first failure ends the stream |
-| [pool](pool/Pool.tla) | `Pool` in [pool](../pool/pool.go), with `Drain`, `Gate` and `Keep` |
+| [pool](pool/Pool.tla) | `Pool` and its scheduler in [pool](../pool/scheduler.go), with `Drain` and `Keep` |
 | [batch](batch/Batch.tla) | `Batcher` in [batch](../batch/batch.go), with `Drain` and `Keep` |
 | [share](share/Share.tla) | `Share` in [share](../share/share.go) |
 | [race](race/Race.tla) | `Run` in [internal/race](../internal/race/race.go), and [internal/contest](../internal/contest/contest.go) |

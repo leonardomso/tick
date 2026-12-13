@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,15 +22,23 @@ import (
 	"github.com/leonardomso/tick/pool"
 )
 
+// runs is the number of random runs. Set TICK_CONFORM_RUNS to change it.
+func runs() int {
+	if n, err := strconv.Atoi(os.Getenv("TICK_CONFORM_RUNS")); err == nil {
+		return n
+	}
+	return 60
+}
+
 // TestPoolConforms compares random runs of a pool with models/pool.
 func TestPoolConforms(t *testing.T) {
-	for i := range 60 {
+	for i := range runs() {
 		seed := rand.Uint64()
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 			r := rand.New(rand.NewPCG(seed, 0))
-			workers, queue, tasks, shutdowns := 1+r.IntN(3), r.IntN(3), 2+r.IntN(4), 1+r.IntN(2)
-			kinds := make([]int, 4)
-			run := func() { randomRun(r, workers, queue, tasks, shutdowns, kinds) }
+			workers, queue, shutdowns := 1+r.IntN(3), r.IntN(3), r.IntN(3)
+			kinds := map[string]int{}
+			run := func() { randomRun(r, workers, queue, 2+r.IntN(5), shutdowns, kinds) }
 			steps := trace.Record(func() {
 				if i%2 == 0 {
 					run() // the scheduler of Go chooses the order
@@ -43,7 +51,7 @@ func TestPoolConforms(t *testing.T) {
 				maps.Copy(state, steps[i].State)
 				steps[i].State = state
 			}
-			check.Conforms(t, "pool", steps, "-hidden", "2", "-config", writeConfig(t, workers, queue, shutdowns, kinds), "PoolTrace.tla")
+			check.Conforms(t, "pool", steps, "-hidden", "0", "-config", writeConfig(t, workers, queue, shutdowns+1, kinds), "PoolTrace.tla")
 		})
 	}
 }
@@ -59,26 +67,50 @@ func pause(n int) {
 	}
 }
 
-// randomRun counts the tasks of each kind: those of TryGo first, and of each
-// the ones with a context that ends first.
-func randomRun(r *rand.Rand, workers, queue, tasks, shutdowns int, kinds []int) {
+// kindOf is the first part of the name of a task in the model.
+func kindOf(try, cancelable bool, key string) string {
+	kind := map[bool]string{true: "try", false: "go"}[try]
+	if cancelable {
+		kind += "Ctx"
+	}
+	return kind + key
+}
+
+// randomRun counts the tasks of each kind. It always ends with a Shutdown that waits.
+func randomRun(r *rand.Rand, workers, queue, tasks, shutdowns int, kinds map[string]int) {
 	p := pool.New("p", pool.Workers(workers), pool.Queue(queue))
 	var wg sync.WaitGroup
+	type number struct{}
+	// newContext returns a context that the model calls name, and no other task has.
+	newContext := func(name string, i int) context.Context {
+		ctx := context.WithValue(context.Background(), number{}, i)
+		trace.Name(name, ctx)
+		return ctx
+	}
 	// endLater returns a context that the model calls name, and ends it later.
 	endLater := func(action, name string, patience int) context.Context {
 		ctx, cancel := context.WithCancel(context.Background())
+		called := trace.Name(name, ctx)
 		wg.Go(func() {
 			pause(patience)
 			done := trace.Order()
 			cancel()
-			trace.Step(p, action, nil, trace.Name(name, ctx))
+			trace.Step(p, action, nil, called)
 			done()
 		})
 		return ctx
 	}
-	for range tasks {
-		start, length, how, kind, patience := r.IntN(10), r.IntN(12), r.IntN(4), r.IntN(4), r.IntN(20)
+	for i := range tasks {
+		start, length, how, patience := r.IntN(10), r.IntN(12), r.IntN(4), r.IntN(20)
+		try, cancelable, key := r.IntN(3) == 0, r.IntN(3) == 0, []string{"", "A", "A", "B"}[r.IntN(4)]
+		kind := kindOf(try, cancelable, key)
 		kinds[kind]++
+		ctx := context.Context(nil)
+		if cancelable {
+			ctx = endLater("EndContext", kind, patience)
+		} else {
+			ctx = newContext(kind, i)
+		}
 		f := func(ctx context.Context) (int, error) {
 			pause(length)
 			switch how {
@@ -93,58 +125,72 @@ func randomRun(r *rand.Rand, workers, queue, tasks, shutdowns int, kinds []int) 
 		}
 		wg.Go(func() {
 			pause(start)
-			ctx := context.Background()
-			if kind%2 == 0 {
-				ctx = endLater("EndContext", []string{"tryCtx", "", "goCtx"}[kind], patience)
-			}
-			if kind < 2 {
+			switch {
+			case try && key == "":
 				_, _ = p.TryGo(ctx, f)
-			} else {
+			case try:
+				_, _ = p.TryGoKey(ctx, key, f)
+			case key == "":
 				_, _ = p.Go(ctx, f).Wait()
+			default:
+				_, _ = p.GoKey(ctx, key, f).Wait()
 			}
 		})
 	}
 	for i := range shutdowns {
-		start, patience := r.IntN(20), r.IntN(25)
+		start, patience := r.IntN(40), r.IntN(25)
 		wg.Go(func() {
 			pause(start)
-			type number struct{}
-			ctx := context.WithValue(context.Background(), number{}, i) // each call needs its own, for its name
+			ctx := newContext("s", -1-i)
 			if patience < 15 {
-				ctx = endLater("TimeOut", "s", patience)
+				ctx = endLater("TimeOut", "late", patience)
 			}
 			_ = p.Shutdown(ctx)
 		})
 	}
 	wg.Wait()
+	_ = p.Shutdown(newContext("s", tasks))
 }
 
-// writeConfig returns the configuration of the model for one run. The names of
-// the tasks come from Pool.send.
-func writeConfig(t *testing.T, workers, queue, shutdowns int, kinds []int) string {
-	names := func(prefix string, n int) string {
-		all := make([]string, n)
-		for i := range all {
-			all[i] = fmt.Sprint(prefix, i+1)
+// writeConfig returns the configuration of the model for one run.
+func writeConfig(t *testing.T, workers, queue, shutdowns int, kinds map[string]int) string {
+	// tasks returns the names of those tasks for which choose reports true.
+	tasks := func(choose func(try, cancelable bool, key string) bool) string {
+		var all []string
+		for _, try := range []bool{false, true} {
+			for _, cancelable := range []bool{false, true} {
+				for _, key := range []string{"", "A", "B"} {
+					if kind := kindOf(try, cancelable, key); choose(try, cancelable, key) {
+						for i := range kinds[kind] {
+							all = append(all, fmt.Sprint(kind, i+1))
+						}
+					}
+				}
+			}
 		}
-		return strings.Join(all, ", ")
+		return "{" + strings.Join(all, ", ") + "}"
 	}
-	set := func(sets ...string) string { // without the empty ones
-		return strings.Join(slices.DeleteFunc(sets, func(s string) bool { return s == "" }), ", ")
+	ofKey := func(key string) string { return tasks(func(_, _ bool, k string) bool { return k == key }) }
+	calls := make([]string, 0, 2*shutdowns)
+	for i := range shutdowns {
+		calls = append(calls, fmt.Sprint("s", i+1), fmt.Sprint("late", i+1))
 	}
-	tryCtx, try, goCtx, wait := names("tryCtx", kinds[0]), names("try", kinds[1]), names("goCtx", kinds[2]), names("go", kinds[3])
 	config := fmt.Sprintf(`SPECIFICATION Spec
 CONSTANTS
-  Tasks = {%s}
-  Try = {%s}
-  Cancelable = {%s}
+  Tasks = %s
+  Keys = {%s, %s}
+  Try = %s
+  Cancelable = %s
   Stuck = {}
   Workers = %d
   Queue = %d
   Shutdowns = {%s}
   Mistake = "none"
 INVARIANT Promises
-`, set(tryCtx, try, goCtx, wait), set(tryCtx, try), set(tryCtx, goCtx), workers, queue, names("s", shutdowns))
+`,
+		tasks(func(bool, bool, string) bool { return true }), ofKey("A"), ofKey("B"),
+		tasks(func(try, _ bool, _ string) bool { return try }), tasks(func(_, cancelable bool, _ string) bool { return cancelable }),
+		workers, queue, strings.Join(calls, ", "))
 	file := filepath.Join(t.TempDir(), "Run.cfg")
 	check.Nil(t, os.WriteFile(file, []byte(config), 0o600))
 	return file

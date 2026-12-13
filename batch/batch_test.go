@@ -399,3 +399,28 @@ func ExampleBatcher() {
 	// 3 <nil>
 	// <nil>
 }
+
+// A caller has no time left, but it must know if its row was saved.
+func ExamplePolicy() {
+	ctx, cancel := context.WithCancel(context.Background())
+	saveUsers := func(_ context.Context, names []string) ([]int, error) {
+		cancel() // the caller has no more time, but the write goes on
+		return make([]int, len(names)), nil
+	}
+
+	batcher := batch.New("save-users", saveUsers, batch.Policy{
+		MaxSize:       500,
+		MaxWait:       2 * time.Millisecond,
+		Limit:         4,
+		WaitForAnswer: true,
+		Values:        batch.FirstCaller,
+	})
+
+	_, err := batcher.Do(ctx, "Ada")
+
+	fmt.Println("saved:", err == nil)
+	fmt.Println(batcher.Shutdown(context.Background()))
+	// Output:
+	// saved: true
+	// <nil>
+}

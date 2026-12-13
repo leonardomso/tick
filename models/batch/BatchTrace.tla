@@ -5,7 +5,7 @@
 \* only the caller sees it.
 EXTENDS Naturals
 
-CONSTANTS Callers, Impatient, Size, Wait, Limit, Shutdowns, Mistake
+CONSTANTS Callers, Impatient, Size, Wait, Limit, Shutdowns, Stay, Mistake
 
 VARIABLES
   pc, ended, in, got, closed, current, due, ready, running, timer, fired, aged,

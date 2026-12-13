@@ -8,6 +8,8 @@ Package `batch` joins many small calls into a few large calls. Each caller still
 - Use [`Do`](#example) in each caller, as if it made the call alone.
 - Use [`batch.Policy`](#settings) to choose between fewer calls and a shorter wait.
 - Return [an error for each item](#fail-only-one-item) if one bad item must not fail the others.
+- Use [`WaitForAnswer`](#what-happens-when-a-caller-leaves) if a caller must always know what happened to its item.
+- Use [`Values`](#keep-the-trace-of-a-request) if the trace of a request must show its batch.
 - Use [`Shutdown`](#shut-down) when your program stops, so that no item is lost.
 
 ## Why you need it
@@ -96,6 +98,8 @@ Each caller then checks the error of `Do`, and after that the `Err` of its resul
 | `MaxSize` | The largest number of items in one batch | The limit of your service. Minimum 1 |
 | `MaxWait` | How long the first item waits for other items | The delay that a caller can accept, for example 2 ms. 0 starts the batch as soon as the limit allows |
 | `Limit` | The number of batches that run at the same time | What the service can handle. Minimum 1 |
+| `WaitForAnswer` | `Do` waits for a batch that has started, also if its context ends | true if a caller must know [what happened to its item](#what-happens-when-a-caller-leaves) |
+| `Values` | The values of the context of a batch | `NoValues`, the default, or [`FirstCaller`](#keep-the-trace-of-a-request) |
 
 A batch starts when it has `MaxSize` items, or when `MaxWait` has passed. If all batches of the limit are running, the next batch waits and collects more items.
 
@@ -120,6 +124,36 @@ Each caller passes its own context to `Do`. What happens at its end depends on t
 | Has not started | Returns an error that matches `ErrNotStarted` | Is removed, so it has no effect |
 | Is running | Returns at once, with the error of the context | Stays in the batch, because other callers need it. It can still have an effect |
 
+In the second case, the caller does not know if its row was saved. To be certain, set `WaitForAnswer`. `Do` then waits for the batch, and returns the result of the item:
+
+```go
+batcher := batch.New("save-users", saveUsers, batch.Policy{
+	MaxSize:       500,
+	MaxWait:       2 * time.Millisecond,
+	Limit:         4,
+	WaitForAnswer: true,
+	Values:        batch.FirstCaller,
+})
+```
+
+- An error that matches `ErrNotStarted` means that the item had no effect. Each other error is that of the batch.
+- A caller can now wait longer than its deadline. So set a timeout in your function.
+
+## Keep the trace of a request
+
+One request is slow, and you open its trace. The write is not in it, because a batch belongs to many requests and has no values of them.
+
+Set `Values` to `batch.FirstCaller`. The batch then has the values of the first caller that still waits when it starts, such as its trace. It does not have the deadline or the cancel of that caller.
+
+| `Values` | The context of a batch has |
+|---|---|
+| [`NoValues`](https://pkg.go.dev/github.com/leonardomso/tick/batch#NoValues) | Only the hook of the first caller. This is the default |
+| [`FirstCaller`](https://pkg.go.dev/github.com/leonardomso/tick/batch#FirstCaller) | All the values of the first caller |
+
+Use these values only for logs and traces. The batch also has the items of other callers. If your function reads the tenant from the context, it uses the tenant of one caller for all of them.
+
+Reference: [`batch.Values`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Values)
+
 ## Shut down
 
 Your program stops while 50 rows wait for their batch. `Shutdown` refuses new items with `ErrClosed`, writes the 50 rows at once, and then returns. Call it when no more work will come. The [example](#example) shows the code.
@@ -137,7 +171,7 @@ Reference: [`Batcher.Shutdown`](https://pkg.go.dev/github.com/leonardomso/tick/b
 
 ## Rules
 
-- **Put all the data in the item.** The context of a batch has no values from its callers. If the function needs a tenant or a user, add it to the item.
+- **Put all the data in the item.** The context of a batch has no values from its callers, or only those of the first one. If the function needs a tenant or a user, add it to the item.
 - **Return a new slice of results from each call.** The callers read it after your function has returned. If the next call writes to the same slice, a caller can get a wrong result.
 - **Keep `Shutdown` out of your batch function**, because it would wait for itself.
 

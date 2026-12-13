@@ -29,6 +29,7 @@ CONSTANTS
   Wait,      \* FALSE if MaxWait is 0
   Limit,
   Shutdowns, \* each one is a call of Shutdown
+  Stay,      \* WaitForAnswer
   Mistake    \* "none", or the mistake of a Broken*.cfg
 
 VARIABLES
@@ -131,7 +132,7 @@ Answer(c) ==
 
 \* The select sees that the batch is done.
 Receive(c) ==
-  /\ pc[c] = "waiting" /\ bpc[in[c]] = "done"
+  /\ pc[c] \in {"waiting", "staying"} /\ bpc[in[c]] = "done"
   /\ pc' = [pc EXCEPT ![c] = "out"] /\ got' = [got EXCEPT ![c] = Answer(c)]
   /\ UNCHANGED <<ended, in, queueVars, timerVars, batchVars, workerVars, drainVars, shutdownVars>>
 
@@ -142,15 +143,17 @@ GiveUp(c) ==
   /\ UNCHANGED <<ended, in, got, queueVars, timerVars, batchVars, workerVars, drainVars, shutdownVars>>
 
 \* abandon, under the lock, with remove. A full batch that nobody waits for is
-\* forgotten. The current one can still get callers.
+\* forgotten. The current one can still get callers. With WaitForAnswer, a caller whose
+\* batch has started stays until it is done.
 Abandon(c) ==
   LET b == in[c]
       early == bpc[b] \in {"open", "ready"} \/ (Mistake = "abandon" /\ bpc[b] # "done")
+      stays == Stay /\ ~early /\ Mistake # "leave"
       gone  == bpc[b] = "ready" /\ Mistake # "keep" /\ \A i \in 1..Len(items[b]) : items[b][i] \in left[b] \cup {c}
   IN
   /\ pc[c] = "leaving"
-  /\ pc' = [pc EXCEPT ![c] = "out"]
-  /\ got' = [got EXCEPT ![c] = IF early THEN "not started" ELSE IF bpc[b] = "done" THEN Answer(c) ELSE "left"]
+  /\ pc' = [pc EXCEPT ![c] = IF stays THEN "staying" ELSE "out"]
+  /\ got' = [got EXCEPT ![c] = IF stays THEN @ ELSE IF early THEN "not started" ELSE IF bpc[b] = "done" THEN Answer(c) ELSE "left"]
   /\ left' = IF early THEN [left EXCEPT ![b] = @ \cup {c}] ELSE left
   /\ ready' = IF gone THEN SelectSeq(ready, LAMBDA r : r # b) ELSE ready
   /\ bpc' = IF gone THEN [bpc EXCEPT ![b] = "forgotten"] ELSE bpc
@@ -309,7 +312,7 @@ Busy    == {b \in Callers : bpc[b] \in {"taken", "running", "returned", "finishe
 Started(b) == bpc[b] \in {"running", "returned"} \/ outcome[b] \in {"ok", "failed", "goexit", "stopped"}
 
 TypeOK ==
-  /\ pc \in [Callers -> {"new", "waiting", "leaving", "out"}]
+  /\ pc \in [Callers -> {"new", "waiting", "leaving", "staying", "out"}]
   /\ bpc \in [Callers -> {"none", "open", "ready", "taken", "running", "returned", "finished", "done", "forgotten"}]
   /\ spc \in [Shutdowns -> {"new", "waiting", "stopped", "done"}]
   /\ current \in Callers \cup {None}
@@ -330,6 +333,9 @@ OneCall == \A c \in Callers : calls[c] <= 1
 \* The item of a caller that got "not started" is in no call.
 NotStartedIsTrue ==
   \A c, b \in Callers : got[c] = "not started" /\ Started(b) => \A i \in 1..Len(sent[b]) : sent[b][i] # c
+
+\* With WaitForAnswer, Do never returns without a word about an item that f got.
+AnswerIsCertain == Stay => \A c \in Callers : got[c] # "left"
 
 \* f is never called without an item.
 NeverForNobody == \A b \in Callers : Started(b) => sent[b] # <<>>

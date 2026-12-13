@@ -34,7 +34,28 @@ type Policy struct {
 	// Limit is the largest number of batches that run at the same time. It must be
 	// at least 1.
 	Limit tick.Limit
+	// WaitForAnswer makes [Batcher.Do] wait for the result of a batch that has started, also
+	// if ctx ends. Use it if a caller must know what happened to its item, such as a write
+	// that others read. Do then returns late if f is slow. f can set a deadline itself.
+	WaitForAnswer bool
+	// Values says which values the context of a batch has. The default is [NoValues].
+	Values Values
 }
+
+// Values says which values the context of a batch has, next to its [tick.Hook].
+type Values uint8
+
+const (
+	// NoValues gives a batch no values, because it belongs to several callers.
+	NoValues Values = iota
+	// FirstCaller gives a batch the values of the first caller that still waits when the
+	// batch starts, such as the trace of its request. It takes neither the cancel nor the
+	// deadline of that caller.
+	//
+	// The batch also has the items of the others. So f must not take a user, a tenant or a
+	// permission from the context. Put them in the item.
+	FirstCaller
+)
 
 // Batcher joins many small calls into a few large calls. Its methods are safe
 // for concurrent use.
@@ -47,6 +68,8 @@ type Batcher[T, R any] struct {
 	size  int
 	wait  time.Duration
 	limit int
+	stay  bool // WaitForAnswer
+	first bool // Values is FirstCaller
 	drain *core.Drain
 
 	mu      sync.Mutex
@@ -63,8 +86,10 @@ type Batcher[T, R any] struct {
 
 type batch[T, R any] struct {
 	items    []T
-	canceled []int // callers that left before the start
-	position []int // index in results for each caller; nil if unchanged
+	contexts []context.Context // of the callers, until the start; nil with NoValues
+	values   context.Context   // of the batch; nil with NoValues
+	canceled []int             // callers that left before the start
+	position []int             // index in results for each caller; nil if unchanged
 	callers  int
 	opened   time.Time
 	started  bool
@@ -94,12 +119,17 @@ func New[T, R any](name string, f func(context.Context, []T) ([]R, error), polic
 		panic(fmt.Sprintf("tick: batch.Policy.MaxWait must be at least 0, got %v", policy.MaxWait))
 	}
 	core.CheckTime("batch.Policy.MaxWait", policy.MaxWait)
+	if policy.Values > FirstCaller {
+		panic(fmt.Sprintf("tick: batch.Policy.Values must be NoValues or FirstCaller, got %d", policy.Values))
+	}
 	b := &Batcher[T, R]{
 		name:  name,
 		f:     f,
 		size:  policy.MaxSize,
 		wait:  policy.MaxWait,
 		limit: int(policy.Limit),
+		stay:  policy.WaitForAnswer,
+		first: policy.Values == FirstCaller,
 		drain: core.NewDrain(ErrClosed, 1), // the batcher itself, until Shutdown
 	}
 	return b
@@ -110,12 +140,14 @@ func New[T, R any](name string, f func(context.Context, []T) ([]R, error), polic
 // batch is also reported, through [tick.Hook] or the log.
 //
 // If ctx ends before the batch starts, Do removes item, and the error matches
-// [tick.ErrNotStarted]. If ctx ends later, Do returns at once. The batch
-// continues with item in it, because other callers need it.
+// [tick.ErrNotStarted]. If ctx ends later, Do returns at once, and nobody knows what
+// happens to item. The batch continues with item in it, because other callers need it. With
+// WaitForAnswer of the [Policy], Do waits for the result instead. So an error that does not
+// match ErrNotStarted is then always that of the batch.
 //
-// One batch serves several callers, so its context has no values of ctx. It has
-// only the [tick.Hook] of the first caller, which observes the batch and the
-// tasks that it starts.
+// One batch serves several callers, so its context has no values of ctx, unless Values of
+// the Policy says so. It has the [tick.Hook] of the first caller, which observes the batch
+// and the tasks that it starts.
 func (b *Batcher[T, R]) Do(ctx context.Context, item T) (R, error) {
 	var zero R
 	if ctx.Err() != nil {
@@ -129,8 +161,12 @@ func (b *Batcher[T, R]) Do(ctx context.Context, item T) (R, error) {
 	case <-c.done:
 	case <-ctx.Done():
 		b.traceGiveUp(c, i)
-		if err := b.abandon(ctx, c, i); err != nil {
+		stays, err := b.abandon(ctx, c, i)
+		if err != nil {
 			return zero, err
+		}
+		if stays {
+			<-c.done
 		}
 	}
 	if c.err != nil {
@@ -164,6 +200,9 @@ func (b *Batcher[T, R]) add(ctx context.Context, item T) (*batch[T, R], int, err
 	i := len(c.items)
 	c.items = append(c.items, item)
 	c.callers++
+	if b.first {
+		c.contexts = append(c.contexts, ctx)
+	}
 	if len(c.items) == b.size {
 		b.ready = append(b.ready, b.take())
 	}
@@ -172,9 +211,10 @@ func (b *Batcher[T, R]) add(ctx context.Context, item T) (*batch[T, R], int, err
 	return c, i, nil
 }
 
-// abandon removes the caller from its batch. It returns nil if the batch has
-// just finished, so that a result is not thrown away.
-func (b *Batcher[T, R]) abandon(ctx context.Context, c *batch[T, R], i int) error {
+// abandon removes the caller from its batch. It returns no error if the batch has
+// just finished, so that a result is not thrown away. If stays is true, the caller has to
+// wait for the batch.
+func (b *Batcher[T, R]) abandon(ctx context.Context, c *batch[T, R], i int) (stays bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	early := !c.started
@@ -183,13 +223,16 @@ func (b *Batcher[T, R]) abandon(ctx context.Context, c *batch[T, R], i int) erro
 	}
 	b.callerStep("Abandon", c, i)
 	if early {
-		return core.NotStarted(b.name, core.Canceled(ctx))
+		return false, core.NotStarted(b.name, core.Canceled(ctx))
+	}
+	if b.stay {
+		return true, nil
 	}
 	select {
 	case <-c.done:
-		return nil
+		return false, nil
 	default:
-		return fmt.Errorf("tick: batch %q is still running: %w", b.name, core.Canceled(ctx))
+		return false, fmt.Errorf("tick: batch %q is still running: %w", b.name, core.Canceled(ctx))
 	}
 }
 
@@ -200,6 +243,9 @@ func (b *Batcher[T, R]) remove(c *batch[T, R], i int) {
 	c.canceled = append(c.canceled, i)
 	var none T
 	c.items[i] = none // the batch may wait for a long time
+	if b.first {
+		c.contexts[i] = nil //nolint:fatcontext // it only forgets one
+	}
 	c.callers--
 	if c.callers > 0 {
 		return
@@ -311,6 +357,7 @@ func (b *Batcher[T, R]) next(last *batch[T, R]) *batch[T, R] {
 	c.started = true
 	c.place = len(b.active)
 	b.active = append(b.active, c)
+	c.chooseValues()
 	c.compact()
 	b.traceTake(c)
 	return c
@@ -322,6 +369,17 @@ func (b *Batcher[T, R]) leave() {
 	if b.closed && b.running == 0 {
 		b.drain.Leave()
 	}
+}
+
+// chooseValues takes the values and the hook of the first caller that still waits.
+func (c *batch[T, R]) chooseValues() {
+	for _, ctx := range c.contexts {
+		if ctx != nil {
+			c.values, c.hook = ctx, core.HookFrom(ctx) //nolint:fatcontext // the loop ends here
+			break
+		}
+	}
+	c.contexts = nil
 }
 
 // compact removes the items whose callers left.
@@ -378,7 +436,10 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 
 // context returns the context of c.
 func (b *Batcher[T, R]) context(c *batch[T, R]) context.Context {
-	if c.hook == nil {
+	switch {
+	case c.values != nil: // it has the hook too
+		return &core.ValuesContext{Context: b.drain.Ctx, Values: c.values}
+	case c.hook == nil:
 		return b.drain.Ctx
 	}
 	return tick.WithHook(b.drain.Ctx, c.hook)

@@ -85,7 +85,7 @@ func (s *service) request(ctx context.Context) (got []error, wrong error) {
 	}
 	limit := tick.Limit(1 + rand.IntN(6))
 	same := func(ctx context.Context, i int) (int, error) { _, err := s.trouble(ctx); return i, err }
-	switch rand.IntN(9) {
+	switch rand.IntN(12) {
 	case 0:
 		s.pool.Go(context.WithoutCancel(ctx), s.trouble) // nobody waits for it
 	case 1:
@@ -131,8 +131,57 @@ func (s *service) request(ctx context.Context) (got []error, wrong error) {
 	case 8:
 		_, err := tick.Race(ctx, limit, "race", s.trouble, s.trouble, s.trouble)
 		got = append(got, err)
+	case 9:
+		wrong = s.ordered(ctx, items)
+	case 10:
+		failed := false
+		var results []int
+		for v, err := range tick.StreamUnordered(ctx, limit, "unordered", slices.Values(items), same) {
+			if err != nil {
+				got, failed = append(got, err), true
+				continue
+			}
+			results = append(results, v)
+		}
+		slices.Sort(results)
+		if !failed && !slices.Equal(results, items) {
+			wrong = fmt.Errorf("the unordered stream gave %v", results)
+		}
+	case 11:
+		results := make([]int, len(items))
+		err := tick.ForEachIndex(ctx, limit, "each", len(items), func(ctx context.Context, i int) error {
+			_, err := s.trouble(ctx)
+			results[i] = i
+			return err
+		})
+		got = append(got, err)
+		if err == nil && !slices.Equal(results, items) {
+			wrong = fmt.Errorf("the loop over the indexes gave %v", results)
+		}
 	}
 	return got, wrong
+}
+
+// ordered gives the pool a task for each item, all with one key. They must run in order,
+// also if some of them fail.
+func (s *service) ordered(ctx context.Context, items []int) (wrong error) {
+	key := rand.IntN(4)
+	var last atomic.Int64
+	tasks := make([]*tick.Task[int], 0, len(items))
+	for _, item := range items {
+		tasks = append(tasks, s.pool.GoKey(ctx, key, func(ctx context.Context) (int, error) {
+			if before := last.Swap(int64(item)); before > int64(item) {
+				return 0, fmt.Errorf("the task %d ran after %d", item, before)
+			}
+			return s.trouble(ctx)
+		}))
+	}
+	for _, task := range tasks {
+		if _, err := task.Wait(); !expected(err) {
+			wrong = err
+		}
+	}
+	return wrong
 }
 
 // expected reports whether the calls of this test can cause err.

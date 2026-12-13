@@ -7,12 +7,21 @@ import (
 	"sync/atomic"
 
 	"github.com/leonardomso/tick/internal/core"
+	"github.com/leonardomso/tick/internal/item"
 )
+
+// nameOfTasks is the name of the function that starts the tasks.
+const nameOfTasks = "StreamTasks"
 
 // Tasks is tick.StreamTasks.
 func Tasks[T any](ctx context.Context, limit int, f func(context.Context, *Pusher[T]) error) iter.Seq2[T, error] {
 	core.CheckStreamLimit(limit)
-	label := func(t task[T], _ int) (string, int) { return t.name, core.Single }
+	label := func(t task[T], index int) (string, int) {
+		if index == item.Producer {
+			return nameOfTasks, core.Single
+		}
+		return t.name, core.Single
+	}
 	call := func(ctx context.Context, t task[T]) (T, error) { return t.f(ctx) }
 	return func(yield func(T, error) bool) {
 		s := begin(ctx, limit, false, label, call)
@@ -82,7 +91,7 @@ func (p *Pusher[T]) produce(f func(context.Context, *Pusher[T]) error) {
 	defer p.leave()
 	defer func() {
 		if !returned {
-			p.err = core.Unreturned("StreamTasks", recover())
+			p.err = core.Unreturned(nameOfTasks, recover())
 		}
 		if p.err != nil {
 			p.stream.ownEnd = p.stream.group.Context().Err() == nil && p.stream.parent.Err() == nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -100,6 +101,32 @@ func TestQueueByEndGivesTheFirstFailure(t *testing.T) {
 			t.Errorf("got %v, want the end, because the failure came first", out)
 		}
 		check.Is(t, g.Finish(nil), check.ErrBoom)
+	})
+}
+
+func TestQueueRunning(t *testing.T) {
+	check.Bubble(t, "an item that the context cut does not run", func(t *testing.T) {
+		for _, byEnd := range []bool{false, true} {
+			ctx, cancel := context.WithCancel(t.Context())
+			g := group.New(ctx, 2, !byEnd)
+			label := func(_, index int) (string, int) {
+				if index == item.Producer {
+					return "producer", core.Single
+				}
+				return "q", index
+			}
+			q := item.NewQueue(ctx, g, 2, label, func(_ context.Context, n int) (int, error) { t.Error("ran"); return n, nil })
+			q.ByEnd = byEnd
+			cancel()
+			q.Push(0)
+			q.Push(0)
+			_, _ = q.Next()
+			if got := q.Running(); !slices.Equal(got, []string{"producer"}) {
+				t.Errorf("got %q with ByEnd %v", got, byEnd)
+			}
+			q.Close()
+			_ = g.Finish(nil)
+		}
 	})
 }
 

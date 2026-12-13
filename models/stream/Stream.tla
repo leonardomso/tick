@@ -8,10 +8,10 @@
 \* Checked with everystate 0.4.10, with every promise below:
 \*
 \*   items  limits   states found
-\*   3      1, 2     1,268,025   Stream.cfg, and StreamBlocks.cfg, in which items may block
-\*   3      3        9,673,419   LargeStreamShort.cfg
-\*   4      1, 2     2,182,361   LargeStream.cfg
-\*   4      3        28,656,664  LargeStreamThree.cfg, only the invariants
+\*   3      1, 2     1,253,445   Stream.cfg, and StreamBlocks.cfg, in which items may block
+\*   3      3        9,552,286   LargeStreamShort.cfg
+\*   4      1, 2     2,159,318   LargeStream.cfg
+\*   4      3        28,387,432  LargeStreamThree.cfg, only the invariants
 \*
 \* Larger sizes run with -simulate and Stream.simulate.
 EXTENDS Integers, FiniteSets
@@ -347,7 +347,7 @@ GotEnd ==
 Sleep ==
   /\ rd = "next" /\ reader = "waiting" /\ ~MustRefuse
   /\ IF out < pushed THEN place[out] # "done" \/ ("ahead" \in Break /\ out + 1 = pushed /\ ~closed) ELSE ~closed
-  /\ rd' = "sleep" /\ watch' = (~refused /\ out >= taken)
+  /\ rd' = "sleep" /\ watch' = (cause = None)
   /\ UNCHANGED <<view, ring, pro, readyTok, work>>
 
 Wake ==

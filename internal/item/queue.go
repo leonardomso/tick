@@ -26,11 +26,12 @@ const firstPlaces = 16
 // With ByEnd, a result takes the next place that has none, and not that of its item. This
 // place is free, because a worker has taken the item that was there. So the reader gets
 // the results in the order in which the calls end, and the rest of the queue is the same.
+// The name of an item must then not depend on the item.
 type Queue[T, R any] struct {
 	group  *group.Group
 	parent context.Context // of the group
 	hook   *core.Hook
-	label  func(item T, index int) (string, int) // the name of an item, and its index in errors
+	label  func(item T, index int) (string, int) // see NewQueue
 	f      func(context.Context, T) (R, error)
 	limit  int
 	worker func(context.Context, *error)
@@ -64,7 +65,7 @@ type Queue[T, R any] struct {
 	items   sync.Cond // an idle worker waits here
 	idle    int       // workers that wait
 	workers int       // workers that were started
-	ended   int       // with ByEnd: the results so far; read <= ended <= taken
+	ended   int       // with ByEnd: the calls that have ended; read <= ended <= taken
 }
 
 // place is one item, and later its result.
@@ -84,8 +85,14 @@ type Outcome[R any] struct {
 	Own bool
 }
 
+// Producer is the index for which a queue asks the name of the producer.
+const Producer = -1
+
 // NewQueue returns a queue that runs f on g, whose context derives from parent. g must
 // have the same limit, and no other tasks.
+//
+// label returns the name of an item, and its index in errors. For the index [Producer],
+// it returns the name of the function that gives the items.
 func NewQueue[T, R any](
 	parent context.Context, g *group.Group, limit int,
 	label func(T, int) (string, int), f func(context.Context, T) (R, error),
@@ -100,6 +107,7 @@ func NewQueue[T, R any](
 	}
 	q.ring = make([]place[T, R], size)
 	q.items.L = &q.mu
+	g.SetNames(q)
 	q.worker = q.work
 	return q
 }
@@ -235,22 +243,29 @@ func (q *Queue[T, R]) Next() (Outcome[R], bool) {
 			}
 			return Outcome[R]{}, false
 		}
-		ended := ctx.Done()
-		if q.refused || q.read < q.taken {
-			ended = nil // the producer or the worker answers
-		}
-		q.readerWaits = true
-		if trace.On {
-			q.step("Sleep")
-		}
-		q.mu.Unlock()
+		q.sleep(q.refused || q.read < q.taken && ctx.Err() != nil)
+	}
+}
+
+// sleep waits for a wake, or for the cancel if the reader has not seen it yet. After it,
+// only the producer or a worker can answer, so one of them can be stuck.
+func (q *Queue[T, R]) sleep(canceled bool) {
+	q.readerWaits = true
+	if trace.On {
+		q.step("Sleep")
+	}
+	q.mu.Unlock()
+	if canceled {
+		q.group.WatchStuck()
+		<-q.ready
+	} else {
 		select {
 		case <-q.ready:
-		case <-ended:
+		case <-q.group.Context().Done():
 		}
-		q.mu.Lock()
-		q.readerWaits = false
 	}
+	q.mu.Lock()
+	q.readerWaits = false
 }
 
 // get takes the next result out of the ring.
@@ -278,7 +293,37 @@ func (q *Queue[T, R]) refuse() {
 		p := q.at(q.taken)
 		p.Err = core.NotStarted(core.Label(q.label(p.item, q.taken)), core.Canceled(q.group.Context()))
 		p.done = true
+		if q.ByEnd {
+			q.ended++
+		}
 	}
+}
+
+// Running returns the name of each call that runs now, and then that of the producer if
+// it has not ended.
+func (q *Queue[T, R]) Running() []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var names []string
+	var none T
+	for i := q.read; i < q.taken; i++ {
+		p := q.at(i)
+		switch {
+		case q.ByEnd && i >= q.ended: // another result can have this place
+			names = append(names, q.name(none, i))
+		case !q.ByEnd && !p.done:
+			names = append(names, q.name(p.item, i))
+		}
+	}
+	if !q.closed {
+		names = append(names, q.name(none, Producer))
+	}
+	return names
+}
+
+func (q *Queue[T, R]) name(item T, index int) string {
+	name, _ := q.label(item, index)
+	return name
 }
 
 // wakeReader wakes the reader if it waits for item i.
@@ -395,8 +440,10 @@ func (q *Queue[T, R]) take(c *call[T, R]) bool {
 	}
 	p := q.at(q.taken)
 	c.index, c.item, c.has = q.taken, p.item, true
-	var none T
-	p.item = none
+	if q.ByEnd { // another result can take this place, and Running does not need the item
+		var none T
+		p.item = none
+	}
 	q.taken++
 	start := q.wakeWorker()
 	q.mu.Unlock()
@@ -423,14 +470,15 @@ func (q *Queue[T, R]) store(c *call[T, R]) {
 	if trace.On {
 		q.step("Store", c.index)
 	}
+	i := c.index
+	if q.ByEnd {
+		i = q.ended
+		q.ended++
+	}
 	if !q.cut {
-		i := c.index
-		if q.ByEnd {
-			i = q.ended
-			q.ended++
-		}
 		p := q.at(i)
-		p.Outcome, p.done = c.out, true
+		var none T
+		p.item, p.Outcome, p.done = none, c.out, true
 		q.wakeReader(i)
 	}
 	*c = call[T, R]{} // do not keep it

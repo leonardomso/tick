@@ -12,10 +12,10 @@
 \* Checked with everystate 0.4.10, with every promise below:
 \*
 \*   items  limits   states found
-\*   3      1, 2     2,181,192   Unordered.cfg, and UnorderedBlocks.cfg, in which items and
+\*   3      1, 2     2,279,800   Unordered.cfg, and UnorderedBlocks.cfg, in which items and
 \*                               the first call may block
-\*   3      3        23,638,924  LargeUnorderedShort.cfg, without ReadyIsGiven and RangeEnds
-\*   4      1, 2     4,468,912   LargeUnordered.cfg
+\*   3      3        23,429,881  LargeUnorderedShort.cfg, without ReadyIsGiven and RangeEnds
+\*   4      1, 2     4,855,440   LargeUnordered.cfg
 \*
 \* Four items with limit 3 need more than 8 GB of memory. Larger sizes run with -simulate
 \* and Unordered.simulate.
@@ -408,7 +408,7 @@ GotEnd ==
 
 Sleep ==
   /\ InNext /\ ~AtEnd /\ ~MustRefuse /\ ~Ready
-  /\ rd' = "sleep" /\ watch' = (~refused /\ out >= taken)
+  /\ rd' = "sleep" /\ watch' = (cause = None)
   /\ UNCHANGED <<limit, parent, cause, items, given, call, reader, read, shown, reported, ghost>>
   /\ UNCHANGED <<queue, lock, pro, got, readyTok, work>>
 

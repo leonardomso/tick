@@ -82,6 +82,17 @@ func ExampleForEach() {
 	// Output: port 99999 is too high
 }
 
+func ExampleForEachIndex() {
+	squares := make([]int, 4)
+	err := tick.ForEachIndex(context.Background(), tick.PerCPU(), "square", len(squares),
+		func(_ context.Context, i int) error {
+			squares[i] = i * i // each index goes to one call, so this needs no lock
+			return nil
+		})
+	fmt.Println(squares, err)
+	// Output: [0 1 4 9] <nil>
+}
+
 func ExampleMapAll() {
 	results, err := tick.MapAll(context.Background(), 4, "parse", []string{"1", "two", "3"},
 		func(_ context.Context, s string) (int, error) { return strconv.Atoi(s) })

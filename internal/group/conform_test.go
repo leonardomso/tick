@@ -171,7 +171,7 @@ func randomMap(t *testing.T, seed uint64, limit, n int) {
 	}
 	canceler := r.IntN(2 * n)
 	fails := r.IntN(3) == 0
-	_, _ = tick.Map(ctx, tick.Limit(limit), "m", sources, func(_ context.Context, own *rand.Rand) (int, error) {
+	f := func(_ context.Context, own *rand.Rand) (int, error) {
 		if canceler < n && own == sources[canceler] {
 			cancelStep(cancel, "Cancel")
 		}
@@ -182,5 +182,19 @@ func randomMap(t *testing.T, seed uint64, limit, n int) {
 			runtime.Gosched()
 		}
 		return 0, nil
-	})
+	}
+	switch seed % 3 { // each has its own loop
+	case 0:
+		_, _ = tick.Map(ctx, tick.Limit(limit), "m", sources, f)
+	case 1:
+		_ = tick.ForEach(ctx, tick.Limit(limit), "m", sources, func(ctx context.Context, own *rand.Rand) error {
+			_, err := f(ctx, own)
+			return err
+		})
+	case 2:
+		_ = tick.ForEachIndex(ctx, tick.Limit(limit), "m", n, func(ctx context.Context, i int) error {
+			_, err := f(ctx, sources[i])
+			return err
+		})
+	}
 }

@@ -31,6 +31,12 @@ func BenchmarkForEach1000(b *testing.B) {
 			_ = tick.ForEach(b.Context(), limit, "add", pointers, func(_ context.Context, n *int) error { *n++; return nil })
 		}
 	})
+	b.Run("tick-foreachindex", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = tick.ForEachIndex(b.Context(), limit, "add", len(items), func(_ context.Context, i int) error { items[i]++; return nil })
+		}
+	})
 }
 
 // A thousand tiny items, of which every result and every error counts.

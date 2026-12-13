@@ -195,17 +195,29 @@ func Map[T, R any](ctx context.Context, limit Limit, name string, items []T, f f
 	return item.Map(ctx, int(limit), name, items, f)
 }
 
-// ForEach is like [Map] for a function without a result.
+// ForEach is like [Map] for a function without a result. To change the items, or if
+// there is no slice, use [ForEachIndex].
 func ForEach[T any](ctx context.Context, limit Limit, name string, items []T, f func(context.Context, T) error) error {
 	return item.ForEach(ctx, int(limit), name, items, f)
 }
 
-// Result is how one item of a [MapAll] ended.
+// ForEachIndex is like [ForEach] for the numbers from 0 to n-1, without a slice of
+// them. f gets the index of its item.
+//
+// Each index goes to one call. So f may write to element i of a slice of the caller
+// without a lock. The caller sees these writes after ForEachIndex has returned.
+//
+// ForEachIndex panics if limit is below 1, or if n is below 0.
+func ForEachIndex(ctx context.Context, limit Limit, name string, n int, f func(ctx context.Context, i int) error) error {
+	return item.ForEachIndex(ctx, int(limit), name, n, f)
+}
+
+// Result is how one item of a [MapAll], or one task of a [CollectAll], ended.
 //
 //   - Value R is what the function returned. After an error it can be incomplete.
-//     After a panic, or if the item never ran, it is the zero value.
-//   - Err error is nil if the item succeeded.
-type Result[R any] = item.Result[R]
+//     If the function did not return, or never ran, it is the zero value.
+//   - Err error is nil if the work succeeded.
+type Result[R any] = core.Result[R]
 
 // MapAll is like [Map], but an error does not cancel the other calls. It always
 // returns one [Result] for each item, in the order of items.

@@ -8,6 +8,7 @@
 //   - [Collect] runs tasks with one type of result, and returns their results
 //   - [Map] calls one function for each item of a slice
 //   - [ForEach] does the same without results, and [MapAll] keeps each error
+//   - [ForEachIndex] does it for the numbers below n, without a slice
 //   - [Stream] does the same for a sequence of any length, in order
 //   - [StreamUnordered] gives each result as soon as it is ready
 //   - [StreamTasks] gives the results of different tasks one by one, in order

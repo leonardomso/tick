@@ -1,5 +1,7 @@
 -------------------------------- MODULE Map --------------------------------
-\* work in internal/item/item.go: workers that take the items of a slice.
+\* work in internal/item/item.go: workers that take the items of a slice, or the
+\* numbers of a ForEachIndex. The loops of run and rest have the same steps. rest has
+\* no first item.
 \*
 \* The model of the group is in models/group. Here, the group is only what Map
 \* needs of it: a limit, a context, and a Run that waits for the workers.
@@ -74,7 +76,7 @@ Begin ==
           /\ IF Mistake = "refusal fails" THEN NoteCut ELSE UNCHANGED cut
   /\ UNCHANGED <<next, count, ended, item, first, writes, failed, opener, ready, returned>>
 
-\* work: next.Add(1). isFirst is the variable first of the loop.
+\* work.take: next.Add(1). isFirst is the variable first of the loop.
 Take(isFirst) ==
   /\ IF isFirst THEN fresh > 0 /\ fresh' = fresh - 1 /\ UNCHANGED ready
                 ELSE ready > 0 /\ ready' = ready - 1 /\ UNCHANGED fresh
@@ -120,13 +122,14 @@ Spawn(i) ==
        ELSE Workers < Limit /\ given' = given + 1 /\ UNCHANGED cut
   /\ UNCHANGED <<next, count, ended, first, writes, failed, opener, fresh, ready, returned>>
 
-\* run calls the function of the user, through core.Exec if there is a hook.
+\* run or rest calls the function of the user, through core.Exec if there is a hook.
 Call(i) ==
   /\ item[i] = "starts"
   /\ item' = [item EXCEPT ![i] = "runs"]
   /\ UNCHANGED <<next, count, ended, first, writes, failed, cut, opener, given, fresh, ready, returned>>
 
-\* It returns, and run writes results[i]. After a failure, the worker ends.
+\* It returns, and the worker writes results[i]. ForEach has no results, but the count
+\* of the writes is then that of the calls. After a failure, the worker ends.
 \* runtime.Goexit and a panic are failures too. If the first item of a worker was
 \* slow, the worker goes on with startAll.
 End(i) ==

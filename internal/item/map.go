@@ -3,6 +3,7 @@ package item
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/leonardomso/tick/internal/core"
 )
@@ -16,7 +17,7 @@ func Map[T, R any](ctx context.Context, limit int, name string, items []T, f fun
 	if ctx.Err() != nil {
 		return nil, core.NotStarted(name, core.Canceled(ctx))
 	}
-	w := &work[T, R]{name: name, f: f, items: items, results: make([]R, len(items))}
+	w := &work[T, R]{name: name, f: f, items: items, size: int64(len(items)), results: make([]R, len(items))}
 	if err := w.do(ctx, limit); err != nil {
 		return nil, err
 	}
@@ -25,20 +26,36 @@ func Map[T, R any](ctx context.Context, limit int, name string, items []T, f fun
 
 // ForEach is tick.ForEach.
 func ForEach[T any](ctx context.Context, limit int, name string, items []T, f func(context.Context, T) error) error {
-	_, err := Map(ctx, limit, name, items, func(ctx context.Context, item T) (struct{}, error) { return struct{}{}, f(ctx, item) })
-	return err
+	core.CheckLimit(limit)
+	w := &work[T, struct{}]{name: name, each: f, items: items, size: int64(len(items))}
+	return w.forEach(ctx, limit)
 }
 
-// Result is tick.Result.
-type Result[R any] struct {
-	Value R
-	Err   error
+// ForEachIndex is tick.ForEachIndex.
+func ForEachIndex(ctx context.Context, limit int, name string, n int, f func(context.Context, int) error) error {
+	core.CheckLimit(limit)
+	if n < 0 {
+		panic(fmt.Sprintf("tick: ForEachIndex(%q) needs a number of at least 0, got %d", name, n))
+	}
+	w := &work[struct{}, struct{}]{name: name, index: f, size: int64(n)}
+	return w.forEach(ctx, limit)
+}
+
+// forEach runs a function that has no result.
+func (w *work[T, R]) forEach(ctx context.Context, limit int) error {
+	if w.size == 0 {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return core.NotStarted(w.name, core.Canceled(ctx))
+	}
+	return w.do(ctx, limit)
 }
 
 // MapAll is tick.MapAll.
-func MapAll[T, R any](ctx context.Context, limit int, name string, items []T, f func(context.Context, T) (R, error)) ([]Result[R], error) {
+func MapAll[T, R any](ctx context.Context, limit int, name string, items []T, f func(context.Context, T) (R, error)) ([]core.Result[R], error) {
 	core.CheckLimit(limit)
-	results := make([]Result[R], len(items))
+	results := make([]core.Result[R], len(items))
 	if len(items) == 0 {
 		return results, nil
 	}
@@ -48,10 +65,10 @@ func MapAll[T, R any](ctx context.Context, limit int, name string, items []T, f 
 		}
 		return results, core.NotStarted(name, core.Canceled(ctx))
 	}
-	w := &work[T, Result[R]]{name: name, items: items, results: results}
-	w.f = func(ctx context.Context, item T) (Result[R], error) {
+	w := &work[T, core.Result[R]]{name: name, items: items, size: int64(len(items)), results: results}
+	w.f = func(ctx context.Context, item T) (core.Result[R], error) {
 		val, err := f(ctx, item)
-		return Result[R]{Value: val}, err
+		return core.Result[R]{Value: val}, err
 	}
 	w.keep = func(i int, err error) {
 		results[i].Err = err

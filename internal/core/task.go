@@ -77,6 +77,15 @@ func Fail[T any](t *Task[T], err error) { t.err = err }
 // ErrorOf returns the error of a task, for the one who runs it. Others use Wait.
 func ErrorOf[T any](t *Task[T]) error { return t.err }
 
+// Result is how one task or one item ended, in a list of all of them.
+type Result[R any] struct {
+	// Value is what the function returned. After an error it can be incomplete. If
+	// the function did not return, or never ran, it is the zero value.
+	Value R
+	// Err is nil if the work succeeded.
+	Err error
+}
+
 // Single is the index of a task that is not an item of a Map.
 const Single = -1
 

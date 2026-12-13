@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // On reports whether the build records steps.
@@ -75,4 +76,20 @@ func Record(f func()) []Event {
 	defer mu.Unlock()
 	active = false
 	return slices.Clone(events)
+}
+
+var pause atomic.Pointer[func()]
+
+// Pause runs the function of [PauseWith]. Call it, without a lock, at a place where a test
+// must hold a goroutine.
+func Pause() {
+	if f := pause.Load(); f != nil {
+		(*f)()
+	}
+}
+
+// PauseWith makes each call of [Pause] run f, until the returned function is called.
+func PauseWith(f func()) (restore func()) {
+	old := pause.Swap(&f)
+	return func() { pause.Store(old) }
 }

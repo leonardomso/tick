@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 )
 
 // Meaning is what the error of a piece of work says about that work.
@@ -68,12 +69,21 @@ func panickedAnew(ctx context.Context, err error) bool {
 // An error that only repeats a cancel can still hold a failure: a nested RunAll
 // joins its failures with the cancel that ended it. If a caller has wrapped such a
 // list, Split returns err as a whole, with the words of that caller.
+//
+// An error of fmt.Errorf with two %w is not a list, but one error of which the parts say
+// two things. If one of them is a failure, Split returns that error as a whole.
 func Split(err error, drop func(error) bool) []error {
 	if !drop(err) {
 		return []error{err}
 	}
 	inner, wrapped := err, false
 	for inner != nil && !isList(inner) {
+		if facts := factsOf(inner); facts != nil {
+			if slices.ContainsFunc(facts, func(e error) bool { return !isReason(e) && len(Split(e, drop)) > 0 }) {
+				return []error{err}
+			}
+			return nil
+		}
 		inner, wrapped = unwrapOne(inner), true
 	}
 	if inner == nil {
@@ -91,6 +101,33 @@ func Split(err error, drop func(error) bool) []error {
 	return kept
 }
 
+// Without returns what err says beside the errors for which drop is true, or nil.
+func Without(err error, drop func(error) bool) error {
+	if err == nil {
+		return nil
+	}
+	kept := Split(err, drop)
+	if len(kept) == 1 {
+		return kept[0] // without a list around it
+	}
+	return errors.Join(kept...)
+}
+
+// BesideCancel returns what err says beside the end of ctx, or nil. Use it where the end of
+// ctx is no failure, because err can hold a failure too.
+func BesideCancel(ctx context.Context, err error) error {
+	if MeaningOf(ctx, err) != Echo {
+		return err
+	}
+	return Without(err, func(e error) bool { return MeaningOf(ctx, e) == Echo })
+}
+
+// isReason reports whether err is one of the reasons why work stopped or never started.
+// Beside another reason, it is no failure.
+func isReason(err error) bool {
+	return err == ErrNotStarted || err == context.Canceled || err == context.DeadlineExceeded //nolint:errorlint,err113 // only the plain ones
+}
+
 // factsType is the type of an error of fmt.Errorf with two %w.
 var factsType = reflect.TypeOf(fmt.Errorf("%w: %w", ErrNotStarted, ErrGoexit)) //nolint:gochecknoglobals // fmt does not export it
 
@@ -105,6 +142,19 @@ func isList(err error) bool {
 		return reflect.TypeOf(err) != factsType
 	}
 	return false
+}
+
+// factsOf returns the parts of one error that says several things, or nil.
+func factsOf(err error) []error {
+	switch e := err.(type) { //nolint:errorlint // this walks the tree itself
+	case *cancelError:
+		return []error{e.err} // the cause is a reason, whatever it is
+	case interface{ Unwrap() []error }:
+		if !isList(err) {
+			return e.Unwrap()
+		}
+	}
+	return nil
 }
 
 // unwrapOne returns the only error that err wraps, or nil.

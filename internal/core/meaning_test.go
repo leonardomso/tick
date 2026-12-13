@@ -99,6 +99,9 @@ func TestSplit(t *testing.T) {
 	isEcho := func(err error) bool { return core.MeaningOf(ctx, err) == core.Echo }
 	wrapped := fmt.Errorf("nested: %w", errors.Join(cancel, a))
 	ran := core.MarkRan(true, errors.Join(cancel, core.ErrNotStarted, a))
+	classified := fmt.Errorf("%w: %w", fetch, cancel)
+	turned := fmt.Errorf("%w: %w", context.Canceled, fetch)
+	wrappedFacts := fmt.Errorf("read: %w", classified)
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -115,7 +118,13 @@ func TestSplit(t *testing.T) {
 		{"a list that is wrapped", wrapped, []error{wrapped}},
 		{"a list that is wrapped, in a list", errors.Join(wrapped, cancel, a), []error{wrapped, a}},
 		{"a list of cancels that is wrapped", fmt.Errorf("nested: %w", errors.Join(cancel, cancel)), nil},
-		{"one error with two parts", fmt.Errorf("%w: %w", fetch, cancel), nil},
+		{"one error with a failure and a cancel", classified, []error{classified}},
+		{"one error with a cancel and a failure", turned, []error{turned}},
+		{"that error, wrapped and in a list", errors.Join(cancel, wrappedFacts), []error{wrappedFacts}},
+		{"one error with two reasons", fmt.Errorf("%w: %w", context.DeadlineExceeded, cancel), nil},
+		{"work that never ran because of the cancel", core.NotStarted("t", cancel), nil},
+		{"work that never ran because of a failure and the cancel", core.NotStarted("t", classified), []error{core.NotStarted("t", classified)}},
+		{"a cancel with what a failure said about it", core.CanceledAs(ctx, turned), []error{core.CanceledAs(ctx, turned)}},
 		{"work that ran in part", ran, []error{ran}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

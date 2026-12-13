@@ -14,3 +14,6 @@ func Name(string, any) string { return "" }
 
 // Order does nothing in this build.
 func Order() (done func()) { return func() {} }
+
+// Pause does nothing in this build.
+func Pause() {}

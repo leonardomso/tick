@@ -48,6 +48,8 @@ type Batcher[T, R any] struct {
 	running int
 	hint    int // size of the last batch
 	closed  bool
+	watched bool           // a Shutdown has canceled the batches, and looks for stuck ones
+	active  []*batch[T, R] // a goroutine has them
 }
 
 type batch[T, R any] struct {
@@ -58,6 +60,7 @@ type batch[T, R any] struct {
 	opened   time.Time
 	started  bool
 	hook     *tick.Hook
+	place    int // index in Batcher.active
 
 	results []R
 	err     error
@@ -245,7 +248,15 @@ type worker[T, R any] Batcher[T, R]
 // Work runs batches until next has none.
 func (w *worker[T, R]) Work(struct{}) {
 	b := (*Batcher[T, R])(w)
-	for c := b.next(); c != nil; c = b.next() {
+	var c *batch[T, R]
+	defer func() {
+		if c != nil { // f called runtime.Goexit
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.forget(c)
+		}
+	}()
+	for c = b.next(nil); c != nil; c = b.next(c) {
 		b.run(c)
 	}
 }
@@ -253,10 +264,23 @@ func (w *worker[T, R]) Work(struct{}) {
 // Ended has nothing to do.
 func (*worker[T, R]) Ended() {} // next has already counted it
 
-// next returns the batch to run, or nil if this goroutine must end.
-func (b *Batcher[T, R]) next() *batch[T, R] {
+// forget takes c out of active. b.mu is held.
+func (b *Batcher[T, R]) forget(c *batch[T, R]) {
+	end := len(b.active) - 1
+	b.active[c.place] = b.active[end]
+	b.active[c.place].place = c.place
+	b.active[end] = nil
+	b.active = b.active[:end]
+}
+
+// next returns the batch to run, or nil if this goroutine must end. last is the batch that
+// it has run, or nil.
+func (b *Batcher[T, R]) next(last *batch[T, R]) *batch[T, R] {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if last != nil {
+		b.forget(last)
+	}
 	var c *batch[T, R]
 	switch {
 	case len(b.ready) > 0:
@@ -272,6 +296,8 @@ func (b *Batcher[T, R]) next() *batch[T, R] {
 		return nil
 	}
 	c.started = true
+	c.place = len(b.active)
+	b.active = append(b.active, c)
 	c.compact()
 	b.traceTake(c)
 	return c
@@ -319,10 +345,7 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 		c.err = core.NotStarted(b.name, ErrClosed)
 		return
 	}
-	ctx := b.drain.Ctx
-	if c.hook != nil {
-		ctx = tick.WithHook(ctx, c.hook)
-	}
+	ctx := b.context(c)
 	defer func() {
 		done := trace.Order()
 		b.drain.End(c.err)
@@ -340,13 +363,45 @@ func (b *Batcher[T, R]) run(c *batch[T, R]) {
 	}, &c.results, &c.err)
 }
 
+// context returns the context of c.
+func (b *Batcher[T, R]) context(c *batch[T, R]) context.Context {
+	if c.hook == nil {
+		return b.drain.Ctx
+	}
+	return tick.WithHook(b.drain.Ctx, c.hook)
+}
+
+// watch looks for stuck batches after a cancel. Each batch has its own hook, so each one
+// has its own watch. If another Shutdown does that already, watch returns none.
+func (b *Batcher[T, R]) watch() []*core.Watch {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.watched {
+		return nil
+	}
+	b.watched = true
+	watches := make([]*core.Watch, len(b.active))
+	for i, c := range b.active {
+		watches[i] = core.WatchStuck(b.context(c), c.hook, func() []string {
+			select {
+			case <-c.done:
+				return nil
+			default:
+				return []string{b.name}
+			}
+		})
+	}
+	return watches
+}
+
 // Shutdown stops the batcher. It refuses new items with [ErrClosed], and runs
 // the items that wait at once. It returns nil when all batches have ended.
 //
 // If ctx ends first, Shutdown cancels the running batches and drops the others.
 // It still waits for the running ones. It returns an error if it dropped a
 // batch, or if a batch failed after the cancel. A batch that still returns
-// without an error was not cut. If all of them do, Shutdown returns nil.
+// without an error was not cut. If all of them do, Shutdown returns nil. If a
+// batch ignores the cancel, Stuck of its [tick.Hook] gets the name of the batcher.
 //
 // You can call Shutdown more than once. Each call returns an error if one of
 // them cut work. The function of the batcher must not call it, because it would
@@ -366,5 +421,10 @@ func (b *Batcher[T, R]) Shutdown(ctx context.Context) error {
 		b.leave()
 	}
 	b.mu.Unlock()
-	return b.drain.Await(ctx, fmt.Sprintf("batcher %q", b.name), func() {})
+	var watches []*core.Watch
+	err := b.drain.Await(ctx, fmt.Sprintf("batcher %q", b.name), func() { watches = b.watch() })
+	for _, w := range watches {
+		w.Stop()
+	}
+	return err
 }

@@ -6,6 +6,8 @@
 \*
 \*   callers (Impatient)  Size  Wait   Limit  Shutdowns  distinct states
 \*   3 (1)                2     TRUE   1      1             581,808  ends, Batch.cfg
+\*   2 (2)                2     TRUE   1      1              84,148  ends, BatchStay.cfg
+\*   3 (2)                2     TRUE   1      1           2,006,670  ends, LargeBatchStay.cfg
 \*   4 (0)                1     TRUE   2      1             727,838
 \*   3 (1)                2     TRUE   2      1           1,431,711  ends
 \*   3 (2)                2     FALSE  1      2           3,254,160  ends
@@ -13,6 +15,8 @@
 \*   3 (3)                3     TRUE   2      1          13,343,982
 \*   4 (1)                2     TRUE   1      1          13,429,586  LargeBatchCallers.cfg
 \*   3 (2)                2     TRUE   2      2          38,277,642  LargeBatch.cfg
+\*
+\* The two with "Stay" in their name have WaitForAnswer.
 \*
 \* Above that, -simulate with -depth 300 checked random runs: 30,000 for each of
 \* the seeds 1 to 6, for each of these sizes (40,656,487 states, not distinct):

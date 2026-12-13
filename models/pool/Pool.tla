@@ -3,20 +3,23 @@
 \* Keep in internal/core/worker.go.
 \*
 \* Every state was checked with everystate 0.4.10 at these sizes. "ends" is with
-\* TasksEnd, OthersEnd and, if there is a Shutdown, ShutdownEnds. The others are with
+\* TasksEnd, CanceledEnd, OthersEnd and, if there is a Shutdown, ShutdownEnds. The others are with
 \* the invariants, CallersInOrder and AnswerFirst.
 \*
 \*   tasks (Try, Cancelable, Stuck)  keys  workers  queue  Shutdowns  distinct states
-\*   2 (1, 1, 0)                     2     1        1      2             118,502  ends, Pool.cfg
+\*   2 (1, 1, 0)                     2     1        1      2             121,054  ends, Pool.cfg
 \*   4 (0, 0, 1)                     2     2        1      0              69,127  ends, PoolKeys.cfg
 \*   4 (0, 0, 0)                     2+2   2        0      0             163,400  ends, PoolTwoKeys.cfg
-\*   2 (0, 1, 1)                     2     2        1      1              10,806  ends, PoolStop.cfg
-\*   3 (1, 1, 0)                     2     2        1      1             706,185  ends, LargePool.cfg
-\*   5 (0, 1, 1)                     2+2   2        1      0           2,809,128  ends, LargePoolCallers.cfg
-\*   4 (1, 1, 0)                     3     2        1      1          15,069,404  LargePoolKeys.cfg
-\*   3 (0, 2, 1)                     2     2        1      2          19,232,902  LargePoolStop.cfg
+\*   2 (0, 1, 1)                     2     2        1      1              11,070  ends, PoolStop.cfg
+\*   4 (0, 2, 1)                     3     1        1      0             180,340  ends, PoolCancel.cfg
+\*   2 (0, 1, 1)                     0     1        1      1+1            31,529  ends, PoolDrain.cfg
+\*   3 (1, 1, 0)                     2     2        1      1             723,146  ends, LargePool.cfg
+\*   3 (0, 2, 1)                     2     1        1      1+1         1,486,687  ends, LargePoolDrain.cfg
+\*   5 (0, 1, 1)                     2+2   2        1      0           3,548,591  ends, LargePoolCallers.cfg
+\*   4 (1, 1, 0)                     3     2        1      1          15,802,584  LargePoolKeys.cfg
+\*   3 (0, 2, 1)                     2     2        1      2          19,807,634  LargePoolStop.cfg
 \*
-\* "2+2" is two keys with two tasks each.
+\* "2+2" is two keys with two tasks each. "1+1" is one Shutdown and one Drain.
 EXTENDS Naturals, Integers, Sequences, FiniteSets
 
 CONSTANTS

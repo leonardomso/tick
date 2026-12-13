@@ -1,6 +1,6 @@
 # pool
 
-Package `pool` runs work that continues after your function returns, such as a callback after an HTTP request. It has a limited number of workers and a queue with a limit.
+Package `pool` is a worker pool for work that continues after your function returns, such as a callback after an HTTP request. It has a limited number of workers and a queue with a limit.
 
 ## At a glance
 

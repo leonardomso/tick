@@ -2,7 +2,9 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/leonardomso/tick.svg)](https://pkg.go.dev/github.com/leonardomso/tick)
 
-tick runs many things at the same time in Go, without lost errors, forgotten goroutines or surprise crashes.
+tick is a Go library for structured concurrency. It runs many things at the same time, without lost errors, forgotten goroutines or surprise crashes.
+
+It has goroutine groups, a parallel `Map`, streams and a worker pool. For calls to other services, it has retry, a circuit breaker, a rate limiter, batching and shared calls. It needs only the standard library.
 
 ```sh
 go get github.com/leonardomso/tick

@@ -1,6 +1,6 @@
 # share
 
-Package `share` joins calls for the same key into one call. All the callers get its result.
+Package `share` joins calls for the same key into one call, as `singleflight` does. All the callers get its result.
 
 ## At a glance
 

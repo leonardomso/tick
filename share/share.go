@@ -1,5 +1,5 @@
-// Package share joins calls for the same key into one call. All the callers get
-// its result.
+// Package share joins calls for the same key into one call, as singleflight does. All
+// the callers get its result.
 //
 // Use it if many requests need the same thing at the same moment, such as an entry of a
 // cache that has just expired. The first caller of [Share.Do] starts the call, and the

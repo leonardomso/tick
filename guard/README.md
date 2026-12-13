@@ -1,6 +1,6 @@
 # guard
 
-Package `guard` protects a call to a service that can be slow, busy or down. It also protects that service from too many calls.
+Package `guard` has retry, timeout, hedge, circuit breaker and rate limiter. They protect a call to a service that can be slow, busy or down. They also protect that service from too many calls.
 
 ## At a glance
 

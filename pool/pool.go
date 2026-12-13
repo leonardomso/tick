@@ -1,5 +1,5 @@
-// Package pool runs tasks that continue after their caller returns. It has a
-// limited number of workers and a queue with a limit.
+// Package pool is a worker pool for tasks that continue after their caller returns. It
+// has a limited number of goroutines and a queue with a limit.
 //
 // Use it for work that the caller should not wait for, such as a callback after an
 // HTTP request. It limits the goroutines, reports each panic, and finishes the accepted

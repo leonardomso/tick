@@ -1,4 +1,5 @@
-// Package tick runs many things at the same time, without lost errors, forgotten
+// Package tick is structured concurrency for Go: goroutine groups, parallel maps and
+// streams. It runs many things at the same time, without lost errors, forgotten
 // goroutines or surprise crashes. Each task has a type, each group has a limit, and a
 // panic comes back as an error.
 //

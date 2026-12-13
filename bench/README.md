@@ -31,6 +31,7 @@ A change counts only if `benchstat` shows a difference, with at least six runs o
 |---|---|
 | `bench_test.go` | Groups, `Map`, `Stream`, the wrappers, the pool and the batcher |
 | `items_test.go` | `ForEach`, `MapAll` and `StreamTasks` |
+| `unordered_test.go` | `StreamUnordered` and `Stream`, with tiny items and with one slow item in ten |
 | `collect_test.go` | `Collect` and `Try` |
 | `race_test.go` | `Race` |
 | `fan_test.go` | Groups with tasks that compute or sleep |

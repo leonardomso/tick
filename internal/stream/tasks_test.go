@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"math"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -345,7 +344,7 @@ func TestPusher(t *testing.T) {
 		check.Panics(t, func() { kept.Go("after the range", check.Value(1)) })
 	})
 	check.Bubble(t, "a limit far above the tasks costs no memory", func(t *testing.T) {
-		got, err := streamDrain(t, tick.StreamTasks(t.Context(), math.MaxInt, tasksOf(50, streamIdentity)))
+		got, err := streamDrain(t, tick.StreamTasks(t.Context(), tick.NoLimit-1, tasksOf(50, streamIdentity)))
 		check.Nil(t, err)
 		streamWant(t, got, slices.Collect(streamInts(50)))
 	})

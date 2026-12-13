@@ -22,7 +22,7 @@ import (
 
 // streamLimits are the limits that a test of n items needs: one at a time, some
 // room, all at once, and more than there are.
-func streamLimits(n int) []tick.Limit { return []tick.Limit{1, 2, tick.Limit(n), math.MaxInt} }
+func streamLimits(n int) []tick.Limit { return []tick.Limit{1, 2, tick.Limit(n), tick.NoLimit - 1} }
 
 // streamGuard fails the test if one of its calls runs while nothing may.
 type streamGuard struct{ running, begun atomic.Int64 }
@@ -497,7 +497,7 @@ func TestStreamTwoRanges(t *testing.T) {
 
 func TestStreamLimitFarAboveTheItems(t *testing.T) {
 	check.Bubble(t, "costs no memory", func(t *testing.T) {
-		const limit = math.MaxInt32 // a place for each would not fit in memory
+		const limit = math.MaxInt32 - 1 // a place for each would not fit in memory
 		got, err := streamDrain(t, tick.Stream(t.Context(), limit, "s", streamInts(50), streamDouble))
 		check.Nil(t, err)
 		if len(got) != 50 {

@@ -3,6 +3,7 @@ package tick
 import (
 	"context"
 	"iter"
+	"runtime"
 	"time"
 
 	"github.com/leonardomso/tick/internal/core"
@@ -15,7 +16,22 @@ import (
 
 // Limit is the largest number of tasks that run at the same time. It must be at
 // least 1.
+//
+// [PerCPU] is a good limit for work that computes. [NoLimit] removes the limit.
 type Limit int
+
+// NoLimit lets all the tasks run at the same time. Use it only if something else
+// limits their number, such as a short list. Each task that runs has a goroutine and
+// its memory.
+//
+// It costs no memory itself. [Stream] and [StreamTasks] panic with it, because their
+// limit also bounds the results that wait for the reader.
+const NoLimit Limit = core.NoLimit
+
+// PerCPU returns one task for each CPU that Go can use now: the value of
+// [runtime.GOMAXPROCS]. Use it for tasks that compute. Tasks that wait, for a network
+// or a disk, can have a higher limit.
+func PerCPU() Limit { return Limit(runtime.GOMAXPROCS(0)) }
 
 // Task is a started task, and later its result. It is safe for concurrent use.
 //
@@ -307,8 +323,8 @@ func Try[T any](ctx context.Context, name string, f func(context.Context) (T, er
 // complete and there is no error. If items panics or calls [runtime.Goexit] after
 // the end of ctx, the reader gets only that error.
 //
-// The hook sees each item under name. Stream panics if limit is below 1, when
-// you call it and not later in the range.
+// The hook sees each item under name. Stream panics if limit is below 1 or is
+// [NoLimit], when you call it and not later in the range.
 func Stream[T, R any](ctx context.Context, limit Limit, name string, items iter.Seq[T], f func(context.Context, T) (R, error)) iter.Seq2[R, error] {
 	return stream.New(ctx, int(limit), name, items, f)
 }
@@ -401,8 +417,8 @@ func (s *Pusher[T]) Go(name string, f func(context.Context) (T, error)) {
 // If ctx ends and cuts work, the last error matches ctx.Err() and [context.Cause].
 // That includes a task that Go could not start anymore.
 //
-// StreamTasks panics if limit is below 1, when you call it and not later in the
-// range.
+// StreamTasks panics if limit is below 1 or is [NoLimit], when you call it and not
+// later in the range.
 func StreamTasks[T any](ctx context.Context, limit Limit, f func(ctx context.Context, s *Pusher[T]) error) iter.Seq2[T, error] {
 	return stream.Tasks(ctx, int(limit), func(ctx context.Context, s *stream.Pusher[T]) error { return f(ctx, (*Pusher[T])(s)) })
 }

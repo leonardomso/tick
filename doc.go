@@ -53,6 +53,8 @@
 //
 // A task that calls Go on its own full group waits for the slot that it holds.
 // Call [Run] inside the task instead. The nested work then has its own limit.
+// [PerCPU] is a limit for tasks that compute, and [NoLimit] removes the limit.
+//
 //
 // # Misuse
 //

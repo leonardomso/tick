@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync/atomic"
 
 	"github.com/leonardomso/tick/internal/trace"
@@ -12,6 +13,19 @@ import (
 func CheckLimit(n int) {
 	if n < 1 {
 		panic(fmt.Sprintf("tick: limit must be at least 1, got %d", n))
+	}
+}
+
+// NoLimit is tick.NoLimit. It is the largest int, so "fewer than the limit" is always
+// true. Never add to a limit, because that would overflow.
+const NoLimit = math.MaxInt
+
+// CheckStreamLimit is [CheckLimit] for a stream, where the limit is also that of the
+// results that nobody has read. Without one, a slow reader would fill the memory.
+func CheckStreamLimit(n int) {
+	CheckLimit(n)
+	if n == NoLimit {
+		panic("tick: a stream cannot have NoLimit, because its limit also bounds the results that wait for the reader")
 	}
 }
 

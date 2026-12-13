@@ -11,7 +11,7 @@ import (
 
 // Tasks is tick.StreamTasks.
 func Tasks[T any](ctx context.Context, limit int, f func(context.Context, *Pusher[T]) error) iter.Seq2[T, error] {
-	core.CheckLimit(limit)
+	core.CheckStreamLimit(limit)
 	label := func(t task[T], _ int) (string, int) { return t.name, core.Single }
 	call := func(ctx context.Context, t task[T]) (T, error) { return t.f(ctx) }
 	return func(yield func(T, error) bool) {

@@ -1,0 +1,6 @@
+SPECIFICATION Spec
+CONSTANTS
+  MaxItems = 6
+  Limits = {1, 2, 3, 4}
+  Blocks = FALSE
+  Break = {}

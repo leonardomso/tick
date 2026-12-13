@@ -17,7 +17,7 @@ for dir in "$@"; do
   dir=${dir%/}
   for cfg in "$dir"/*.cfg; do
     name=$(basename "$cfg")
-    spec=$(ls "$dir"/*.tla | head -n 1)
+    spec=$(ls "$dir"/*.tla | grep -v /Trace | head -n 1) # a Trace needs a recorded run
     case $name in Large*) [ $large = yes ] || continue ;; esac
     out=$(everystate -workers auto -config "$cfg" "$spec" 2>&1)
     code=$?

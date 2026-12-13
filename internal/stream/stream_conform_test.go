@@ -29,8 +29,8 @@ const user = "user"
 func act(action string, params ...any) { trace.Step(user, action, nil, params...) }
 
 // randomRun ranges once over a stream with random calls, reader and cancel. It
-// records each step that a user can see.
-func randomRun(seed uint64) {
+// records each step that a user can see. byEnd is for a StreamUnordered.
+func randomRun(seed uint64, byEnd bool) {
 	const maxItems = 6
 	rng := rand.New(rand.NewPCG(seed, 2))
 	limit, n := min(1+rng.IntN(4), 1+rng.IntN(4)), max(rng.IntN(maxItems+1), rng.IntN(maxItems+1))
@@ -104,7 +104,7 @@ func randomRun(seed uint64) {
 		switch plan[i] {
 		case "fail":
 			act("End", i, "fail")
-			return 0, check.ErrBoom
+			return 0, fmt.Errorf("s[%d]: %w", i, check.ErrBoom)
 		case "panic":
 			act("End", i, "panic")
 			panic(i)
@@ -125,13 +125,17 @@ func randomRun(seed uint64) {
 
 	read := 0
 	shown := []any{"none", 0}
-	for _, err := range tick.Stream(ctx, tick.Limit(limit), "s", items, f) {
+	stream := tick.Stream[int, int]
+	if byEnd {
+		stream = tick.StreamUnordered[int, int]
+	}
+	for i, err := range stream(ctx, tick.Limit(limit), "s", items, f) {
 		if err != nil {
-			shown = shownError(err, read)
+			shown = shownError(err, read, byEnd)
 		} else {
 			read++
 		}
-		trace.Step(user, "Body", trace.State{"read": read, "shown": shown})
+		trace.Step(user, "Body", trace.State{"read": read, "shown": shown}, i)
 		wait(2, read)
 		if err != nil || read-1 == leaveAt {
 			act("Leave")
@@ -151,53 +155,83 @@ func randomRun(seed uint64) {
 }
 
 // shownError is the value of shown in the model for err.
-func shownError(err error, read int) []any {
+func shownError(err error, read int, byEnd bool) []any {
 	if p, ok := errors.AsType[*tick.PanicError](err); ok {
 		return []any{"panic", panicIndex(p)}
 	}
 	if errors.Is(err, context.Canceled) {
+		if byEnd {
+			return []any{"cancel", 0} // the error of a call that was cut does not say which one
+		}
 		return []any{"cancel", read}
+	}
+	if byEnd {
+		return []any{"fail", indexIn(err.Error())}
 	}
 	return []any{"fail", read}
 }
 
-func panicIndex(p *tick.PanicError) int {
-	i, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(p.Task, "s["), "]"))
+func panicIndex(p *tick.PanicError) int { return indexIn(p.Task) }
+
+// indexIn finds the 3 in a text with s[3].
+func indexIn(text string) int {
+	_, rest, _ := strings.Cut(text, "s[")
+	number, _, _ := strings.Cut(rest, "]")
+	i, err := strconv.Atoi(number)
 	if err != nil {
 		panic(err)
 	}
 	return i
 }
 
+// conformRuns is the number of runs of each test. Set TICK_CONFORM_RUNS to change it.
+func conformRuns() uint64 {
+	if n, err := strconv.ParseUint(os.Getenv("TICK_CONFORM_RUNS"), 10, 64); err == nil {
+		return n
+	}
+	return 100
+}
+
+// scheduled returns the steps of the scheduler and those of the user. In these models,
+// Ask and Stop are the steps of the producer.
+func scheduled(steps []trace.Event) []trace.Event {
+	return slices.DeleteFunc(steps, func(e trace.Event) bool {
+		if e.Object == user {
+			return e.Action == "Ask" || e.Action == "Stop"
+		}
+		kind := fmt.Sprintf("%T", e.Object)
+		return !strings.HasPrefix(kind, "*stream.") && !strings.HasPrefix(kind, "*item.") // of a group or a gate
+	})
+}
+
 // TestStreamConforms compares real runs with both models: the scheduler, and
 // what users see.
 func TestStreamConforms(t *testing.T) {
-	for seed := range uint64(100) {
+	for seed := range conformRuns() {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
-			steps := trace.Record(func() { randomRun(seed) })
+			steps := trace.Record(func() { randomRun(seed, false) })
 			seen := slices.DeleteFunc(slices.Clone(steps), func(e trace.Event) bool { return e.Object != user })
-			conforms(t, "TraceView", seen)
+			conforms(t, "stream", "TraceView", seen)
+			conforms(t, "stream", "TraceStream", scheduled(steps))
+		})
+	}
+}
 
-			// In this model, Ask and Stop are the steps of the producer.
-			all := slices.DeleteFunc(steps, func(e trace.Event) bool {
-				if e.Object == user {
-					return e.Action == "Ask" || e.Action == "Stop"
-				}
-				kind := fmt.Sprintf("%T", e.Object)
-				return !strings.HasPrefix(kind, "*stream.") && !strings.HasPrefix(kind, "*item.") // of a group or a gate
-			})
-			conforms(t, "TraceStream", all)
+func TestUnorderedConforms(t *testing.T) {
+	for seed := range conformRuns() {
+		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
+			steps := trace.Record(func() { randomRun(seed, true) })
+			conforms(t, "unordered", "TraceUnordered", scheduled(steps))
 		})
 	}
 }
 
 // conforms compares steps with a model that follows the module Log. It writes
 // that module next to a copy of the models.
-func conforms(t *testing.T, model string, steps []trace.Event) {
+func conforms(t *testing.T, folder, model string, steps []trace.Event) {
 	t.Helper()
-	const models = "../../models/stream"
 	dir := t.TempDir()
-	check.Nil(t, os.CopyFS(dir, os.DirFS(models)))
+	check.Nil(t, os.CopyFS(dir, os.DirFS("../../models/"+folder)))
 	var log strings.Builder
 	log.WriteString("---- MODULE Log ----\nLog == <<")
 	for i, e := range steps[1:] { // the first one is the initial state
@@ -216,5 +250,5 @@ func conforms(t *testing.T, model string, steps []trace.Event) {
 		steps[i].Params = nil // they are in Log
 	}
 	file := filepath.Join(dir, model)
-	check.Conforms(t, "stream", steps, "-hidden", "24", "-config", file+".conform", file+".tla")
+	check.Conforms(t, folder, steps, "-hidden", "24", "-config", file+".conform", file+".tla")
 }

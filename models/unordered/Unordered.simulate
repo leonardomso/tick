@@ -1,0 +1,10 @@
+SPECIFICATION Spec
+CONSTANTS
+  MaxItems = 8
+  Limits = {1, 2, 3, 4, 5}
+  Blocks = FALSE
+  Break = {}
+INVARIANTS TypeOK PlaceIsFree PlaceForEachItem SlotForEachWorker NothingHeldBack ProducerWakes RunningBounded UnreadBounded FirstFailure FailureCancels NothingRunsAfter CompleteHasNoError PanicsSeen
+PROPERTIES NothingAfterError CutIsShown NoStartAfterFailure
+CONSTRAINT LongRun
+CHECK_DEADLOCK FALSE

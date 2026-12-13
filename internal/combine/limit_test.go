@@ -121,6 +121,9 @@ func TestNoLimitInAStream(t *testing.T) {
 		"Stream": func(limit tick.Limit) {
 			tick.Stream(t.Context(), limit, "t", inputs, func(context.Context, int) (int, error) { return 0, nil })
 		},
+		"StreamUnordered": func(limit tick.Limit) {
+			tick.StreamUnordered(t.Context(), limit, "t", inputs, func(context.Context, int) (int, error) { return 0, nil })
+		},
 		"StreamTasks": func(limit tick.Limit) {
 			tick.StreamTasks(t.Context(), limit, func(context.Context, *tick.Pusher[int]) error { return nil })
 		},

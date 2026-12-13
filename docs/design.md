@@ -36,7 +36,7 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Second round of features | `Race`, `Hedge`, `Share`, `Breaker`, `Stream`, `Every`, `Pool.Stats`, `RateLimiter` |
 | Third round of features | `ForEach`, `MapAll`, `Collect`, `StreamTasks`, `Try` |
 | A failure in `StreamUnordered` | The first failure in time is the last value. It cancels the other calls and ends the stream |
-| Fourth round of features | `CollectAll`, `ForEachIndex`, `PerCPU`, `NoLimit` |
+| Fourth round of features | `CollectAll`, `ForEachIndex`, `PerCPU`, `NoLimit`, `StreamUnordered` |
 | `NoLimit` in a stream | Panics. The limit of a stream also bounds the results that wait for the reader |
 | The function of `Collect` and `StreamTasks` | Gets a context, which ends after a failure or when the reader leaves |
 | `Try` | Always calls the function, also if the context has ended |

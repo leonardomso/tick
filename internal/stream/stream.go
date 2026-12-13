@@ -26,7 +26,7 @@ func New[T, R any](ctx context.Context, limit int, name string, items iter.Seq[T
 
 // Unordered is tick.StreamUnordered.
 func Unordered[T, R any](ctx context.Context, limit int, name string, items iter.Seq[T], f func(context.Context, T) (R, error)) iter.Seq2[R, error] {
-	core.CheckLimit(limit)
+	core.CheckStreamLimit(limit)
 	label := func(_ T, index int) (string, int) { return name, index }
 	return func(yield func(R, error) bool) { begin(ctx, limit, true, label, f).run(name, items, yield) }
 }

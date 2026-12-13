@@ -24,8 +24,8 @@ type Limit int
 // limits their number, such as a short list. Each task that runs has a goroutine and
 // its memory.
 //
-// It costs no memory itself. [Stream] and [StreamTasks] panic with it, because their
-// limit also bounds the results that wait for the reader.
+// It costs no memory itself. [Stream], [StreamUnordered] and [StreamTasks] panic with
+// it, because their limit also bounds the results that wait for the reader.
 const NoLimit Limit = core.NoLimit
 
 // PerCPU returns one task for each CPU that Go can use now: the value of
@@ -281,8 +281,8 @@ func CollectAll[T any](ctx context.Context, limit Limit, f func(ctx context.Cont
 	})
 }
 
-// Collector starts the tasks of a [Collect] or a [CollectAll]. The zero value is not usable. Its
-// method is safe for concurrent use.
+// Collector starts the tasks of a [Collect] or a [CollectAll]. The zero value is not
+// usable. Its method is safe for concurrent use.
 type Collector[T any] group.Collector[T]
 
 // Go starts f as a task and returns at once. It blocks while limit tasks run.
@@ -400,8 +400,8 @@ func Stream[T, R any](ctx context.Context, limit Limit, name string, items iter.
 // items has no more items and all the calls succeed, the work is complete. Then there
 // is no error.
 //
-// The hook sees each item under name. StreamUnordered panics if limit is below 1, when
-// you call it and not later in the range.
+// The hook sees each item under name. StreamUnordered panics if limit is below 1 or is
+// [NoLimit], when you call it and not later in the range.
 func StreamUnordered[T, R any](
 	ctx context.Context, limit Limit, name string, items iter.Seq[T], f func(context.Context, T) (R, error),
 ) iter.Seq2[R, error] {

@@ -11,8 +11,11 @@ Use a Linux machine that runs nothing else. Run both versions on the same machin
 1. In this directory, measure the old code:
 
    ```sh
-   go test -run xxx -bench . -benchmem -cpu 1,4 -count 10 | tee old.txt
+   go test -run xxx -bench . -benchmem -cpu 1 -count 10 | tee old.txt
+   go test -run xxx -bench . -benchmem -cpu 4 -count 10 | tee -a old.txt
    ```
+
+   Do not use `-cpu 1,4`. Go 1.27 then does the first run of each benchmark with the wrong number of CPUs, because these benchmarks use `b.Loop`.
 
 2. Measure the new code in the same way, into `new.txt`.
 3. Compare them with [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat):

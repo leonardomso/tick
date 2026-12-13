@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"sync"
 	"testing"
@@ -572,4 +573,73 @@ func ExampleBreaker() {
 	// failed: unreachable
 	// failed: unreachable
 	// the service is down, try again later
+}
+
+// The log gets each change of the state.
+func ExampleBreakerState() {
+	ctx := context.Background()
+	load := func(context.Context) (string, error) {
+		return "", errors.New("unreachable")
+	}
+
+	logChange := func(from, to guard.BreakerState) {
+		fmt.Println("the breaker was", from, "and is", to)
+	}
+	breaker := guard.NewBreaker(guard.BreakerPolicy{
+		Failures:  2,
+		Cooldown:  time.Minute,
+		Successes: 3, // three good trials in a row close it
+		OnChange:  logChange,
+	})
+
+	loadSafely := breaker.Wrap(load)
+	for range 3 {
+		_, _ = loadSafely(ctx)
+	}
+
+	healthy := breaker.State() == guard.BreakerClosed
+	fmt.Println("healthy:", healthy)
+	// Output:
+	// the breaker was closed and is open
+	// healthy: false
+}
+
+// The rows of a query come one by one, so no function contains the work.
+func ExampleBreaker_Allow() {
+	ctx := context.Background()
+	readRow := func(context.Context) (string, error) {
+		return "", io.ErrUnexpectedEOF
+	}
+	breaker := guard.NewBreaker(guard.BreakerPolicy{
+		Failures: 1,
+		Cooldown: time.Minute,
+	})
+
+	readRows := func(ctx context.Context) error {
+		call, err := breaker.Allow(ctx)
+		if err != nil {
+			return err // the service is down
+		}
+		result := errors.New("the rows did not end") // also after a panic
+		defer func() {
+			call.Record(result)
+		}()
+
+		for range 3 {
+			row, err := readRow(ctx)
+			if err != nil {
+				result = err
+				return err
+			}
+			fmt.Println(row)
+		}
+		result = nil
+		return nil
+	}
+
+	fmt.Println(readRows(ctx))
+	fmt.Println(errors.Is(readRows(ctx), guard.ErrBreakerOpen))
+	// Output:
+	// unexpected EOF
+	// true
 }

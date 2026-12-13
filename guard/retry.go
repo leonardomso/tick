@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/core"
@@ -18,11 +19,26 @@ type RetryPolicy struct {
 	// is above 1. Without a wait, all the calls would come at once, to a service
 	// that is perhaps already down.
 	Backoff tick.Backoff
+	// Delay returns the wait before the next call, after attempt calls of which the last one
+	// returned err. attempt starts at 1. Use it if the service says when to come back, as
+	// HTTP does with Retry-After. The wait is then exactly that long, and Backoff.Max does
+	// not limit it. If Delay is nil or returns 0 or less, Backoff gives the wait.
+	Delay func(attempt int, err error) time.Duration
 	// RetryIf reports whether an error is worth another call. If it is nil,
 	// every error is. If f contains a [Breaker], return false for
 	// [ErrBreakerOpen]. If not, Retry uses its attempts on calls that the
 	// breaker refuses.
 	RetryIf func(error) bool
+}
+
+// delay is the wait after n calls, of which the last one returned err.
+func (p *RetryPolicy) delay(n int, err error) time.Duration {
+	if p.Delay != nil {
+		if d := p.Delay(n, err); d > 0 {
+			return d
+		}
+	}
+	return core.Delay(p.Backoff, n)
 }
 
 // Retry returns a task that calls f until it succeeds, as policy allows. It
@@ -59,7 +75,7 @@ func Retry[T any](policy RetryPolicy, f func(context.Context) (T, error)) func(c
 				}
 				return val, core.MarkRan(ran, err)
 			}
-			if !core.Sleep(ctx, core.Delay(policy.Backoff, n)) {
+			if !core.Sleep(ctx, policy.delay(n, err)) {
 				err = fmt.Errorf("tick: retry stopped after %d attempts: %w: %w", n, core.Canceled(ctx), err)
 				return val, core.MarkRan(ran, err)
 			}

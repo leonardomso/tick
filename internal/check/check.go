@@ -4,6 +4,7 @@ package check
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -134,6 +135,42 @@ func (r *Reports) Panics() []*core.PanicError {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.list)
+}
+
+// Stuck collects what Hook.Stuck receives.
+type Stuck struct {
+	start time.Time
+	mu    sync.Mutex
+	list  []string
+}
+
+// NewStuck returns a collector that counts the time from now on.
+func NewStuck() *Stuck { return &Stuck{start: time.Now()} }
+
+// Hook returns the hook that fills s.
+func (s *Stuck) Hook() *core.Hook {
+	return &core.Hook{Stuck: func(ctx context.Context, task core.TaskInfo) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		line := fmt.Sprintf("%s at %v", task.Name, time.Since(s.start))
+		if ctx.Err() == nil {
+			line += " without a cancel"
+		}
+		s.list = append(s.list, line)
+	}}
+}
+
+// Got fails the test unless s has exactly these reports, such as "name at 10s". Their order
+// does not count.
+func (s *Stuck) Got(t *testing.T, want ...string) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	got := slices.Sorted(slices.Values(s.list))
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("got the reports %q, want %q", got, want)
+	}
 }
 
 // Logs replaces the default logger and counts the messages of tick.

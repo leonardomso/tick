@@ -44,8 +44,9 @@ type Task[T any] = core.Task[T]
 // version may add fields, so use field names when you write a Hook.
 //
 // The functions run on the goroutine of the task, or of the caller that waits
-// for it. They must be safe for concurrent use. A panic or a [runtime.Goexit]
-// in TaskStart or TaskEnd counts as one of the task.
+// for it. Only Stuck has a goroutine of its own. They must be safe for concurrent
+// use. A panic or a [runtime.Goexit] in TaskStart or TaskEnd counts as one of the
+// task.
 //
 //	TaskStart func(ctx context.Context, task TaskInfo) context.Context
 //
@@ -70,6 +71,29 @@ type Task[T any] = core.Task[T]
 //
 // If Panicked is nil, tick writes the panic to the log with [log/slog.Default].
 // A panic in a [Group] does not come here, because [Run] returns it.
+//
+//	StuckAfter time.Duration
+//
+// StuckAfter is how long a task may run after its cancel, until tick reports it.
+// 0 means 10 seconds. Below 0, tick reports no such task.
+//
+//	Stuck func(ctx context.Context, task TaskInfo)
+//
+// tick calls Stuck once for each task that ignores its cancel. Such a task still
+// runs StuckAfter later, while its owner waits for it. The time starts when the
+// context has ended and the owner waits. After the report, the owner waits as
+// before.
+//
+//   - ctx has the values of the task's owner, and it has ended.
+//   - Stuck runs on a goroutine of its own, for one task after the other. The owner
+//     also waits for Stuck, so it must not block. A panic in it goes to the log.
+//   - With nested owners, each one names its own task. The task of the outer owner
+//     waits for the inner one, so tick reports both.
+//   - The producer of a stream counts as a task. It has the name of the stream, or
+//     "StreamTasks".
+//
+// If Stuck is nil, tick writes a warning with the name of the task to the log with
+// [log/slog.Default]. It does this without a hook too.
 type Hook = core.Hook
 
 // TaskInfo describes a task to a [Hook]. A later version may add fields.
@@ -166,6 +190,11 @@ func (g *Group) Cleanup(name string, f func(context.Context) error) {
 //
 // If ctx ends and cuts work, the error matches ctx.Err() and [context.Cause].
 // Work that finished in spite of it is not an error.
+//
+// If a task ignores the end of its context, Run waits for it, and Stuck of the [Hook]
+// gets its name. Run starts to wait when f has returned. So if f itself ignores the end
+// of ctx, there is no report. This is also true while f waits in Wait of a [Task]. Use
+// WaitContext there.
 //
 // If f panics, Run waits for the tasks and returns a [PanicError]. If f or a
 // cleanup calls [runtime.Goexit], Run cannot return. If a task has panicked

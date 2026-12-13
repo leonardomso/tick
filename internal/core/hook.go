@@ -6,14 +6,15 @@ import (
 	"iter"
 	"log/slog"
 	"slices"
+	"time"
 )
 
 // Hook observes tasks, for metrics and traces. Every field is optional. A later
 // version may add fields, so use field names when you write a Hook.
 //
 // Callbacks run on the goroutine of the task, or of the caller that waits for
-// it, and must be safe for concurrent use. A panic or a [runtime.Goexit] in
-// TaskStart or TaskEnd counts as one of the task.
+// it, and must be safe for concurrent use. Only Stuck has a goroutine of its own. A
+// panic or a [runtime.Goexit] in TaskStart or TaskEnd counts as one of the task.
 type Hook struct {
 	// TaskStart is called before a task runs. The context it returns is passed
 	// to the task and to TaskEnd; it must derive from ctx. It is not called for
@@ -37,6 +38,23 @@ type Hook struct {
 	// If it is nil, tick writes the panic to the log with [slog.Default]. A
 	// panic in a Group does not come here, because Run returns it.
 	Panicked func(ctx context.Context, err *PanicError)
+
+	// StuckAfter is how long a task may run after its cancel, until tick reports it.
+	// 0 means 10 seconds. Below 0, tick reports no such task.
+	StuckAfter time.Duration
+
+	// Stuck is called once for each task that ignores its cancel. Such a task still
+	// runs StuckAfter later, while its owner waits for it. The time starts when the
+	// context has ended and the owner waits. After the report, the owner waits as
+	// before.
+	//
+	// ctx has the values of the task's owner, and it has ended. Stuck runs on a
+	// goroutine of its own, for one task after the other. The owner also waits for
+	// Stuck, so it must not block. A panic in it goes to the log.
+	//
+	// If it is nil, tick writes a warning with the name of the task to the log with
+	// [slog.Default]. It does this without a hook too.
+	Stuck func(ctx context.Context, task TaskInfo)
 }
 
 // TaskInfo describes a task to a [Hook]. A later version may add fields.

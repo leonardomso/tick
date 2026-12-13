@@ -44,6 +44,9 @@ type Collector[T any] struct {
 
 // Go is the method Go of tick.Collector.
 func (c *Collector[T]) Go(name string, f func(context.Context) (T, error)) {
+	if f == nil {
+		f = missing[T]
+	}
 	t := &collectTask[T]{name: name, f: f}
 	c.mu.Lock()
 	if c.first == nil {
@@ -57,6 +60,13 @@ func (c *Collector[T]) Go(name string, f func(context.Context) (T, error)) {
 	c.group.add(name, t)
 }
 
+// missing is what runs if the caller gave no function. The task then panics, as that of
+// every other group.
+func missing[T any](ctx context.Context) (T, error) {
+	var f func(context.Context) (T, error)
+	return f(ctx) //nolint:govet // this panic is the purpose
+}
+
 // gather returns a part of the result of each task, after all tasks have ended. It
 // skips a task of which the call of Go came too late and panicked.
 func gather[T, R any](c *Collector[T], part func(core.Result[T]) R) []R {
@@ -64,7 +74,7 @@ func gather[T, R any](c *Collector[T], part func(core.Result[T]) R) []R {
 	defer c.mu.Unlock()
 	all := make([]R, 0, c.count)
 	for t := c.first; t != nil; t = t.after {
-		if t.ended {
+		if t.f == nil {
 			all = append(all, part(t.Result))
 		}
 	}
@@ -78,9 +88,10 @@ type collectTask[T any] struct {
 
 	after *collectTask[T] // the task of the next call of Go
 	name  string
-	f     func(context.Context) (T, error)
-	ended bool
+	f     func(context.Context) (T, error) // nil if the task has ended
 }
+
+func (t *collectTask[T]) label() string { return t.name }
 
 func (t *collectTask[T]) run(g *Group) {
 	if g.ended("Start", t) {
@@ -92,8 +103,7 @@ func (t *collectTask[T]) run(g *Group) {
 }
 
 func (t *collectTask[T]) settle(g *Group) {
-	t.f = nil // do not keep what f captured until the end
-	t.ended = true
+	t.f = nil // also to not keep what f captured until the end
 	g.settle(t, t.Err)
 }
 

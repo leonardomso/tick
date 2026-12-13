@@ -16,11 +16,11 @@ type outcome struct {
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
 	collect bool // RunAll
+	failed  bool // a failure canceled the context; guarded by mu
 
-	mu     sync.Mutex
-	errs   []error // failures, the first one first
-	failed bool    // a failure canceled the context
-	cut    error   // the parent context ended and cut work short
+	mu   sync.Mutex
+	errs []error // failures, the first one first
+	cut  error   // the parent context ended and cut work short
 }
 
 func (o *outcome) open(parent context.Context, collect bool) {

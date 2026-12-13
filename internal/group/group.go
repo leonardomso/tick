@@ -14,17 +14,26 @@ import (
 // Group starts tasks. [Run], [RunAll] and [New] create it.
 type Group struct {
 	hook      *core.Hook
-	scheduler scheduler // who may run
-	outcome   outcome   // what the failures mean
+	scheduler scheduler   // who may run
+	outcome   outcome     // what the failures mean
+	names     Names       // of what can be stuck
+	watch     *core.Watch // nil until the owner waits for canceled tasks
 
 	mu       sync.Mutex
 	cleanups []cleanup
 	sealed   bool // no more cleanups
 }
 
+// Names knows which functions of the caller run. [scheduler] is one.
+type Names interface {
+	// Running returns the name of each function of the caller that runs now.
+	Running() []string
+}
+
 // runner is a groupTask of any result type, or a helperTask.
 type runner interface {
 	place() *link
+	label() string
 	run(g *Group)
 	refuse(g *Group) // instead of run, if the context ended first
 }
@@ -82,7 +91,8 @@ func run[R any](ctx context.Context, limit int, collect bool, name string, f fun
 func New(ctx context.Context, limit int, collect bool) *Group {
 	g := &Group{hook: core.HookFrom(ctx)}
 	g.outcome.open(ctx, collect)
-	g.scheduler.open(limit, func() { g.work(false) })
+	g.names = &g.scheduler
+	g.scheduler.open(limit, func() { g.work(taken{}) }, g.outcome.cancel)
 	return g
 }
 
@@ -103,22 +113,42 @@ func (g *Group) Enter() { g.scheduler.enter(nil) }
 func (g *Group) Finish(err error) error {
 	g.endBody(err)
 	g.scheduler.end()
-	runtime.Gosched() // if the tasks end now, Wait does not have to stop this goroutine
-	g.scheduler.workers.Wait()
+	g.await()
 	stepWorker("Return")
 	defer g.outcome.cancel(nil) // deferred, since a cleanup may call runtime.Goexit
 	g.runCleanups()
 	return g.outcome.result()
 }
 
-// Go is the method Go of tick.Group.
-func (g *Group) Go[T any](name string, f func(context.Context) (T, error)) *core.Task[T] {
-	return Start(g, name, core.Single, f)
+// await waits for the tasks. The context ends for one of two reasons: a cancel, or the
+// end of the last task. So this goroutine needs nothing else to wait for both.
+func (g *Group) await() {
+	runtime.Gosched() // if the tasks end now, this goroutine does not have to stop
+	if g.scheduler.isOpen() {
+		<-g.outcome.ctx.Done()
+		if g.scheduler.isOpen() {
+			g.WatchStuck()
+		}
+	}
+	g.scheduler.workers.Wait()
+	g.watch.Stop()
 }
 
-// Start is like Go, for item index of a task.
-func Start[T any](g *Group, name string, index int, f func(context.Context) (T, error)) *core.Task[T] {
-	t := &groupTask[T]{name: name, index: index, f: f}
+// SetNames says who knows the running functions, if the tasks are code of tick that runs
+// several of them. Call it before the first task.
+func (g *Group) SetNames(names Names) { g.names = names }
+
+// WatchStuck says that the owner waits for tasks although the context has ended. Finish
+// calls it too. Only the goroutine that calls Finish may use it.
+func (g *Group) WatchStuck() {
+	if g.watch == nil && len(g.names.Running()) > 0 { // often they have just ended
+		g.watch = core.WatchStuck(g.outcome.ctx, g.hook, g.names.Running)
+	}
+}
+
+// Go is the method Go of tick.Group.
+func (g *Group) Go[T any](name string, f func(context.Context) (T, error)) *core.Task[T] {
+	t := &groupTask[T]{name: name, f: f}
 	g.add(name, t)
 	return &t.Task
 }
@@ -133,7 +163,7 @@ func (g *Group) Spawn(name string, f func(ctx context.Context, err *error)) {
 // SpawnExtra is like [Group.Spawn], but the end of the context before f starts cuts
 // no work. It is for code that only helps code that already runs, and for a loop.
 func (g *Group) SpawnExtra(name string, f func(ctx context.Context, err *error)) {
-	g.add(name, &helperTask{name: name, f: f, extra: true})
+	g.add(name, &extraTask{helperTask{name: name, f: f}})
 }
 
 func (g *Group) add(name string, t runner) {
@@ -153,10 +183,10 @@ func (g *Group) add(name string, t runner) {
 	}
 }
 
-// work is the code of a worker. respawned says that it takes over from one whose
-// task called runtime.Goexit.
-func (g *Group) work(respawned bool) {
-	if respawned {
+// work is the code of a worker. last is zero, or the task of another worker, which
+// called runtime.Goexit. This worker then takes over.
+func (g *Group) work(last taken) {
+	if last.task != nil {
 		stepWorker("Respawn")
 	}
 	returned := false
@@ -165,11 +195,11 @@ func (g *Group) work(respawned bool) {
 			stepWorker("Ended")
 			g.scheduler.workers.Done()
 		} else {
-			go g.work(true)
+			go g.work(last)
 		}
 	}()
-	for t := g.scheduler.next(respawned); t != nil; t = g.scheduler.next(true) {
-		t.run(g)
+	for last = g.scheduler.next(last); last.task != nil; last = g.scheduler.next(last) {
+		last.task.run(g)
 	}
 	returned = true
 }
@@ -182,10 +212,11 @@ type groupTask[T any] struct {
 	core.Task[T]
 	link
 
-	name  string
-	index int
-	f     func(context.Context) (T, error)
+	name string
+	f    func(context.Context) (T, error)
 }
+
+func (t *groupTask[T]) label() string { return t.name }
 
 func (t *groupTask[T]) run(g *Group) {
 	// The context can end while the task is handed over. It must not start then.
@@ -194,7 +225,7 @@ func (t *groupTask[T]) run(g *Group) {
 		return
 	}
 	defer t.settle(g)
-	core.ExecTask(g.outcome.ctx, g.hook, t.name, t.index, t.f, &t.Task)
+	core.ExecTask(g.outcome.ctx, g.hook, t.name, core.Single, t.f, &t.Task)
 }
 
 func (t *groupTask[T]) settle(g *Group) {
@@ -204,7 +235,7 @@ func (t *groupTask[T]) settle(g *Group) {
 }
 
 func (t *groupTask[T]) refuse(g *Group) {
-	core.Fail(&t.Task, core.NotStarted(core.Label(t.name, t.index), core.Canceled(g.outcome.ctx)))
+	core.Fail(&t.Task, core.NotStarted(t.name, core.Canceled(g.outcome.ctx)))
 	t.settle(g)
 }
 
@@ -212,28 +243,43 @@ func (t *groupTask[T]) refuse(g *Group) {
 type helperTask struct {
 	link
 
-	name  string
-	f     func(ctx context.Context, err *error)
-	extra bool // see SpawnExtra
+	name string
+	f    func(ctx context.Context, err *error)
 }
+
+func (t *helperTask) label() string { return t.name }
 
 func (t *helperTask) run(g *Group) {
 	if g.ended("Start", t) {
 		t.refuse(g)
 		return
 	}
+	t.call(g, t)
+}
+
+// call runs f. self is t, or the extraTask that holds it.
+func (t *helperTask) call(g *Group, self runner) {
 	var err error
-	defer func() { g.settle(t, err) }()
+	defer func() { g.settle(self, err) }()
 	t.f(g.outcome.ctx, &err)
 }
 
 func (t *helperTask) refuse(g *Group) {
-	var err error
-	if !t.extra {
-		err = core.NotStarted(t.name, core.Canceled(g.outcome.ctx))
-	}
-	g.settle(t, err)
+	g.settle(t, core.NotStarted(t.name, core.Canceled(g.outcome.ctx)))
 }
+
+// extraTask is a helperTask that can be refused without an error; see SpawnExtra.
+type extraTask struct{ helperTask }
+
+func (t *extraTask) run(g *Group) {
+	if g.ended("Start", t) {
+		t.refuse(g)
+		return
+	}
+	t.call(g, t)
+}
+
+func (t *extraTask) refuse(g *Group) { g.settle(t, nil) }
 
 // Fail records the error of a task, and cancels the group if needed.
 func (g *Group) Fail(err error) { g.outcome.fail(err) }

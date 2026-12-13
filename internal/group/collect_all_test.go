@@ -228,6 +228,7 @@ func TestCollectSkipsACallThatCameTooLate(t *testing.T) {
 	late := 0
 	ctx := endingCtx{Context: t.Context(), stop: func() {
 		check.Panics(t, func() { kept.Go("late", check.Value(2)) })
+		check.Panics(t, func() { kept.Go("late, without a function", nil) })
 		late++
 	}}
 	body := func(_ context.Context, c *tick.Collector[int]) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 // scheduler decides which task may run, and on which goroutine. It knows nothing
@@ -19,20 +20,24 @@ import (
 // own task. So each ready task gets a worker, even if all the others never end.
 type scheduler struct {
 	limit   int
-	start   func() // the code of a new worker, in one closure for all of them
+	start   func()                  // the code of a new worker, in one closure for all of them
+	ended   context.CancelCauseFunc // called when s closes, if the owner waits for that
 	workers sync.WaitGroup
 
-	mu     sync.Mutex
-	users  int       // the body, the tasks that have not ended, and those of Enter
-	held   int       // slots that tasks hold
-	ready  taskQueue // tasks that hold a slot and have no worker yet
-	coming int       // workers that will look at ready soon
-	tiny   bool      // the last task ended before a worker could come
-	cpus   int       // 0 if not known yet
-	idle   int       // workers that wait for wake
-	wake   sync.Cond
-	ending bool // the body has returned
-	closed bool // users is 0, so nothing can come
+	mu      sync.Mutex
+	users   int         // the body, the tasks that have not ended, and those of Enter
+	held    int         // slots that tasks hold
+	ready   taskQueue   // tasks that hold a slot and have no worker yet
+	running runner      // the first of the tasks that workers have
+	coming  int         // workers that will look at ready soon
+	cpus    int32       // 0 if not known yet. An int32, so that a group needs less memory
+	idle    int32       // workers that wait for wake
+	over    atomic.Bool // closed, for a look without the lock
+	tiny    bool        // the last task ended before a worker could come
+	ending  bool        // the body has returned
+	closed  bool        // users is 0, so nothing can come
+	waits   bool        // the owner waits until ended is called
+	wake    sync.Cond
 
 	yielding    int     // calls of Go that let the workers run first
 	first, last *caller // calls of Go that wait for a slot
@@ -55,8 +60,8 @@ type signal struct {
 }
 
 // open lets the body in.
-func (s *scheduler) open(limit int, start func()) {
-	s.limit, s.start, s.users = limit, start, 1
+func (s *scheduler) open(limit int, start func(), ended context.CancelCauseFunc) {
+	s.limit, s.start, s.ended, s.users = limit, start, ended, 1
 	s.wake.L = &s.mu
 	s.workers.Add(1) // left when s closes, so that Wait cannot race with Add
 }
@@ -77,15 +82,22 @@ func (s *scheduler) enter(t runner) bool {
 // leave ends what open or enter began. The last one closes s.
 func (s *scheduler) leave(t runner) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.leaveLocked()
 	s.step("Leave", t)
+	release := s.mustRelease()
+	s.mu.Unlock()
+	if release {
+		s.ended(nil)
+	}
 }
 
+// leaveLocked ends what open or enter began. The last one closes s. Ask mustRelease
+// after it.
 func (s *scheduler) leaveLocked() {
 	s.users--
 	if s.users == 0 {
 		s.closed = true
+		s.over.Store(true)
 		s.idle = 0
 		s.wake.Broadcast()
 		s.workers.Done()
@@ -97,10 +109,39 @@ func (s *scheduler) leaveLocked() {
 // and a wake.
 func (s *scheduler) end() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.ending = true
 	s.leaveLocked()
 	s.step("Ending", nil)
+	s.mu.Unlock()
+}
+
+// mustRelease reports whether the caller has to call s.ended once the lock is free,
+// because the owner waits for the end of s.
+func (s *scheduler) mustRelease() bool { return s.closed && s.waits }
+
+// isOpen reports whether s has not closed. If so, s calls s.ended when it closes.
+func (s *scheduler) isOpen() bool {
+	if s.over.Load() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.waits = true
+	return true
+}
+
+// Running returns the name of each task that a worker has.
+func (s *scheduler) Running() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var names []string
+	for t := s.running; t != nil; t = t.place().next {
+		names = append(names, t.label())
+	}
+	return names
 }
 
 // answer is what submit did with a task.
@@ -176,9 +217,9 @@ func (s *scheduler) call() signal {
 
 func (s *scheduler) numCPU() int {
 	if s.cpus == 0 {
-		s.cpus = runtime.GOMAXPROCS(0)
+		s.cpus = int32(runtime.GOMAXPROCS(0)) //nolint:gosec // it is small
 	}
-	return s.cpus
+	return int(s.cpus)
 }
 
 // send wakes without the lock, which the other goroutine needs first.
@@ -241,16 +282,22 @@ func (s *scheduler) nextCaller() *caller {
 	return nil
 }
 
-// next returns the next task of a worker, or nil if the worker must end. done says
-// that the task of the worker has ended. If not, the worker is new.
+// next returns the next task of a worker, or zero if the worker must end. last is the
+// task of the worker, which has ended. If it is zero, the worker is new.
 //
 // A worker that waited or came too late ends, because other workers were fast enough
 // without it.
-func (s *scheduler) next(done bool) runner { //nolint:ireturn // a task has any result type
+func (s *scheduler) next(last taken) taken {
+	done, release := last.task != nil, false
 	s.mu.Lock()
 	var admitted *caller
 	if done {
 		admitted = s.release()
+		if s.ready.head == nil {
+			s.replace(last, taken{})
+			last = taken{}
+		}
+		release = s.mustRelease()
 	} else {
 		s.coming--
 	}
@@ -266,12 +313,16 @@ func (s *scheduler) next(done bool) runner { //nolint:ireturn // a task has any 
 	if s.ready.head == nil {
 		s.stepQuit(done)
 		s.mu.Unlock()
-		return nil
+		if release {
+			s.ended(nil)
+		}
+		return taken{}
 	}
 	t := s.ready.pop()
+	s.replace(last, t)
 	sig := s.call()
 	sig.caller = admitted
-	s.stepTake(t, done)
+	s.stepTake(t.task, done)
 	dry := done && s.yielding > 0 && s.runsDry()
 	s.mu.Unlock()
 	s.send(sig)
@@ -315,8 +366,45 @@ type taskQueue struct {
 	size       int
 }
 
-// link is the place of a task in a taskQueue.
-type link struct{ next runner }
+// taken is a task that a worker has, with its place, which costs a call to find. A worker
+// without a task has the zero value.
+type taken struct {
+	task runner
+	at   *link
+}
+
+// replace puts t in the list of running tasks, in the place of old. Both can be zero. The
+// list needs no memory of its own, and a worker changes it only once for each task.
+func (s *scheduler) replace(old, t taken) {
+	next, prev := s.running, (*link)(nil)
+	if old.task != nil {
+		next, prev = old.at.next, old.at.prev
+		old.at.next, old.at.prev = nil, nil // the caller may keep old, but not the others
+	}
+	first := next
+	if t.task != nil {
+		t.at.next, t.at.prev = next, prev
+		first = t.task
+	}
+	before := t.at
+	if t.task == nil {
+		before = prev
+	}
+	if next != nil {
+		next.place().prev = before
+	}
+	if prev != nil {
+		prev.next = first
+	} else {
+		s.running = first
+	}
+}
+
+// link is the place of a task in ready, and then in the list of running tasks.
+type link struct {
+	next runner
+	prev *link // only for a running task
+}
 
 func (l *link) place() *link { return l }
 
@@ -330,7 +418,7 @@ func (q *taskQueue) push(t runner) {
 	q.size++
 }
 
-func (q *taskQueue) pop() runner { //nolint:ireturn // a task has any result type
+func (q *taskQueue) pop() taken {
 	t := q.head
 	q.size--
 	p := t.place()
@@ -338,5 +426,5 @@ func (q *taskQueue) pop() runner { //nolint:ireturn // a task has any result typ
 	if q.head == nil {
 		q.tail = nil // do not keep the task
 	}
-	return t
+	return taken{t, p}
 }

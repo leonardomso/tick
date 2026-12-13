@@ -47,9 +47,9 @@ type Task[T any] = core.Task[T]
 // version may add fields, so use field names when you write a Hook.
 //
 // The functions run on the goroutine of the task, or of the caller that waits
-// for it. Only Stuck has a goroutine of its own. They must be safe for concurrent
-// use. A panic or a [runtime.Goexit] in TaskStart or TaskEnd counts as one of the
-// task.
+// for it. Only Stuck and Lost have a goroutine of their own. They must be safe for
+// concurrent use. A panic or a [runtime.Goexit] in TaskStart or TaskEnd counts as
+// one of the task.
 //
 //	TaskStart func(ctx context.Context, task TaskInfo) context.Context
 //
@@ -74,6 +74,24 @@ type Task[T any] = core.Task[T]
 //
 // If Panicked is nil, tick writes the panic to the log with [log/slog.Default].
 // A panic in a [Group] does not come here, because [Run] returns it.
+//
+//	Lost func(ctx context.Context, task TaskInfo, err error)
+//
+// tick calls Lost for the error of a pool task that nobody read. The garbage
+// collector finds such a task some time after the program has dropped it. So the
+// report comes late, and it does not come if the program ends first. Read each error
+// that matters, or handle it in the function.
+//
+//   - tick also calls it for a task of pool.Pool.Go that the pool refused because it
+//     was shut down.
+//   - tick does not call it for a panic, which goes to Panicked, or if the context of
+//     the caller ended the task.
+//   - ctx is the context of the caller. tick finds no task that this context keeps,
+//     such as through a value.
+//   - Lost runs on a goroutine of its own. A panic in it goes to the log.
+//
+// If Lost is nil, tick writes the error to the log with [log/slog.Default]. It does
+// this without a hook too.
 //
 //	StuckAfter time.Duration
 //

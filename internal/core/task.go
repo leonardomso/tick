@@ -28,7 +28,10 @@ func (t *Task[T]) Wait() (T, error) {
 	if done := t.waitChan(); done != nil {
 		<-done
 	}
-	return t.val, t.err
+	if t.err != nil { // tested here, so that a success costs no call
+		return t.val, seen(t.err)
+	}
+	return t.val, nil
 }
 
 // WaitContext is like Wait, but stops waiting when ctx ends. The task itself
@@ -42,7 +45,10 @@ func (t *Task[T]) WaitContext(ctx context.Context) (T, error) {
 			return zero, Canceled(ctx)
 		}
 	}
-	return t.val, t.err
+	if t.err != nil { // tested here, so that a success costs no call
+		return t.val, seen(t.err)
+	}
+	return t.val, nil
 }
 
 // waitChan returns nil if the task has finished. The channel is created here,
@@ -74,7 +80,8 @@ func Finish[T any](t *Task[T]) {
 // Fail sets the error of a task that has not finished.
 func Fail[T any](t *Task[T], err error) { t.err = err }
 
-// ErrorOf returns the error of a task, for the one who runs it. Others use Wait.
+// ErrorOf returns the error of a task, for the one who runs it, before
+// [WatchError]. Others use Wait.
 func ErrorOf[T any](t *Task[T]) error { return t.err }
 
 // Result is how one task or one item ended, in a list of all of them.

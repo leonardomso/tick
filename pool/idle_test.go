@@ -1,6 +1,7 @@
 package pool_test
 
 import (
+	"bytes"
 	"context"
 	"runtime"
 	"sync"
@@ -12,13 +13,14 @@ import (
 	"github.com/leonardomso/tick/pool"
 )
 
-// goroutines counts those of the bubble that work for a pool. The others are in want.
+// goroutines fails the test unless the pools have want goroutines. It reads the stacks,
+// because runtime.NumGoroutine also counts what earlier tests left behind.
 func goroutines(t *testing.T, want int) {
 	t.Helper()
 	synctest.Wait()
-	// The caller may not look at all the goroutines of the program, because other tests
-	// run at the same time. But the tests of this package do not.
-	if got := runtime.NumGoroutine(); got != want {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	if got := bytes.Count(stacks, []byte("created by github.com/leonardomso/tick/pool.(")); got != want {
 		t.Fatalf("%d goroutines, want %d", got, want)
 	}
 }
@@ -36,44 +38,39 @@ func TestIdleWorkers(t *testing.T) {
 	}
 
 	check.Bubble(t, "a new pool has no goroutine", func(t *testing.T) {
-		before := runtime.NumGoroutine()
 		p := pool.New("p", pool.Policy{Workers: 8, Queue: 1})
-		goroutines(t, before)
+		goroutines(t, 0)
 		check.Shutdown(t, p)
-		goroutines(t, before)
+		goroutines(t, 0)
 	})
 	check.Bubble(t, "a pool starts only the workers that it needs", func(t *testing.T) {
-		before := runtime.NumGoroutine()
 		p := pool.New("p", pool.Policy{Workers: 8, Queue: 8})
 		burst(t, p, 3)
-		goroutines(t, before+3)
+		goroutines(t, 3)
 		check.Shutdown(t, p)
-		goroutines(t, before)
+		goroutines(t, 0)
 	})
 	// Nobody calls Shutdown. If a goroutine stays, the bubble does not end either.
 	check.Bubble(t, "a forgotten pool ends its goroutines", func(t *testing.T) {
-		before := runtime.NumGoroutine()
 		p := pool.New("p", pool.Policy{Workers: 8, Queue: 8})
 		burst(t, p, 8)
-		goroutines(t, before+8)
+		goroutines(t, 8)
 		time.Sleep(2 * idle)
-		goroutines(t, before)
+		goroutines(t, 0)
 	})
 	check.Bubble(t, "the pool works again after a rest", func(t *testing.T) {
-		before := runtime.NumGoroutine()
 		p := pool.New("p", pool.Policy{Workers: 2, Queue: 8})
 		defer check.Shutdown(t, p)
 		for range 3 {
 			start := time.Now()
 			burst(t, p, 4)
 			check.Elapsed(t, start, 2*time.Millisecond) // so both workers ran
-			goroutines(t, before+2)
+			goroutines(t, 2)
 			time.Sleep(3 * idle)
-			goroutines(t, before)
+			goroutines(t, 0)
 		}
 	})
 	check.Bubble(t, "a worker that the pool needs stays", func(t *testing.T) {
-		before := runtime.NumGoroutine()
 		p := pool.New("p", pool.Policy{Workers: 8, Queue: 8})
 		defer check.Shutdown(t, p)
 		burst(t, p, 8)
@@ -81,7 +78,7 @@ func TestIdleWorkers(t *testing.T) {
 			burst(t, p, 1)
 			time.Sleep(idle / 10)
 		}
-		goroutines(t, before+1)
+		goroutines(t, 1)
 	})
 	check.Bubble(t, "a task that runs is not idle", func(t *testing.T) {
 		p := pool.New("p", pool.Policy{Workers: 2, Queue: 8})

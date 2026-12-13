@@ -2,6 +2,7 @@ package bench
 
 import (
 	"context"
+	"io"
 	"sync"
 	"testing"
 
@@ -70,6 +71,8 @@ func BenchmarkPoolUse(b *testing.B) {
 	run("deep", 1024, func(p *pool.Pool) { // needs a large stack, as a handler that calls many layers
 		_, _ = p.Go(ctx, func(context.Context) (int, error) { return deep(64), nil }).Wait()
 	})
+	fail := func(context.Context) (int, error) { return 0, io.EOF }
+	run("fail", 1024, func(p *pool.Pool) { _, _ = p.Go(ctx, fail).Wait() })
 	b.Run("parallel-wait", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetParallelism(16)

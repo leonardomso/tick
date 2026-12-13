@@ -30,6 +30,7 @@ Each part of tick keeps these four rules. All other documents use their names.
 | A time above 0 and below 1us in a setting | Panics at the call. `10` is a time of 10ns in Go, and compiles where `10*time.Millisecond` was the intention. `Timeout` accepts it, because its time is often computed. So does `StuckAfter`, whose reports show the mistake |
 | `Retry` with more than one attempt and no `Backoff` | Panics at the call. Many callers that try again at once can overload a service |
 | Retry | Our own, and small |
+| An error of a pool task that nobody read | Goes to `Hook.Lost` or the log, when the garbage collector finds the task. The caller can call `Wait` at any later time, so nobody can know it earlier. Only a failed task pays for it, with 4 allocations and about 1 microsecond. The report runs on a goroutine without an owner. It is the only one in tick, because the task has no owner any more |
 | Metrics and traces | `Hook`, a struct of optional functions in the context. A new field does not break users. OpenTelemetry is a separate module |
 | Base of the other parts | `Map`, `Loop` and `Stream` run on a `Group`. So one scheduler decides when work starts |
 | Packages | One for each area: `pool`, `batch`, `share` and `guard` beside `tick`. Shared code is in `internal` |

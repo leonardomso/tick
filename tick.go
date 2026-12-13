@@ -197,7 +197,8 @@ func (g *Group) Go[T any](name string, f func(context.Context) (T, error)) *Task
 // panic in one does not stop the others.
 //
 // The context of f has the values of the context of the group, but it never
-// ends. Cleanup panics if Run has already returned.
+// ends. Cleanup panics if Run has already returned. The group keeps each f until then, so
+// do not register one for each request in the group of a service.
 func (g *Group) Cleanup(name string, f func(context.Context) error) {
 	g.engine().Cleanup(name, f)
 }
@@ -234,6 +235,9 @@ func Run[R any](ctx context.Context, limit Limit, f func(context.Context, *Group
 // RunAll is like [Run], but a failure does not cancel the other tasks. It
 // returns every error, combined with [errors.Join]. A panic is a bug and not an
 // expected failure, so it still cancels the group at once.
+//
+// The group keeps each error until RunAll returns. So do not use RunAll for work that
+// never ends.
 func RunAll[R any](ctx context.Context, limit Limit, f func(context.Context, *Group) (R, error)) (R, error) {
 	return group.RunAll(ctx, int(limit), func(ctx context.Context, g *group.Group) (R, error) { return f(ctx, (*Group)(g)) })
 }

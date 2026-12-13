@@ -70,6 +70,7 @@ tick looks for such tasks. If a task failed, and your program dropped it without
 |---|---|
 | It failed, and nobody read the error | Yes |
 | `Go` was called after `Shutdown`, so the task never ran | Yes |
+| `Shutdown` had no more time and dropped the task | Yes |
 | It panicked | `Hook.Panicked` gets it at once |
 | Its own context ended | No, because the caller did that |
 
@@ -130,6 +131,7 @@ In a `Batcher` or a `Share`, put the data that your function needs into the item
 3. **Create each `Pool` and `Batcher` before the code that uses it.** Register its `Shutdown` with `Group.Cleanup` immediately. Cleanups run in reverse order, so each part stops before the parts that it uses.
 4. **Give each `Shutdown` its own timeout.** They run one after the other. The sum must be less than the time that your platform gives you to stop.
 5. **Set `BaseContext` of the HTTP server** to `context.WithoutCancel(ctx)`. Requests then have the hook, and they can finish during the shutdown.
+6. **Start a new `Run` for each piece of work.** The group of the service keeps each `Group.Cleanup`, and each error of a `RunAll`, until the service ends. With one for each request, the memory grows without end.
 
 The service is correct when you send the signal and `Run` returns nil within that time.
 

@@ -76,7 +76,9 @@ func TestStuck(t *testing.T) {
 				value, cause = ctx.Value(key{}), context.Cause(ctx)
 			}}), key{}, 7)
 			if cancelable {
-				ctx, _ = context.WithTimeout(ctx, 24*time.Hour) //nolint:govet // it must not end in this test
+				var cancel func()
+				ctx, cancel = context.WithTimeout(ctx, 24*time.Hour)
+				t.Cleanup(cancel)
 			}
 			p := pool.New("save", 1, 0)
 			p.Go(ctx, f(time.Hour))

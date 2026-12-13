@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 
 	"github.com/leonardomso/tick"
@@ -27,8 +26,11 @@ type Workers int
 
 // Queue is the number of tasks that can wait in a [Pool]. It can be 0. Then
 // [Pool.Go] waits for a free worker, and [Pool.TryGo] fails unless a worker is
-// free at that moment. A worker needs a moment to become free after it starts
-// and after each task. So leave some room in the queue if you use TryGo.
+// free at that moment. A worker needs a moment to become free after each task. So
+// leave some room in the queue if you use TryGo.
+//
+// The queue needs memory only for the tasks that wait, so a large number costs
+// nothing by itself.
 type Queue int
 
 // Pool runs tasks on a fixed number of goroutines, with a queue that has a
@@ -38,27 +40,24 @@ type Queue int
 // The owner must call [Pool.Shutdown] to end the goroutines.
 type Pool struct {
 	name    string
-	queue   chan job
-	closing chan struct{} // closed by the first Shutdown
-	close   func()
-	gate    core.Gate // closes queue
 	drain   *core.Drain
-
 	workers []poolWorker
-}
 
-// job is a poolTask of any result type.
-type job interface{ run(p *Pool, w *poolWorker) }
+	_ [64]byte // the fields above never change, so they do not share a cache line with the lock
+
+	tasks scheduler
+}
 
 // poolWorker has the context of its current task, so that Shutdown can cancel it.
 // It also has the counts of its tasks, which only the worker itself writes.
 type poolWorker struct {
 	pool    *Pool
+	busy    bool                        // it has a task; under the lock of the scheduler
 	current atomic.Pointer[taskContext] // nil if the context of the task cannot end
 
 	started, completed, failed atomic.Int64
 
-	_ [88]byte // to 128 bytes, so that no two workers write to one cache line
+	_ [80]byte // to 128 bytes, so that no two workers write to one cache line
 }
 
 func (w *poolWorker) register(ctx *taskContext) {
@@ -98,19 +97,10 @@ func New(name string, workers Workers, queue Queue) *Pool {
 	}
 	p := &Pool{
 		name:    name,
-		queue:   make(chan job, queue),
-		closing: make(chan struct{}),
 		workers: make([]poolWorker, workers),
 		drain:   core.NewDrain(ErrClosed, int(workers)),
 	}
-	p.close = sync.OnceFunc(func() {
-		done := trace.Order()
-		p.step("Close")
-		close(p.closing)
-		done()
-		p.leave()
-	})
-	p.gate.Open()
+	p.tasks.open(int(workers), int(queue))
 	for i := range p.workers {
 		w := &p.workers[i]
 		w.pool = p
@@ -152,11 +142,14 @@ func (p *Pool) Stats() Stats {
 	}
 	// Tasks that start while this reads would add up to more than the workers.
 	s.Running = min(int(started-s.Completed-s.Failed), len(p.workers))
-	s.Queued = len(p.queue)
+	p.tasks.lock()
+	defer p.tasks.mu.Unlock()
+	s.Queued = p.tasks.waiting()
 	return s
 }
 
-// Go adds f to the queue, and waits while the queue is full.
+// Go adds f to the queue, and waits while the queue is full. Callers that wait are
+// served in order.
 //
 // ctx covers the whole life of the task. If it ends while the task waits, f
 // never runs. If it ends later, the context of f is canceled. Some work must
@@ -185,58 +178,10 @@ func (p *Pool) TryGo[T any](ctx context.Context, f func(context.Context) (T, err
 }
 
 func (p *Pool) submit(ctx context.Context, t job, wait bool) error {
-	c := p.caller(ctx, t, wait)
-	if !c.look(trace.Order(), "CheckCaller", ctx.Err() == nil) {
+	if ctx.Err() != nil {
 		return core.Canceled(ctx)
 	}
-	if !c.look(trace.Order(), "CheckClosing", !p.isClosing()) || !p.gate.Enter() {
-		return ErrClosed
-	}
-	defer p.leave()
-	if c.send(trace.Order(), p.offer(t)) { // the common case, and cheaper than the select below
-		return nil
-	}
-	if !wait {
-		return ErrFull
-	}
-	select {
-	case p.queue <- t:
-		return nil
-	case <-ctx.Done():
-		c.giveUp()
-		return core.Canceled(ctx)
-	case <-p.closing:
-		c.giveUp()
-		return ErrClosed
-	}
-}
-
-func (p *Pool) isClosing() bool {
-	select {
-	case <-p.closing:
-		return true
-	default:
-		return false
-	}
-}
-
-// offer puts t in the queue if there is room.
-func (p *Pool) offer(t job) bool {
-	select {
-	case p.queue <- t:
-		return true
-	default:
-		return false
-	}
-}
-
-// leave closes the queue once the pool is closing and no caller can send.
-func (p *Pool) leave() {
-	if !p.gate.Leave() {
-		return
-	}
-	p.step("CloseQueue") // before a worker can see it
-	close(p.queue)
+	return p.tasks.submit(ctx, t, wait)
 }
 
 // Shutdown stops the pool. It refuses new tasks with [ErrClosed], and the tasks
@@ -252,7 +197,7 @@ func (p *Pool) leave() {
 // them cut work. A task of the pool must not call it, because it would wait for
 // itself.
 func (p *Pool) Shutdown(ctx context.Context) error {
-	p.close()
+	p.tasks.close()
 	return p.drain.Await(ctx, fmt.Sprintf("pool %q", p.name), func() {
 		for i := range p.workers {
 			p.workers[i].stop(ErrClosed)
@@ -261,7 +206,7 @@ func (p *Pool) Shutdown(ctx context.Context) error {
 }
 
 func (w *poolWorker) Work(struct{}) {
-	for t := range w.pool.queue {
+	for t := w.pool.tasks.next(w); t != nil; t = w.pool.tasks.next(w) {
 		t.run(w.pool, w)
 	}
 }

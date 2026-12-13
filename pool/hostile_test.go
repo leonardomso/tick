@@ -301,8 +301,16 @@ func TestPoolExtremeSettings(t *testing.T) {
 		check.Elapsed(t, start, 2*time.Second)
 		statsWant(t, p, pool.Stats{Completed: 4000})
 	})
+	check.Bubble(t, "the largest queue needs no memory", func(t *testing.T) {
+		p := pool.New("p", 1, math.MaxInt)
+		for range 1000 {
+			_, err := p.TryGo(t.Context(), check.Value(1))
+			check.Nil(t, err)
+		}
+		check.Shutdown(t, p)
+		statsWant(t, p, pool.Stats{Completed: 1000})
+	})
 	// Such a setting cannot work, so it must panic at the call.
-	check.Panics(t, func() { pool.New("p", 1, math.MaxInt) })
 	check.Panics(t, func() { pool.New("p", math.MaxInt, 1) })
 	check.Panics(t, func() { pool.New("p", math.MinInt, 1) })
 	check.Panics(t, func() { pool.New("p", 1, math.MinInt) })

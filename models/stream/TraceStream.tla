@@ -47,7 +47,7 @@ Hidden ==
   /\ UNCHANGED step
   /\ \/ M!ParentEnds \/ M!Propagate \/ M!HasRoom \/ M!SkipRoom \/ M!WakeRoom \/ M!MayAsk \/ M!ContextAlive
      \/ M!PushRefuses \/ M!NoteEnd \/ M!NotSpawned \/ M!StartRefuse \/ M!NextRefuses \/ M!Wake \/ M!CancelLeft \/ M!Forget
-     \/ \E i \in M!Index : M!Admit(i) \/ M!RefuseRun(i)
+     \/ \E i \in M!Index : M!Admit(i) \/ M!RefuseRun(i) \/ M!NoteCall(i)
 
 Next == Hidden \/ Cancel \/ Give \/ ItemsEnd \/ Begin \/ End \/ Body \/ More \/ Leave \/ Return \/ Ask \/ Stop \/ Drop \/ WaitRoom \/ Push \/ Close \/ Take \/ NoItem \/ Store \/ Got \/ GotEnd \/ Sleep \/ Show \/ Complete
 Spec == step = 0 /\ M!Init /\ [][Next]_vars

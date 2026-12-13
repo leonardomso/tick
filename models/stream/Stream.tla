@@ -8,10 +8,10 @@
 \* Checked with everystate 0.4.10, with every promise below:
 \*
 \*   items  limits   states found
-\*   3      1, 2     1,090,318   Stream.cfg, and StreamBlocks.cfg, in which items may block
-\*   3      3        7,165,736   LargeStreamShort.cfg
-\*   4      1, 2     1,872,729   LargeStream.cfg
-\*   4      3        21,069,134  LargeStreamThree.cfg, only the invariants
+\*   3      1, 2     1,268,025   Stream.cfg, and StreamBlocks.cfg, in which items may block
+\*   3      3        9,673,419   LargeStreamShort.cfg
+\*   4      1, 2     2,182,361   LargeStream.cfg
+\*   4      3        28,656,664  LargeStreamThree.cfg, only the invariants
 \*
 \* Larger sizes run with -simulate and Stream.simulate.
 EXTENDS Integers, FiniteSets
@@ -283,17 +283,24 @@ End(i, how) ==
   /\ call' = [call EXCEPT ![i] = how]
   /\ UNCHANGED <<limit, parent, cause, items, given, noted, reader, read, shown, reported, sched>>
 
-\* store, with Group.Fail for a failure. After a runtime.Goexit, the worker is gone. That
+\* Queue.fail, with Group.Fail. It comes before Store under the same lock. But the
+\* producer reads the context without the lock, so it can see the cancel before Store.
+NoteCall(i) ==
+  /\ place[i] = "admitted" /\ call[i] \in {"fail", "panic"} /\ i \notin noted /\ "finish" \notin Break
+  /\ failed' = TRUE /\ Record(i, call[i])
+  /\ UNCHANGED <<limit, parent, items, given, call, reader, read, shown, reported>>
+  /\ UNCHANGED <<place, out, taken, pushed, closed, refused, pro, rea, work>>
+
+\* store. After a runtime.Goexit, the worker is gone. That
 \* changes nothing here, because a worker takes no item after a failure.
 Store(i) ==
   /\ place[i] = "stores" \/ (place[i] = "admitted" /\ call[i] \in V!CallOver)
+  /\ call[i] \in {"fail", "panic"} => i \in noted \/ "finish" \in Break
   /\ place' = [place EXCEPT ![i] = "done"]
-  /\ IF call[i] \in {"fail", "panic"}
-     THEN failed' = TRUE /\ IF "finish" \in Break THEN UNCHANGED <<noted, cause>> ELSE Record(i, call[i])
-     ELSE UNCHANGED <<failed, noted, cause>>
+  /\ failed' = (failed \/ call[i] \in {"fail", "panic"})
   /\ WakeReader(i)
   /\ looking' = looking + 1
-  /\ UNCHANGED <<limit, parent, items, given, call, reader, read, shown, reported>>
+  /\ UNCHANGED <<limit, parent, cause, items, given, call, noted, reader, read, shown, reported>>
   /\ UNCHANGED <<out, taken, pushed, closed, refused, pro, rd, watch, workers, waking, coming, idle, woken>>
 
 \* The mistake "finish": the reader can see the failure before tick knows about it.
@@ -419,7 +426,7 @@ Tick ==
   \/ HasRoom \/ SkipRoom \/ WaitRoom \/ WakeRoom \/ MayAsk \/ Ask \/ Stop \/ Drop \/ ContextAlive
   \/ Push \/ PushRefuses \/ NoteEnd \/ Close \/ NotSpawned
   \/ \E from \in {"coming", "looking", "woken"} : From(from) /\ (NoItem(from) \/ \E i \in Index : Take(from, i))
-  \/ \E i \in Index : Admit(i) \/ RefuseRun(i) \/ Begin(i) \/ Store(i) \/ NoteLate(i) \/ Got(i)
+  \/ \E i \in Index : Admit(i) \/ RefuseRun(i) \/ Begin(i) \/ NoteCall(i) \/ Store(i) \/ NoteLate(i) \/ Got(i)
   \/ StartRefuse \/ NextRefuses \/ GotEnd \/ Sleep \/ Wake \/ Show \/ Complete \/ CancelLeft \/ Forget \/ Return
 
 \* Each step moves an item, the producer, a worker or the reader forward, so each run is

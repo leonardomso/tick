@@ -14,7 +14,7 @@ models/check.sh gate          # one folder
 go test -tags ticktrace -run Conforms ./...
 ```
 
-Set `TICK_CONFORM_RUNS=500` to compare more recorded runs of `guard`, `Group` and `Map`.
+Set `TICK_CONFORM_RUNS=500` to compare more recorded runs of `guard`, `Group` and `Map`. A test skips a run if everystate gives up on it, because too many states match.
 
 You need everystate only for this. Users of tick do not need it.
 

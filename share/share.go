@@ -86,7 +86,8 @@ func New[K comparable, T any](name string, f func(context.Context, K) (T, error)
 //
 // If ctx ends, Do returns at once, unless the result is ready. The call
 // continues while other callers wait for it. The last caller to leave cancels
-// the call and waits for its end. A caller that comes during that time starts a
+// the call and waits for its end. If f ignores that cancel, Stuck of the
+// [tick.Hook] gets the name of the Share. A caller that comes during that time starts a
 // new call, and does not see the cancel.
 //
 // # Errors
@@ -222,7 +223,9 @@ func (s *Share[K, T]) leave(ctx context.Context, key K, c *call[T], d *int) erro
 	if last {
 		s.traceCancel(d) // before the call can see it
 		c.cancel(err)
+		watch := core.WatchStuck(c.ctx, c.hook, func() []string { return []string{s.name} })
 		<-c.done
+		watch.Stop()
 		if !core.Echoes(c.ctx, c.err) {
 			return nil
 		}

@@ -56,11 +56,13 @@ wg.Wait()
 ```
 
 ```go
+loadTask := func(context.Context) (struct{}, error) {
+	load()
+	return struct{}{}, nil
+}
+
 _, err := tick.Run(ctx, tick.NoLimit, func(g *tick.Group) (struct{}, error) {
-	g.Go("load", func(context.Context) (struct{}, error) {
-		load()
-		return struct{}{}, nil
-	})
+	g.Go("load", loadTask)
 	return struct{}{}, nil
 })
 ```
@@ -68,42 +70,64 @@ _, err := tick.Run(ctx, tick.NoLimit, func(g *tick.Group) (struct{}, error) {
 ### Stop at the first failure
 
 ```go
-p := cpool.NewWithResults[int]().WithContext(ctx).WithMaxGoroutines(4).WithFailFast()
+p := cpool.NewWithResults[int]().
+	WithContext(ctx).
+	WithMaxGoroutines(4).
+	WithFailFast()
+
 for _, file := range files {
-	p.Go(func(ctx context.Context) (int, error) { return length(ctx, file) })
+	p.Go(func(ctx context.Context) (int, error) {
+		return length(ctx, file)
+	})
 }
+
 fmt.Println(p.Wait())
 ```
 
 ```go
-sizes, err := tick.Collect(ctx, 4, func(_ context.Context, c *tick.Collector[int]) error {
+measureFiles := func(_ context.Context, c *tick.Collector[int]) error {
 	for _, file := range files {
-		c.Go("length", func(ctx context.Context) (int, error) { return length(ctx, file) })
+		c.Go("length", func(ctx context.Context) (int, error) {
+			return length(ctx, file)
+		})
 	}
 	return nil
-})
+}
+
+sizes, err := tick.Collect(ctx, 4, measureFiles)
 ```
 
 ### Keep the results that succeeded
 
 ```go
-p := cpool.NewWithResults[int]().WithContext(ctx).WithMaxGoroutines(4)
+p := cpool.NewWithResults[int]().
+	WithContext(ctx).
+	WithMaxGoroutines(4)
+
 for _, file := range files {
-	p.Go(func(ctx context.Context) (int, error) { return length(ctx, file) })
+	p.Go(func(ctx context.Context) (int, error) {
+		return length(ctx, file)
+	})
 }
+
 fmt.Println(p.Wait())
 ```
 
 ```go
-results, err := tick.CollectAll(ctx, 4, func(_ context.Context, c *tick.Collector[int]) error {
+measureFiles := func(_ context.Context, c *tick.Collector[int]) error {
 	for _, file := range files {
-		c.Go("length", func(ctx context.Context) (int, error) { return length(ctx, file) })
+		c.Go("length", func(ctx context.Context) (int, error) {
+			return length(ctx, file)
+		})
 	}
 	return nil
-})
-for i, r := range results {
-	if r.Err == nil {
-		fmt.Println(files[i], r.Value)
+}
+
+results, err := tick.CollectAll(ctx, 4, measureFiles)
+
+for i, result := range results {
+	if result.Err == nil {
+		fmt.Println(files[i], result.Value)
 	}
 }
 fmt.Println(err)
@@ -116,14 +140,18 @@ fmt.Println(err)
 ### Change the items of a slice
 
 ```go
-iter.ForEach(numbers, func(n *int) { *n *= 2 })
+iter.ForEach(numbers, func(n *int) {
+	*n *= 2
+})
 ```
 
 ```go
-err := tick.ForEachIndex(ctx, tick.PerCPU(), "double", len(numbers), func(_ context.Context, i int) error {
+double := func(_ context.Context, i int) error {
 	numbers[i] *= 2
 	return nil
-})
+}
+
+err := tick.ForEachIndex(ctx, tick.PerCPU(), "double", len(numbers), double)
 ```
 
 Each index goes to one call. So two calls never write to the same item.
@@ -132,23 +160,30 @@ Each index goes to one call. So two calls never write to the same item.
 
 ```go
 s := cstream.New().WithMaxGoroutines(4)
+
 for _, file := range files {
 	s.Go(func() cstream.Callback {
 		n, err := length(ctx, file)
-		return func() { fmt.Println(n, err) }
+		return func() {
+			fmt.Println(n, err)
+		}
 	})
 }
+
 s.Wait()
 ```
 
 ```go
-stream := tick.StreamTasks(ctx, 4, func(_ context.Context, s *tick.Pusher[int]) error {
+measureFiles := func(_ context.Context, s *tick.Pusher[int]) error {
 	for _, file := range files {
-		s.Go("length", func(ctx context.Context) (int, error) { return length(ctx, file) })
+		s.Go("length", func(ctx context.Context) (int, error) {
+			return length(ctx, file)
+		})
 	}
 	return nil
-})
-for n, err := range stream {
+}
+
+for n, err := range tick.StreamTasks(ctx, 4, measureFiles) {
 	fmt.Println(n, err)
 }
 ```

@@ -298,37 +298,70 @@ func TestPanicInPanicked(t *testing.T) {
 }
 
 func ExamplePool() {
+	ctx := context.Background()
+	sendCallback := func(context.Context) (string, error) {
+		return "sent", nil
+	}
+
+	// When the program starts:
 	workers := pool.New("callbacks", pool.Workers(8), pool.Queue(1000))
 
-	task := workers.Go(context.Background(), func(context.Context) (string, error) { return "sent", nil })
-	fmt.Println(task.Wait())
+	// In a request:
+	task := workers.Go(ctx, sendCallback)
+	answer, err := task.Wait() // only if you need the result
+	fmt.Println(answer, err)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// When the program stops:
+	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	fmt.Println(workers.Shutdown(ctx))
+	err = workers.Shutdown(stopCtx)
+
+	fmt.Println(err)
 	// Output:
 	// sent <nil>
 	// <nil>
 }
 
+func ExamplePool_Stats() {
+	ctx := context.Background()
+	workers := pool.New("callbacks", pool.Workers(8), pool.Queue(1000))
+	sendCallback := func(context.Context) (string, error) {
+		return "sent", nil
+	}
+	_, err := workers.Go(ctx, sendCallback).Wait()
+
+	stats := workers.Stats()
+	fmt.Println("waiting:", stats.Queued)
+	fmt.Println("failed:", stats.Failed)
+
+	fmt.Println(err, workers.Shutdown(ctx))
+	// Output:
+	// waiting: 0
+	// failed: 0
+	// <nil> <nil>
+}
+
 func ExamplePool_TryGo() {
-	workers := pool.New("callbacks", 1, 0)
+	ctx := context.Background()
+	workers := pool.New("callbacks", pool.Workers(1), pool.Queue(0))
 	started, release := make(chan struct{}), make(chan struct{})
-	workers.Go(context.Background(), func(context.Context) (string, error) {
+	workers.Go(ctx, func(context.Context) (string, error) {
 		close(started)
 		<-release
 		return "sent", nil
 	})
 	<-started // the only worker is now busy, and the pool has no queue
-	send := func(context.Context) (string, error) { return "sent", nil }
+	sendCallback := func(context.Context) (string, error) {
+		return "sent", nil
+	}
 
-	_, err := workers.TryGo(context.Background(), send)
+	_, err := workers.TryGo(ctx, sendCallback)
 	if errors.Is(err, pool.ErrFull) {
 		fmt.Println("busy, try again later")
 	}
 
 	close(release)
-	fmt.Println(workers.Shutdown(context.Background()))
+	fmt.Println(workers.Shutdown(ctx))
 	// Output:
 	// busy, try again later
 	// <nil>

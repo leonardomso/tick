@@ -152,7 +152,46 @@ func TestRetryErrorKeepsWhatItHides(t *testing.T) {
 	})
 }
 
+// Another call does not help if the user does not exist.
+func ExampleRetryPolicy() {
+	ctx := context.Background()
+	errNotFound := errors.New("not found")
+	calls := 0
+	load := func(context.Context) (string, error) {
+		calls++
+		return "", errNotFound
+	}
+
+	canChange := func(err error) bool {
+		return !errors.Is(err, errNotFound)
+	}
+	policy := guard.RetryPolicy{
+		Attempts: 5,
+		Backoff:  tick.Backoff{Min: 50 * time.Millisecond, Max: time.Second},
+		RetryIf:  canChange,
+	}
+
+	_, err := guard.Retry(policy, load)(ctx)
+	fmt.Println(err, "after", calls, "call")
+	// Output: not found after 1 call
+}
+
+func ExampleTimeout() {
+	ctx := context.Background()
+	load := func(context.Context) (string, error) {
+		return "loaded", nil
+	}
+
+	loadInTime := guard.Timeout(2*time.Second, load)
+
+	answer, err := loadInTime(ctx)
+
+	fmt.Println(answer, err)
+	// Output: loaded <nil>
+}
+
 func ExampleRetry() {
+	ctx := context.Background()
 	calls := 0
 	load := func(context.Context) (string, error) {
 		if calls++; calls < 3 {
@@ -160,8 +199,15 @@ func ExampleRetry() {
 		}
 		return "loaded", nil
 	}
-	policy := guard.RetryPolicy{Attempts: 5, Backoff: tick.Backoff{Min: time.Millisecond, Max: time.Second}}
-	v, err := guard.Retry(policy, guard.Timeout(2*time.Second, load))(context.Background())
-	fmt.Println(v, err, calls)
-	// Output: loaded <nil> 3
+
+	policy := guard.RetryPolicy{
+		Attempts: 5,
+		Backoff:  tick.Backoff{Min: 10 * time.Millisecond, Max: time.Second},
+	}
+	loadWithRetry := guard.Retry(policy, load)
+
+	answer, err := loadWithRetry(ctx)
+
+	fmt.Println(answer, err, "after", calls, "calls")
+	// Output: loaded <nil> after 3 calls
 }

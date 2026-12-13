@@ -590,13 +590,44 @@ func TestShareGraph(t *testing.T) {
 	})
 }
 
+// The call for one key can ask for another key.
+func ExampleShare_Do() {
+	ctx := context.Background()
+
+	var prices *share.Share[string, int]
+
+	priceOf := func(ctx context.Context, product string) (int, error) {
+		if product == "cup" {
+			return 5, nil
+		}
+
+		cup, err := prices.Do(ctx, "cup") // the ctx of this function
+		if err != nil {
+			return 0, err
+		}
+		return 4 * cup, nil
+	}
+	prices = share.New("price", priceOf)
+
+	price, err := prices.Do(ctx, "set of 4 cups")
+
+	fmt.Println(price, err)
+	// Output: 20 <nil>
+}
+
 func ExampleShare() {
-	s := share.New("load", func(_ context.Context, id string) (string, error) {
+	ctx := context.Background()
+	loadUser := func(_ context.Context, id string) (string, error) {
 		return "user " + id, nil
-	})
-	// Callers that ask for the same id while a call runs share it.
-	v, err := s.Do(context.Background(), "42")
-	fmt.Println(v, err)
+	}
+
+	// When the program starts:
+	users := share.New("load-user", loadUser)
+
+	// In each request:
+	user, err := users.Do(ctx, "42")
+
+	fmt.Println(user, err)
 	// Output: user 42 <nil>
 }
 

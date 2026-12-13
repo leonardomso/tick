@@ -98,7 +98,7 @@ To find the cause, remember these rules:
 | [`Run`](../README.md#run), [`Collect`](../README.md#collect), [`CollectAll`](../README.md#collectall), [`Map`](../README.md#map), [`ForEach`](../README.md#foreach), [`ForEachIndex`](../README.md#foreachindex), [`MapAll`](../README.md#mapall), [`Stream`](../README.md#stream), [`StreamUnordered`](../README.md#streamunordered), [`StreamTasks`](../README.md#streamtasks), [`Race`](../README.md#race), [`Loop`](../README.md#loop), [`Every`](../README.md#every), [`Try`](../README.md#try), a wrapper | Comes from yours. It ends when yours ends, and has your values |
 | [`Pool`](../pool/README.md) | The same. For work that must continue after the request, pass `context.WithoutCancel(ctx)` |
 | [`Batcher`](../batch/README.md), [`Share`](../share/README.md) | A new one, without your values. One call serves several callers. It has only the `Hook` of the first caller |
-| `Group.Cleanup` | Has your values, but never ends. Set a timeout inside |
+| [`Group.Cleanup`](../README.md#run) | Has your values, but never ends. Set a timeout inside |
 
 In a `Batcher` or a `Share`, put the data that your function needs into the item or the key.
 
@@ -129,14 +129,19 @@ The three streams panic with `NoLimit`. Their limit also bounds the results that
 [`Map`](../README.md#map) stops at the first failure. [`MapAll`](../README.md#mapall) continues, and returns one `Result` for each item:
 
 ```go
-results, err := tick.MapAll(context.Background(), 4, "parse", []string{"1", "two", "3"},
-	func(_ context.Context, s string) (int, error) { return strconv.Atoi(s) })
-for i, r := range results {
-	if r.Err != nil {
-		fmt.Println(i, "failed")
+parsePrice := func(_ context.Context, text string) (int, error) {
+	return strconv.Atoi(text)
+}
+
+texts := []string{"10", "free", "30"}
+results, err := tick.MapAll(ctx, 4, "parse-price", texts, parsePrice)
+
+for i, result := range results {
+	if result.Err != nil {
+		fmt.Println(texts[i], "is not a price")
 		continue
 	}
-	fmt.Println(i, r.Value)
+	fmt.Println(result.Value)
 }
 ```
 

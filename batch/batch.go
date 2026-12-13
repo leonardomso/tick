@@ -3,6 +3,7 @@
 //
 // Use it if many callers each write one row at the same time, and the service can take
 // many rows in one call. Each caller uses [Batcher.Do] as if it made the call alone.
+// The owner uses [Batcher.Shutdown] when the program stops, so that no item is lost.
 package batch
 
 import (

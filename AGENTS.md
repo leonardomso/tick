@@ -62,6 +62,13 @@ Write for a reader who knows Go but speaks English as a second language.
 - Use this order in the README of a package: what it is, a list "At a glance" with links, why, when, an example, the settings, the errors, the rules.
 - The doc comment has the exact behavior. The README links to it and does not repeat the details.
 - Copy the Go code of a document from a test file. `TestDocuments` fails if the two differ, or if a link leads to no file, heading or name.
+- Write Go code that a reader understands at first sight. `TestDocuments` checks the first two points:
+  - At most 80 columns, with a tab as 4.
+  - The body of a function on its own lines.
+  - A name for each long function, and then a short call with that name.
+  - One field of a struct on each line, and an empty line between two steps.
+  - Real names, such as `loadUser`, and `ctx` as the context.
+- Give each exported name a reference link in the README of its package, and name each field there. `TestReadmesNameEverything` fails if one is missing.
 
 ## Commits
 

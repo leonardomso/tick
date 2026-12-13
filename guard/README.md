@@ -30,11 +30,13 @@ These five are wrappers. A wrapper takes a task and returns a task of the same t
 ## Put the wrappers in this order
 
 ```go
-call := guard.Timeout(2*time.Second, fetch)       // each request has its own deadline
-call = limiter.Wrap(call)                         // each request takes a turn
-call = guard.Hedge(300*time.Millisecond, 2, call) // a slow request gets a second copy
-call = breaker.Wrap(call)                         // both copies count as one result
-call = guard.Retry(policy, call)                  // each attempt asks the breaker
+call := guard.Timeout(2*time.Second, fetch)       // one deadline per request
+call = limiter.Wrap(call)                         // one turn per request
+call = guard.Hedge(300*time.Millisecond, 2, call) // a second copy if slow
+call = breaker.Wrap(call)                         // one result for both copies
+call = guard.Retry(policy, call)                  // asks the breaker each time
+
+answer, err := call(ctx)
 ```
 
 The last line is the outside. Use only the wrappers that you need, but keep their order. The [guide](../docs/guide.md#put-wrappers-in-the-correct-order) gives the reason for each pair.
@@ -44,10 +46,13 @@ The last line is the outside. Use only the wrappers that you need, but keep thei
 A server accepts your connection and then says nothing. Without a timeout, your code waits for minutes, or forever. Use `Timeout` for each call over the network.
 
 ```go
-v, err := guard.Retry(policy, guard.Timeout(2*time.Second, load))(context.Background())
+loadInTime := guard.Timeout(2*time.Second, load)
+
+answer, err := loadInTime(ctx)
 ```
 
 - The error matches `context.DeadlineExceeded`.
+- The time can be a result, as in `time.Until(deadline)`. If it is 0 or below, the context of your function has already ended.
 - `Timeout` waits until your function returns. A function that ignores its context runs longer than the timeout. `Timeout` does not report it. Only the group around it reports its own task, after a cancel.
 
 Reference: [`guard.Timeout`](https://pkg.go.dev/github.com/leonardomso/tick/guard#Timeout)
@@ -57,16 +62,36 @@ Reference: [`guard.Timeout`](https://pkg.go.dev/github.com/leonardomso/tick/guar
 A service restarts, and your call fails in that second. One second later it works again. `Retry` waits a little and calls again. Use it only if the call is safe to repeat.
 
 ```go
-policy := guard.RetryPolicy{Attempts: 5, Backoff: tick.Backoff{Min: time.Millisecond, Max: time.Second}}
+policy := guard.RetryPolicy{
+	Attempts: 5,
+	Backoff:  tick.Backoff{Min: 10 * time.Millisecond, Max: time.Second},
+}
+loadWithRetry := guard.Retry(policy, load)
+
+answer, err := loadWithRetry(ctx)
 ```
 
 | Setting | Meaning |
 |---|---|
 | `Attempts` | The largest number of calls, with the first one. Minimum 1 |
-| `Backoff` | The wait between calls. It starts at `Min` and doubles up to `Max`, with a random part |
+| `Backoff` | [The wait between calls](../README.md#choose-the-wait-between-attempts). Without it, there is no wait |
 | `RetryIf` | Returns true if the error is worth another call. Without it, each error is |
 
-- Set `RetryIf` to stop for errors that will not change, such as "not found".
+Some errors do not change, such as "not found". Another call only costs time. Tell `Retry` with `RetryIf`:
+
+```go
+canChange := func(err error) bool {
+	return !errors.Is(err, errNotFound)
+}
+policy := guard.RetryPolicy{
+	Attempts: 5,
+	Backoff:  tick.Backoff{Min: 50 * time.Millisecond, Max: time.Second},
+	RetryIf:  canChange,
+}
+```
+
+- If all the calls fail, you get the error of the last one.
+- `Retry` stops when its context ends, also during a wait.
 - `Retry` never repeats a panic, because a panic is a bug.
 
 Reference: [`guard.Retry`](https://pkg.go.dev/github.com/leonardomso/tick/guard#Retry), [`guard.RetryPolicy`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RetryPolicy)
@@ -78,13 +103,18 @@ Most answers come in 20 ms, but one in a hundred needs 2 seconds. A page with ma
 Use it only if two copies can run at the same time without harm. A read is a good example. A payment is not.
 
 ```go
-answer, err := guard.Hedge(time.Millisecond, 2, lookup)(context.Background())
+lookUpFast := guard.Hedge(20*time.Millisecond, 2, lookUp)
+
+answer, err := lookUpFast(ctx)
 ```
 
 The first argument is the delay before the next copy starts. Set it to the time in which 95% of the calls end, so that only about 5% get a second copy. The second argument is the largest number of calls.
 
 - The first success wins. `Hedge` cancels the other copies and waits for them.
 - A failure does not start a copy. Use `Retry` for failures.
+- If all the copies fail, you get all their errors, joined.
+- A panic before a success cancels the other copies, and you get the panic.
+- The first copy runs on your goroutine. So a fast call starts no goroutine.
 - If a copy ignores the cancel, the hook or the log gets the name `Hedge`. The [guide](../docs/guide.md#find-each-stuck-task) explains these reports.
 
 Reference: [`guard.Hedge`](https://pkg.go.dev/github.com/leonardomso/tick/guard#Hedge)
@@ -94,39 +124,100 @@ Reference: [`guard.Hedge`](https://pkg.go.dev/github.com/leonardomso/tick/guard#
 The service is down. Each of your requests still calls it, waits for the timeout, and then fails. Your users wait for nothing, and the service cannot recover under all these calls. A `Breaker` notices this and fails at once, until the service works again.
 
 ```go
-b := guard.NewBreaker(guard.BreakerPolicy{Failures: 2, Cooldown: time.Minute})
-flaky := b.Wrap(func(context.Context) (string, error) { return "", errors.New("unreachable") })
+breaker := guard.NewBreaker(guard.BreakerPolicy{
+	Failures: 2,
+	Cooldown: time.Minute,
+})
+loadSafely := breaker.Wrap(load)
+
+for range 3 {
+	_, err := loadSafely(ctx)
+	if errors.Is(err, guard.ErrBreakerOpen) {
+		fmt.Println("the service is down, try again later")
+		continue
+	}
+	fmt.Println("failed:", err)
+}
 ```
 
 1. The breaker is closed, and calls pass.
 2. After `Failures` failures in a row it opens. It refuses each call with `ErrBreakerOpen`, without running it.
 3. After `Cooldown` it lets one trial call pass. A success closes the breaker. A failure opens it again.
 
-- Create one `Breaker` for each service, when the program starts. A new one for each request never opens.
-- Set `FailIf` so that only problems of the service count. An answer such as "not found" shows that the service works.
-- A call that its caller canceled does not count.
+| Setting | Meaning |
+|---|---|
+| `Failures` | The number of failures in a row that open the breaker. Minimum 1 |
+| `Cooldown` | How long it stays open before the trial call. It must be above 0 |
+| `FailIf` | Returns true if the error is a failure of the service. Without it, each error is |
 
-Reference: [`guard.NewBreaker`](https://pkg.go.dev/github.com/leonardomso/tick/guard#NewBreaker), [`guard.BreakerPolicy`](https://pkg.go.dev/github.com/leonardomso/tick/guard#BreakerPolicy), [`Breaker.Wrap`](https://pkg.go.dev/github.com/leonardomso/tick/guard#Breaker.Wrap)
+An answer such as "not found" shows that the service works. It must not open the breaker, so set `FailIf`:
+
+```go
+serviceFailed := func(err error) bool {
+	return !errors.Is(err, errNotFound)
+}
+breaker := guard.NewBreaker(guard.BreakerPolicy{
+	Failures: 2,
+	Cooldown: 30 * time.Second,
+	FailIf:   serviceFailed,
+})
+```
+
+| The call | Counts as |
+|---|---|
+| Succeeded, or `FailIf` returned false | A success. The count of failures starts again at 0 |
+| Failed, also because of a `Timeout` inside the breaker | A failure |
+| Panicked | A failure, whatever `FailIf` says |
+| Was canceled by its caller, or never started | Nothing |
+
+Create one `Breaker` for each service, when the program starts. A new one for each request never opens. Wrap all the calls to that service with it, also if their results have different types.
+
+Reference: [`guard.Breaker`](https://pkg.go.dev/github.com/leonardomso/tick/guard#Breaker), [`guard.NewBreaker`](https://pkg.go.dev/github.com/leonardomso/tick/guard#NewBreaker), [`guard.BreakerPolicy`](https://pkg.go.dev/github.com/leonardomso/tick/guard#BreakerPolicy), [`Breaker.Wrap`](https://pkg.go.dev/github.com/leonardomso/tick/guard#Breaker.Wrap)
 
 ## RateLimiter
 
 An API allows 100 calls each second. The call number 101 gets an error, or your account is blocked. A `RateLimiter` makes each call wait for its turn, so you stay below the quota.
 
 ```go
-limiter := guard.NewRateLimiter(2, 100*time.Millisecond, 2)
-send := limiter.Wrap(func(context.Context) (string, error) { return "sent", nil })
+// 100 calls in each second, spread evenly.
+limiter := guard.NewRateLimiter(100, time.Second, 1)
+sendInTurn := limiter.Wrap(send)
+
+answer, err := sendInTurn(ctx)
 ```
 
-The arguments are the number of starts, the period, and the burst. The burst is the number of starts that can happen at once after a quiet time. A burst of 1 spreads the starts evenly.
+| Argument | Meaning |
+|---|---|
+| `count` | The number of starts in each period. Minimum 1 |
+| `per` | The period, such as `time.Second` |
+| `burst` | The number of starts that can happen at once after a quiet time. 1 spreads the starts evenly. Minimum 1 |
 
 The burst comes on top of the rate: at most `count + burst - 1` calls start in one period. For a strict quota, keep this sum within it.
 
+### Wait for a turn without a wrapper
+
+`Wrap` needs a task. In a loop you often have none. Then call `Wait` before each step:
+
+```go
+for page := range 3 {
+	if err := limiter.Wait(ctx); err != nil {
+		return err
+	}
+	fmt.Println("read page", page)
+}
+```
+
+`Wait` returns nil when it is your turn. It returns an error if the context ends first, and the error matches `ErrNotStarted`.
+
+### What both of them do
+
 - Callers get their turns in the order in which they arrive.
 - If the deadline of a caller comes before its turn, the call fails at once and takes no turn.
+- `Wait` and `Wrap` of one limiter share its turns. So create one limiter for each service, when the program starts.
 - It limits how often calls start. To limit how many run at the same time, use the limit of `tick.Run` or the workers of a pool.
 - It works in one process. Two copies of your program have two limiters.
 
-Reference: [`guard.NewRateLimiter`](https://pkg.go.dev/github.com/leonardomso/tick/guard#NewRateLimiter), [`RateLimiter.Wrap`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter.Wrap)
+Reference: [`guard.NewRateLimiter`](https://pkg.go.dev/github.com/leonardomso/tick/guard#NewRateLimiter), [`guard.RateLimiter`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter), [`RateLimiter.Wrap`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter.Wrap), [`RateLimiter.Wait`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter.Wait)
 
 ## Errors
 

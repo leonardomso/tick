@@ -564,21 +564,39 @@ func TestRateLimiterBurstLongerThanTheClock(t *testing.T) {
 	}
 }
 
-func ExampleRateLimiter() {
-	// Two starts in each 100ms, and never more than two at once.
-	limiter := guard.NewRateLimiter(2, 100*time.Millisecond, 2)
-	send := limiter.Wrap(func(context.Context) (string, error) { return "sent", nil })
+func ExampleRateLimiter_Wait() {
+	limiter := guard.NewRateLimiter(100, time.Second, 1)
 
-	start := time.Now()
-	for range 4 {
-		res, err := send(context.Background())
-		fmt.Println(res, err)
+	readPages := func(ctx context.Context) error {
+		for page := range 3 {
+			if err := limiter.Wait(ctx); err != nil {
+				return err
+			}
+			fmt.Println("read page", page)
+		}
+		return nil
 	}
-	fmt.Println("took at least 100ms:", time.Since(start) >= 100*time.Millisecond)
+
+	fmt.Println(readPages(context.Background()))
 	// Output:
-	// sent <nil>
-	// sent <nil>
-	// sent <nil>
-	// sent <nil>
-	// took at least 100ms: true
+	// read page 0
+	// read page 1
+	// read page 2
+	// <nil>
+}
+
+func ExampleRateLimiter() {
+	ctx := context.Background()
+	send := func(context.Context) (string, error) {
+		return "sent", nil
+	}
+
+	// 100 calls in each second, spread evenly.
+	limiter := guard.NewRateLimiter(100, time.Second, 1)
+	sendInTurn := limiter.Wrap(send)
+
+	answer, err := sendInTurn(ctx)
+
+	fmt.Println(answer, err)
+	// Output: sent <nil>
 }

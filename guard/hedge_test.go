@@ -375,8 +375,9 @@ func TestHedgeHugeAttempts(t *testing.T) {
 }
 
 func ExampleHedge() {
+	ctx := context.Background()
 	var calls atomic.Int32
-	lookup := func(ctx context.Context) (string, error) {
+	lookUp := func(ctx context.Context) (string, error) {
 		if calls.Add(1) == 1 {
 			<-ctx.Done() // the first call is stuck
 			return "", ctx.Err()
@@ -384,7 +385,10 @@ func ExampleHedge() {
 		return "found", nil
 	}
 
-	answer, err := guard.Hedge(time.Millisecond, 2, lookup)(context.Background())
-	fmt.Println(answer, err, calls.Load())
-	// Output: found <nil> 2
+	lookUpFast := guard.Hedge(20*time.Millisecond, 2, lookUp)
+
+	answer, err := lookUpFast(ctx)
+
+	fmt.Println(answer, err, "after", calls.Load(), "calls")
+	// Output: found <nil> after 2 calls
 }

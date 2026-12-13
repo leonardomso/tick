@@ -12,18 +12,21 @@ It is a separate module, so that tick itself has no dependencies.
 
 ## When to use it
 
-Use it if your program already sends traces or metrics to OpenTelemetry. For another system, write a [`tick.Hook`](../README.md#find-a-task-that-hangs) yourself: it is a struct with a few optional functions.
+Use it if your program already sends traces or metrics to OpenTelemetry. For another system, write a [`tick.Hook`](../README.md#see-each-task) yourself.
 
 ## Example
 
 ```go
-hook, err := tickotel.NewHook(otel.GetTracerProvider(), otel.GetMeterProvider())
+traces, metrics := otel.GetTracerProvider(), otel.GetMeterProvider()
+hook, err := tickotel.NewHook(traces, metrics)
 if err != nil {
 	fmt.Println(err)
 	return
 }
 ctx := tick.WithHook(context.Background(), hook)
 ```
+
+`NewHook` fails only if your meter provider cannot create a metric.
 
 Use `ctx` for `tick.Run` and all other parts. Nested work gets the hook from the context. Set it once, when the program starts.
 
@@ -37,9 +40,16 @@ Reference: [`tickotel.NewHook`](https://pkg.go.dev/github.com/leonardomso/tick/t
 | `tick.task.duration` | Histogram, in seconds | `tick.task`, `tick.outcome` |
 | `tick.task.active` | Number of tasks that run now | `tick.task` |
 
-`tick.outcome` is `ok`, `error`, `panic` or `canceled`.
+| `tick.outcome` | The task |
+|---|---|
+| `ok` | Returned no error |
+| `error` | Returned an error. The span has it, and its status is an error |
+| `panic` | Panicked. The span also has the stack, in `exception.stacktrace` |
+| `canceled` | Was cut, because its context ended |
 
-A panic that nobody might see is added to the span and written to the log.
+A task that never started has no span and is in no metric.
+
+A panic that nobody might see is added to the span of the context and written to the log. A [stuck task](../docs/guide.md#find-each-stuck-task) is only written to the log.
 
 ## Rule
 

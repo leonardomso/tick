@@ -9,7 +9,9 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/leonardomso/tick"
@@ -19,23 +21,31 @@ import (
 )
 
 func ExampleRun() {
-	loadUser := func(context.Context) (string, error) { return "Ada", nil }
-	loadVisits := func(context.Context) (int, error) { return 3, nil }
+	ctx := context.Background()
+	loadUser := func(context.Context) (string, error) {
+		return "Ada", nil
+	}
+	loadVisits := func(context.Context) (int, error) {
+		return 3, nil
+	}
 
-	report, err := tick.Run(context.Background(), 8, func(g *tick.Group) (string, error) {
-		user := g.Go("load-user", loadUser)       // *tick.Task[string]
-		visits := g.Go("load-visits", loadVisits) // *tick.Task[int]
+	report, err := tick.Run(ctx, 8, func(g *tick.Group) (string, error) {
+		user := g.Go("load-user", loadUser)
+		visits := g.Go("load-visits", loadVisits)
 
-		u, err := user.Wait()
+		name, err := user.Wait() // a string
 		if err != nil {
 			return "", err
 		}
-		v, err := visits.Wait()
+
+		count, err := visits.Wait() // an int
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("%s: %d visits", u, v), nil
+
+		return fmt.Sprintf("%s: %d visits", name, count), nil
 	})
+
 	fmt.Println(report, err)
 	// Output: Ada: 3 visits <nil>
 }
@@ -48,6 +58,7 @@ func ExampleWithHook() {
 			fmt.Println(task.Name, "ignores its cancel")
 		},
 	})
+
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	defer cancel()
 	_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
@@ -57,42 +68,127 @@ func ExampleWithHook() {
 		})
 		return struct{}{}, nil
 	})
+
 	fmt.Println(err)
 	// Output:
 	// export ignores its cancel
 	// <nil>
 }
 
-func ExampleRun_panic() {
-	_, err := tick.Run(context.Background(), 2, func(g *tick.Group) (int, error) {
-		return g.Go("divide", func(context.Context) (int, error) { panic("division by zero") }).Wait()
-	})
-	if p, ok := errors.AsType[*tick.PanicError](err); ok {
-		fmt.Println(p.Task, "/", p.Value)
+// A cleanup runs after all the tasks have ended.
+func ExampleGroup_Cleanup() {
+	ctx := context.Background()
+	rows := []string{"Ada", "Grace", "Barbara"}
+	var written atomic.Int32
+	write := func(_ context.Context, row string) error {
+		if row == "" {
+			return errors.New("the row is empty")
+		}
+		written.Add(1)
+		return nil
 	}
-	// Output: divide / division by zero
-}
+	closeFile := func(context.Context) error {
+		fmt.Println("close the file after", written.Load(), "rows")
+		return nil
+	}
 
-func ExampleRunAll() {
-	_, err := tick.RunAll(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
-		for _, name := range []string{"a", "b"} {
-			g.Go("check", func(context.Context) (struct{}, error) {
-				return struct{}{}, fmt.Errorf("%s is down", name)
+	_, err := tick.Run(ctx, 4, func(g *tick.Group) (struct{}, error) {
+		g.Cleanup("close-file", closeFile) // runs after the last write
+
+		for _, row := range rows {
+			g.Go("write-row", func(ctx context.Context) (struct{}, error) {
+				return struct{}{}, write(ctx, row)
 			})
 		}
 		return struct{}{}, nil
 	})
+
 	fmt.Println(err)
 	// Output:
-	// a is down
-	// b is down
+	// close the file after 3 rows
+	// <nil>
+}
+
+// A hook that measures each task.
+func ExampleHook() {
+	type startKey struct{}
+
+	taskStart := func(ctx context.Context, _ tick.TaskInfo) context.Context {
+		return context.WithValue(ctx, startKey{}, time.Now())
+	}
+	taskEnd := func(ctx context.Context, task tick.TaskInfo, err error) {
+		start, _ := ctx.Value(startKey{}).(time.Time)
+		slow := time.Since(start) > time.Minute
+		fmt.Println(task.Name, "slow:", slow, "error:", err)
+	}
+
+	ctx := tick.WithHook(context.Background(), &tick.Hook{
+		TaskStart: taskStart,
+		TaskEnd:   taskEnd, // gets the context that taskStart returned
+	})
+
+	_, err := tick.Try(ctx, "load-user", func(context.Context) (string, error) {
+		return "", errors.New("no such user")
+	})
+	fmt.Println(err)
+	// Output:
+	// load-user slow: false error: no such user
+	// no such user
+}
+
+func ExampleRun_panic() {
+	ctx := context.Background()
+	divide := func(context.Context) (int, error) {
+		panic("division by zero")
+	}
+
+	_, err := tick.Run(ctx, 2, func(g *tick.Group) (int, error) {
+		return g.Go("divide", divide).Wait()
+	})
+
+	if p, ok := errors.AsType[*tick.PanicError](err); ok {
+		fmt.Println("task:", p.Task)
+		fmt.Println("panic:", p.Value)
+	}
+	// Output:
+	// task: divide
+	// panic: division by zero
+}
+
+func ExampleRunAll() {
+	ctx := context.Background()
+	services := []string{"users", "payments", "search"}
+	check := func(_ context.Context, service string) error {
+		if service == "users" {
+			return nil
+		}
+		return fmt.Errorf("%s is down", service)
+	}
+
+	_, err := tick.RunAll(ctx, 5, func(g *tick.Group) (struct{}, error) {
+		for _, service := range services {
+			g.Go("check", func(ctx context.Context) (struct{}, error) {
+				return struct{}{}, check(ctx, service)
+			})
+		}
+		return struct{}{}, nil
+	})
+
+	fmt.Println(err)
+	// Unordered output:
+	// payments is down
+	// search is down
 }
 
 func ExampleMap() {
 	ctx := context.Background()
-	loadUser := func(_ context.Context, id int) (string, error) { return fmt.Sprint("user ", id), nil }
+	loadUser := func(_ context.Context, id int) (string, error) {
+		return fmt.Sprint("user ", id), nil
+	}
 
-	users, err := tick.Map(ctx, 4, "load-user", []int{7, 8, 9}, loadUser)
+	ids := []int{7, 8, 9}
+	users, err := tick.Map(ctx, 4, "load-user", ids, loadUser)
+
 	fmt.Println(users, err)
 	// Output: [user 7 user 8 user 9] <nil>
 }
@@ -109,18 +205,22 @@ func Example_byHand() {
 	loadUsers := func(ctx context.Context, ids []int) ([]string, error) {
 		ctx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
+
 		users := make([]string, len(ids))
 		slots := make(chan struct{}, 4) // at most 4 at a time
 		var wg sync.WaitGroup
+
 		for i, id := range ids {
 			slots <- struct{}{}
 			wg.Go(func() {
-				defer func() { <-slots }()
 				defer func() {
-					if v := recover(); v != nil { // if not, the whole program stops
-						cancel(fmt.Errorf("load-user %d panicked: %v\n%s", id, v, debug.Stack()))
+					<-slots
+					if v := recover(); v != nil { // or the program stops
+						stack := debug.Stack()
+						cancel(fmt.Errorf("user %d: %v\n%s", id, v, stack))
 					}
 				}()
+
 				user, err := loadUser(ctx, id)
 				if err != nil {
 					cancel(err) // stop the others
@@ -129,124 +229,171 @@ func Example_byHand() {
 				users[i] = user
 			})
 		}
+
 		wg.Wait()
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
 		return users, nil
 	}
+
 	fmt.Println(loadUsers(context.Background(), []int{7, 8, 9}))
 	// Output: [user 7 user 8 user 9] <nil>
 }
 
 func ExampleForEach() {
-	err := tick.ForEach(context.Background(), 4, "check port", []int{80, 443, 99999},
-		func(_ context.Context, port int) error {
-			if port > 65535 {
-				return fmt.Errorf("port %d is too high", port)
-			}
-			return nil
-		})
+	ctx := context.Background()
+
+	checkPort := func(_ context.Context, port int) error {
+		if port > 65535 {
+			return fmt.Errorf("port %d is too high", port)
+		}
+		return nil
+	}
+
+	ports := []int{80, 443, 99999}
+	err := tick.ForEach(ctx, 4, "check-port", ports, checkPort)
+
 	fmt.Println(err)
 	// Output: port 99999 is too high
 }
 
 func ExampleForEachIndex() {
+	ctx := context.Background()
+
 	squares := make([]int, 4)
-	err := tick.ForEachIndex(context.Background(), tick.PerCPU(), "square", len(squares),
-		func(_ context.Context, i int) error {
-			squares[i] = i * i // each index goes to one call, so this needs no lock
-			return nil
-		})
+	square := func(_ context.Context, i int) error {
+		squares[i] = i * i // no other call uses this index
+		return nil
+	}
+
+	err := tick.ForEachIndex(ctx, tick.PerCPU(), "square", len(squares), square)
+
 	fmt.Println(squares, err)
 	// Output: [0 1 4 9] <nil>
 }
 
 func ExampleMapAll() {
-	results, err := tick.MapAll(context.Background(), 4, "parse", []string{"1", "two", "3"},
-		func(_ context.Context, s string) (int, error) { return strconv.Atoi(s) })
-	for i, r := range results {
-		if r.Err != nil {
-			fmt.Println(i, "failed")
+	ctx := context.Background()
+
+	parsePrice := func(_ context.Context, text string) (int, error) {
+		return strconv.Atoi(text)
+	}
+
+	texts := []string{"10", "free", "30"}
+	results, err := tick.MapAll(ctx, 4, "parse-price", texts, parsePrice)
+
+	for i, result := range results {
+		if result.Err != nil {
+			fmt.Println(texts[i], "is not a price")
 			continue
 		}
-		fmt.Println(i, r.Value)
+		fmt.Println(result.Value)
 	}
+
 	fmt.Println(err)
 	// Output:
-	// 0 1
-	// 1 failed
-	// 2 3
-	// strconv.Atoi: parsing "two": invalid syntax
+	// 10
+	// free is not a price
+	// 30
+	// strconv.Atoi: parsing "free": invalid syntax
 }
 
 func ExampleCollect() {
 	ctx := context.Background()
 	pages := [][]string{{"a.txt", "b.txt"}, {"notes.txt"}}
-	size := func(_ context.Context, file string) (int, error) { return len(file), nil }
+	size := func(_ context.Context, file string) (int, error) {
+		return len(file), nil
+	}
 
-	sizes, err := tick.Collect(ctx, 4, func(_ context.Context, c *tick.Collector[int]) error {
-		for _, files := range pages { // each page can be a request of its own
-			for _, file := range files {
-				c.Go("size", func(ctx context.Context) (int, error) { return size(ctx, file) })
+	measureFiles := func(_ context.Context, c *tick.Collector[int]) error {
+		for _, page := range pages { // each page can be a request of its own
+			for _, file := range page {
+				c.Go("size", func(ctx context.Context) (int, error) {
+					return size(ctx, file)
+				})
 			}
 		}
 		return nil
-	})
+	}
+
+	sizes, err := tick.Collect(ctx, 4, measureFiles)
+
 	fmt.Println(sizes, err)
 	// Output: [5 5 9] <nil>
 }
 
 func ExampleCollectAll() {
-	results, err := tick.CollectAll(context.Background(), tick.NoLimit, func(_ context.Context, c *tick.Collector[int]) error {
-		for _, s := range []string{"1", "two", "3"} {
-			c.Go("parse", func(context.Context) (int, error) { return strconv.Atoi(s) })
+	ctx := context.Background()
+	files := []string{"a.txt", "", "notes.txt"}
+	size := func(_ context.Context, file string) (int, error) {
+		if file == "" {
+			return 0, errors.New("no such file")
+		}
+		return len(file), nil
+	}
+	measureFiles := func(_ context.Context, c *tick.Collector[int]) error {
+		for _, file := range files {
+			c.Go("size", func(ctx context.Context) (int, error) {
+				return size(ctx, file)
+			})
 		}
 		return nil
-	})
-	for i, r := range results {
-		fmt.Println(i, r.Value, r.Err != nil)
 	}
+
+	results, err := tick.CollectAll(ctx, 4, measureFiles)
+
+	for i, result := range results {
+		if result.Err != nil {
+			fmt.Println("file", i, "failed:", result.Err)
+			continue
+		}
+		fmt.Println("file", i, "has size", result.Value)
+	}
+
 	fmt.Println(err)
 	// Output:
-	// 0 1 false
-	// 1 0 true
-	// 2 3 false
-	// strconv.Atoi: parsing "two": invalid syntax
+	// file 0 has size 5
+	// file 1 failed: no such file
+	// file 2 has size 9
+	// no such file
 }
 
 func ExampleTry() {
-	parse := func(context.Context) (int, error) { panic("bad input") }
+	ctx := context.Background()
 
-	_, err := tick.Try(context.Background(), "parse", parse)
+	parse := func(context.Context) (int, error) {
+		panic("bad input")
+	}
+
+	_, err := tick.Try(ctx, "parse", parse)
 	fmt.Println(err)
 	// Output: tick: task "parse" panicked: bad input
 }
 
 func ExampleStream() {
-	words := func(yield func(string) bool) {
-		for _, w := range []string{"one", "three", "seven"} {
-			if !yield(w) {
-				return
-			}
-		}
+	ctx := context.Background()
+	lines := strings.SplitSeq("to be\nor\nnot to be", "\n")
+	countWords := func(_ context.Context, line string) (int, error) {
+		return len(strings.Fields(line)), nil
 	}
-	length := func(_ context.Context, w string) (int, error) { return len(w), nil }
 
-	for n, err := range tick.Stream(context.Background(), 2, "length", words, length) {
+	counts := tick.Stream(ctx, 2, "count-words", lines, countWords)
+	for count, err := range counts {
 		if err != nil {
 			fmt.Println("failed:", err)
 			break
 		}
-		fmt.Println(n)
+		fmt.Println(count)
 	}
 	// Output:
+	// 2
+	// 1
 	// 3
-	// 5
-	// 5
 }
 
 func ExampleStreamUnordered() {
+	ctx := context.Background()
 	cities := []string{"Oslo", "Lima", "Rome"}
 	ping := func(_ context.Context, city string) (string, error) {
 		if city == "Oslo" {
@@ -255,7 +402,8 @@ func ExampleStreamUnordered() {
 		return city, nil
 	}
 
-	for city, err := range tick.StreamUnordered(context.Background(), 2, "ping", slices.Values(cities), ping) {
+	answers := tick.StreamUnordered(ctx, 2, "ping", slices.Values(cities), ping)
+	for city, err := range answers {
 		if err != nil {
 			fmt.Println("failed:", err)
 			break
@@ -269,14 +417,29 @@ func ExampleStreamUnordered() {
 }
 
 func ExampleStreamTasks() {
-	report := tick.StreamTasks(context.Background(), 2, func(_ context.Context, s *tick.Pusher[string]) error {
-		s.Go("title", func(context.Context) (string, error) { return "Report", nil })
+	ctx := context.Background()
+	writeTitle := func(context.Context) (string, error) {
+		return "Report", nil
+	}
+	writePage := func(_ context.Context, page int) (string, error) {
+		return fmt.Sprint("page ", page), nil
+	}
+	writeSummary := func(context.Context) (string, error) {
+		return "Summary", nil
+	}
+
+	buildReport := func(_ context.Context, s *tick.Pusher[string]) error {
+		s.Go("title", writeTitle)
 		for page := range 2 {
-			s.Go("page", func(context.Context) (string, error) { return fmt.Sprint("page ", page+1), nil })
+			s.Go("page", func(ctx context.Context) (string, error) {
+				return writePage(ctx, page+1)
+			})
 		}
+		s.Go("summary", writeSummary)
 		return nil
-	})
-	for part, err := range report {
+	}
+
+	for part, err := range tick.StreamTasks(ctx, 2, buildReport) {
 		if err != nil {
 			fmt.Println("failed:", err)
 			break
@@ -287,34 +450,49 @@ func ExampleStreamTasks() {
 	// Report
 	// page 1
 	// page 2
+	// Summary
 }
 
+// The slower server is canceled.
 func ExampleRace() {
-	// Ask two replicas, and use the first answer. The slower one is canceled.
-	slow := func(ctx context.Context) (string, error) {
+	ctx := context.Background()
+	askServerA := func(ctx context.Context) (string, error) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	}
-	fast := func(context.Context) (string, error) { return "from replica b", nil }
+	askServerB := func(context.Context) (string, error) {
+		return "answer of B", nil
+	}
 
-	answer, err := tick.Race(context.Background(), 2, "replica", slow, fast)
+	answer, err := tick.Race(ctx, 2, "ask-server", askServerA, askServerB)
+
 	fmt.Println(answer, err)
-	// Output: from replica b <nil>
+	// Output: answer of B <nil>
 }
 
 func ExampleLoop() {
+	ctx := context.Background()
 	queue := []string{"a", "b"}
-	_, err := tick.Run(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
-		tick.Loop(g, "writer", tick.RestartPolicy{MaxPanics: 3, Backoff: tick.Backoff{Min: time.Second}}, func(context.Context) error {
-			if len(queue) == 0 {
-				return tick.ErrStop
-			}
-			fmt.Println("write", queue[0])
-			queue = queue[1:]
-			return nil
-		})
+
+	writeNext := func(context.Context) error {
+		if len(queue) == 0 {
+			return tick.ErrStop
+		}
+		fmt.Println("write", queue[0])
+		queue = queue[1:]
+		return nil
+	}
+	policy := tick.RestartPolicy{
+		MaxPanics:  3,
+		Backoff:    tick.Backoff{Min: time.Second, Max: time.Minute},
+		ResetAfter: time.Hour,
+	}
+
+	_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
+		tick.Loop(g, "writer", policy, writeNext)
 		return struct{}{}, nil
 	})
+
 	fmt.Println(err)
 	// Output:
 	// write a
@@ -323,18 +501,24 @@ func ExampleLoop() {
 }
 
 func ExampleEvery() {
-	n := 0
-	_, err := tick.Run(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
-		tick.Every(g, "heartbeat", 10*time.Millisecond, tick.RestartPolicy{}, func(context.Context) error {
-			n++
-			fmt.Println("beat", n)
-			if n == 3 {
-				return tick.ErrStop
-			}
-			return nil
-		})
+	ctx := context.Background()
+	interval := 10 * time.Millisecond
+
+	beats := 0
+	heartbeat := func(context.Context) error {
+		beats++
+		fmt.Println("beat", beats)
+		if beats == 3 {
+			return tick.ErrStop
+		}
+		return nil
+	}
+
+	_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
+		tick.Every(g, "heartbeat", interval, tick.RestartPolicy{}, heartbeat)
 		return struct{}{}, nil
 	})
+
 	fmt.Println(err)
 	// Output:
 	// beat 1
@@ -346,80 +530,120 @@ func ExampleEvery() {
 // A client for an unreliable service. The innermost wrapper is the one closest
 // to the network; docs/guide.md gives the reason for the order.
 func Example_client() {
+	ctx := context.Background()
+	fetch := func(context.Context) (string, error) {
+		return "answer", nil
+	}
+
+	// Create these when the program starts. All requests share them.
 	limiter := guard.NewRateLimiter(100, time.Second, 10)
-	breaker := guard.NewBreaker(guard.BreakerPolicy{Failures: 5, Cooldown: 30 * time.Second})
+	breaker := guard.NewBreaker(guard.BreakerPolicy{
+		Failures: 5,
+		Cooldown: 30 * time.Second,
+	})
+
+	serviceIsUp := func(err error) bool {
+		return !errors.Is(err, guard.ErrBreakerOpen)
+	}
 	policy := guard.RetryPolicy{
 		Attempts: 3,
 		Backoff:  tick.Backoff{Min: 50 * time.Millisecond, Max: time.Second},
-		RetryIf:  func(err error) bool { return !errors.Is(err, guard.ErrBreakerOpen) },
+		RetryIf:  serviceIsUp,
 	}
-	fetch := func(context.Context) (string, error) { return "answer", nil }
 
-	call := guard.Timeout(2*time.Second, fetch)       // each request has its own deadline
-	call = limiter.Wrap(call)                         // each request takes a turn
-	call = guard.Hedge(300*time.Millisecond, 2, call) // a slow request gets a second copy
-	call = breaker.Wrap(call)                         // both copies count as one result
-	call = guard.Retry(policy, call)                  // each attempt asks the breaker
+	call := guard.Timeout(2*time.Second, fetch)       // one deadline per request
+	call = limiter.Wrap(call)                         // one turn per request
+	call = guard.Hedge(300*time.Millisecond, 2, call) // a second copy if slow
+	call = breaker.Wrap(call)                         // one result for both copies
+	call = guard.Retry(policy, call)                  // asks the breaker each time
 
-	fmt.Println(call(context.Background()))
+	answer, err := call(ctx)
+
+	fmt.Println(answer, err)
 	// Output: answer <nil>
 }
 
 // A service that runs until its context ends, then stops in order: the server,
 // the tasks, the pool, and last the batcher that the pool uses.
 func Example_service() {
-	// In a real service: signal.NotifyContext(context.Background(), os.Interrupt)
+	// In a real service, use signal.NotifyContext here.
 	ctx, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer stop()
 
-	within := func(d time.Duration, shutdown func(context.Context) error) func(context.Context) error {
+	save := func(_ context.Context, paths []string) ([]struct{}, error) {
+		return make([]struct{}, len(paths)), nil
+	}
+	refresh := func(context.Context) error {
+		return nil
+	}
+
+	// Each part gets its own time to stop.
+	type shutdown = func(context.Context) error
+	within := func(d time.Duration, f shutdown) shutdown {
 		return func(ctx context.Context) error {
 			ctx, cancel := context.WithTimeout(ctx, d)
 			defer cancel()
-			return shutdown(ctx)
+			return f(ctx)
 		}
 	}
-	save := func(_ context.Context, rows []string) ([]struct{}, error) { return make([]struct{}, len(rows)), nil }
-	refresh := func(context.Context) error { return nil }
 
-	_, err := tick.Run(ctx, 3, func(g *tick.Group) (struct{}, error) { // one slot for each long task below
-		writer := batch.New("save", save, 500, batch.MaxWait(2*time.Millisecond), 4)
-		g.Cleanup("stop-writer", within(time.Second, writer.Shutdown)) // registered first, runs last
-		jobs := pool.New("jobs", 8, 1000)
+	// One slot for each of the three long tasks: http, http-stop and refresh.
+	_, err := tick.Run(ctx, 3, func(g *tick.Group) (struct{}, error) {
+		// The batcher is registered first, so it stops last.
+		writer := batch.New("save", save,
+			batch.MaxSize(500),
+			batch.MaxWait(2*time.Millisecond),
+			tick.Limit(4),
+		)
+		g.Cleanup("stop-writer", within(time.Second, writer.Shutdown))
+
+		jobs := pool.New("jobs", pool.Workers(8), pool.Queue(1000))
 		g.Cleanup("stop-jobs", within(2*time.Second, jobs.Shutdown))
+
+		handle := func(w http.ResponseWriter, r *http.Request) {
+			saveVisit := func(ctx context.Context) (struct{}, error) {
+				return writer.Do(ctx, r.URL.Path)
+			}
+
+			// The task must not end with the request.
+			taskCtx := context.WithoutCancel(r.Context())
+			_, err := jobs.TryGo(taskCtx, saveVisit)
+			if err != nil {
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+			}
+		}
 
 		listener, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
 		if err != nil {
 			return struct{}{}, err
 		}
 		server := &http.Server{
+			Handler:           http.HandlerFunc(handle),
 			ReadHeaderTimeout: time.Second,
-			// Requests get the Hook of ctx, but not its end: Shutdown lets
-			// them finish.
-			BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// The job outlives the request, so it must not end with it.
-				_, err := jobs.TryGo(context.WithoutCancel(r.Context()), func(ctx context.Context) (struct{}, error) {
-					return writer.Do(ctx, r.URL.Path)
-				})
-				if err != nil {
-					http.Error(w, "busy", http.StatusServiceUnavailable)
-				}
-			}),
+			// Requests have the hook of ctx, but do not end with it.
+			BaseContext: func(net.Listener) context.Context {
+				return context.WithoutCancel(ctx)
+			},
 		}
+		stopServer := within(2*time.Second, server.Shutdown)
+
 		g.Go("http", func(context.Context) (struct{}, error) {
-			if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-				return struct{}{}, err
+			err := server.Serve(listener)
+			if errors.Is(err, http.ErrServerClosed) {
+				return struct{}{}, nil
 			}
-			return struct{}{}, nil
+			return struct{}{}, err
 		})
 		g.Go("http-stop", func(ctx context.Context) (struct{}, error) {
 			<-ctx.Done()
-			return struct{}{}, within(2*time.Second, server.Shutdown)(context.WithoutCancel(ctx))
+			return struct{}{}, stopServer(context.WithoutCancel(ctx))
 		})
-		tick.Every(g, "refresh", time.Second, tick.RestartPolicy{MaxPanics: 3}, refresh)
+
+		policy := tick.RestartPolicy{MaxPanics: 3}
+		tick.Every(g, "refresh", time.Second, policy, refresh)
 		return struct{}{}, nil
 	})
+
 	fmt.Println("stopped:", err)
 	// Output: stopped: <nil>
 }

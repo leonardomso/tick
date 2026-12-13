@@ -7,7 +7,8 @@ Package `batch` joins many small calls into a few large calls. Each caller still
 - Use [`batch.New`](#example) once for each kind of call, when the program starts.
 - Use [`Do`](#example) in each caller, as if it made the call alone.
 - Use [`MaxSize`, `MaxWait` and `tick.Limit`](#settings) to choose between fewer calls and a shorter wait.
-- Use [`Shutdown`](#rules) when your program stops.
+- Return [an error for each item](#fail-only-one-item) if one bad item must not fail the others.
+- Use [`Shutdown`](#shut-down) when your program stops, so that no item is lost.
 
 ## Why you need it
 
@@ -31,29 +32,62 @@ Use it if both of these are true:
 ## Example
 
 ```go
-batches := 0
-saveMany := func(_ context.Context, names []string) ([]int, error) {
-	batches++
+// Your function writes all the names in one call.
+saveUsers := func(_ context.Context, names []string) ([]int, error) {
 	ids := make([]int, len(names))
 	for i, name := range names {
 		ids[i] = len(name)
 	}
-	return ids, nil // one result for each item, in the same order
+	return ids, nil // one result for each name, in the same order
 }
-batcher := batch.New("save", saveMany, batch.MaxSize(3), batch.MaxWait(time.Minute), tick.Limit(1))
 
-// Three callers, each with one item.
-ids, err := tick.Map(context.Background(), 3, "caller", []string{"Ada", "Grace", "Barbara"}, batcher.Do)
-fmt.Println(ids, err, "in", batches, "batch")
+// When the program starts:
+batcher := batch.New("save-users", saveUsers,
+	batch.MaxSize(500),
+	batch.MaxWait(2*time.Millisecond),
+	tick.Limit(4),
+)
 
-fmt.Println(batcher.Shutdown(context.Background()))
+// In each request:
+id, err := batcher.Do(ctx, "Ada")
+fmt.Println(id, err)
+
+// When the program stops:
+stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+defer cancel()
+err = batcher.Shutdown(stopCtx)
 ```
 
-`Do` waits for the batch and returns the result of its own item.
+The first argument of `New` is the name of the batcher. You see it in panics, in the hook and in the log.
 
-Your function must return one result for each item, in the same order.
+`Do` waits for the batch and returns the result of its own item. Your function must return one result for each item, in the same order.
 
 Reference: [`batch.New`](https://pkg.go.dev/github.com/leonardomso/tick/batch#New), [`batch.Batcher`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Batcher), [`Batcher.Do`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Batcher.Do)
+
+## Fail only one item
+
+Three callers each save a row, and one row is bad. If your function returns an error, all three callers get it. To fail only the bad row, put an error in the result type:
+
+```go
+type saved struct {
+	ID  int
+	Err error
+}
+
+saveUsers := func(_ context.Context, names []string) ([]saved, error) {
+	results := make([]saved, len(names))
+	for i, name := range names {
+		if name == "" {
+			results[i].Err = errors.New("the name is empty")
+			continue
+		}
+		results[i].ID = len(name)
+	}
+	return results, nil
+}
+```
+
+Each caller then checks the error of `Do`, and after that the `Err` of its result.
 
 ## Settings
 
@@ -65,24 +99,47 @@ Reference: [`batch.New`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Ne
 
 A batch starts when it has `MaxSize` items, or when `MaxWait` has passed. If all batches of the limit are running, the next batch waits and collects more items.
 
+`New` panics if a setting is below its minimum.
+
 Reference: [`batch.MaxSize`](https://pkg.go.dev/github.com/leonardomso/tick/batch#MaxSize), [`batch.MaxWait`](https://pkg.go.dev/github.com/leonardomso/tick/batch#MaxWait)
 
 ## Errors
 
-- **One error fails the whole batch.** Each caller of the batch gets it. To fail only one item, put an error field in your result type.
+- **An error of your function** goes to each caller of the batch. See [how to fail only one item](#fail-only-one-item).
+- **A panic of your function** goes to each caller too, as a [`tick.PanicError`](https://pkg.go.dev/github.com/leonardomso/tick#PanicError). It is also reported, through `tick.Hook` or the log.
+- **A wrong number of results** is an error for each caller. Its text has both numbers.
 - **[`batch.ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick/batch#ErrClosed)**: the batcher is shut down, or `Shutdown` had to cancel the batch.
 - **[`tick.ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted)**: the item was not in any call, so it is safe to try again.
 
-If the context of a caller ends before its batch starts, the batcher removes the item. If it ends later, `Do` returns at once, but the batch continues because other callers need it. The item can then still have an effect.
+## What happens when a caller leaves
+
+Each caller passes its own context to `Do`. What happens at its end depends on the batch:
+
+| The batch | `Do` | The item |
+|---|---|---|
+| Has not started | Returns an error that matches `ErrNotStarted` | Is removed, so it has no effect |
+| Is running | Returns at once, with the error of the context | Stays in the batch, because other callers need it. It can still have an effect |
+
+## Shut down
+
+Your program stops while 50 rows wait for their batch. `Shutdown` refuses new items with `ErrClosed`, writes the 50 rows at once, and then returns. Call it when no more work will come. The [example](#example) shows the code.
+
+Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the running batches and drops the others. It still waits for the running ones, so your function must watch its context.
+
+| What happened after the cancel | `Shutdown` returns |
+|---|---|
+| Each batch returned without an error, and no batch waited | nil |
+| A batch failed, or a batch that waited was dropped | An error |
+
+You can call `Shutdown` again. Each call returns an error if work was lost. If a batch ignores the cancel, the hook or the log gets the name of the batcher. The [guide](../docs/guide.md#find-each-stuck-task) explains these reports.
+
+Reference: [`Batcher.Shutdown`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Batcher.Shutdown)
 
 ## Rules
 
 - **Put all the data in the item.** The context of a batch has no values from its callers. If the function needs a tenant or a user, add it to the item.
 - **Return a new slice of results from each call.** The callers read it after your function has returned. If the next call writes to the same slice, a caller can get a wrong result.
-- **Call `Shutdown` when no more work will come.** It runs the items that wait, and then returns. Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the batches. It returns an error if a batch then failed or never ran. If a batch ignores the cancel, the hook or the log gets the name of the batcher. See the [guide](../docs/guide.md#find-each-stuck-task).
 - **Keep `Shutdown` out of your batch function**, because it would wait for itself.
-
-Reference: [`Batcher.Shutdown`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Batcher.Shutdown)
 
 ## Read next
 

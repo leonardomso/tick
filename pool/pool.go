@@ -7,8 +7,10 @@
 //
 //   - Use [Pool.Go] if the caller can wait for a place in the queue.
 //   - Use [Pool.TryGo] if the caller must get an answer at once.
-//   - Use [Pool.GoKey] if tasks that belong together must run in order.
+//   - Use [Pool.GoKey] if tasks that belong together must run in order, and
+//     [Pool.TryGoKey] if the caller must also get an answer at once.
 //   - Use [Pool.Shutdown] when the program stops.
+//   - Use [Pool.Stats] to see if the pool has too much work.
 package pool
 
 import (
@@ -23,7 +25,8 @@ import (
 )
 
 var (
-	// ErrFull is returned by [Pool.TryGo] when the queue has no room.
+	// ErrFull is in the error of [Pool.TryGo] and [Pool.TryGoKey] when the queue has no
+	// room. The error also matches [tick.ErrNotStarted].
 	ErrFull = errors.New("tick: pool is full")
 	// ErrClosed is in the error of a task that came after [Pool.Shutdown]. It
 	// is also the cancel cause of a task that Shutdown had to cancel.

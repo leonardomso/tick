@@ -322,24 +322,73 @@ func TestBatcherShutdownCutsOneBatch(t *testing.T) {
 	}
 }
 
+// One bad row does not fail the other rows of its batch.
+func ExampleBatcher_Do() {
+	ctx := context.Background()
+
+	type saved struct {
+		ID  int
+		Err error
+	}
+
+	saveUsers := func(_ context.Context, names []string) ([]saved, error) {
+		results := make([]saved, len(names))
+		for i, name := range names {
+			if name == "" {
+				results[i].Err = errors.New("the name is empty")
+				continue
+			}
+			results[i].ID = len(name)
+		}
+		return results, nil
+	}
+	batcher := batch.New("save-users", saveUsers,
+		batch.MaxSize(2),
+		batch.MaxWait(time.Minute),
+		tick.Limit(1),
+	)
+
+	// Two callers, each with one name.
+	names := []string{"Ada", ""}
+	results, err := tick.Map(ctx, 2, "caller", names, batcher.Do)
+
+	fmt.Println(results[0].ID, results[1].Err, err)
+	fmt.Println(batcher.Shutdown(ctx))
+	// Output:
+	// 3 the name is empty <nil>
+	// <nil>
+}
+
 func ExampleBatcher() {
-	batches := 0
-	saveMany := func(_ context.Context, names []string) ([]int, error) {
-		batches++
+	ctx := context.Background()
+
+	// Your function writes all the names in one call.
+	saveUsers := func(_ context.Context, names []string) ([]int, error) {
 		ids := make([]int, len(names))
 		for i, name := range names {
 			ids[i] = len(name)
 		}
-		return ids, nil // one result for each item, in the same order
+		return ids, nil // one result for each name, in the same order
 	}
-	batcher := batch.New("save", saveMany, batch.MaxSize(3), batch.MaxWait(time.Minute), tick.Limit(1))
 
-	// Three callers, each with one item.
-	ids, err := tick.Map(context.Background(), 3, "caller", []string{"Ada", "Grace", "Barbara"}, batcher.Do)
-	fmt.Println(ids, err, "in", batches, "batch")
+	// When the program starts:
+	batcher := batch.New("save-users", saveUsers,
+		batch.MaxSize(500),
+		batch.MaxWait(2*time.Millisecond),
+		tick.Limit(4),
+	)
 
-	fmt.Println(batcher.Shutdown(context.Background()))
+	// In each request:
+	id, err := batcher.Do(ctx, "Ada")
+	fmt.Println(id, err)
+
+	// When the program stops:
+	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err = batcher.Shutdown(stopCtx)
+
+	fmt.Println(err)
 	// Output:
-	// [3 5 7] <nil> in 1 batch
+	// 3 <nil>
 	// <nil>
 }

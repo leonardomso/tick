@@ -33,15 +33,21 @@ A pool limits the goroutines, reports each panic, and finishes the accepted work
 ## Example
 
 ```go
+// When the program starts:
 workers := pool.New("callbacks", pool.Workers(8), pool.Queue(1000))
 
-task := workers.Go(context.Background(), func(context.Context) (string, error) { return "sent", nil })
-fmt.Println(task.Wait())
+// In a request:
+task := workers.Go(ctx, sendCallback)
+answer, err := task.Wait() // only if you need the result
+fmt.Println(answer, err)
 
-ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+// When the program stops:
+stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 defer cancel()
-fmt.Println(workers.Shutdown(ctx))
+err = workers.Shutdown(stopCtx)
 ```
+
+The first argument of `New` is the name of the pool. You see it in panics, in the hook and in the log.
 
 You can ignore the task that `Go` returns. Call `Wait` only if you need the result.
 
@@ -52,11 +58,15 @@ Reference: [`pool.New`](https://pkg.go.dev/github.com/leonardomso/tick/pool#New)
 The queue is full. `Go` waits for room, and so does the customer behind it. It is better to say "busy, try again later" at once. `TryGo` does that: it never waits, and returns `ErrFull`.
 
 ```go
-_, err := workers.TryGo(context.Background(), send)
+_, err := workers.TryGo(ctx, sendCallback)
 if errors.Is(err, pool.ErrFull) {
 	fmt.Println("busy, try again later")
 }
 ```
+
+`TryGo` returns an error only if the pool did not accept the task. The error of the task itself is in the task.
+
+Leave some room in the queue if you use `TryGo`. After each task, a worker needs a moment until it is free. With `Queue(0)`, `TryGo` can fail in that moment.
 
 Reference: [`Pool.TryGo`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.TryGo), [`pool.ErrFull`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrFull)
 
@@ -65,8 +75,9 @@ Reference: [`Pool.TryGo`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Po
 An order is created, paid and sent. Each event is a task, and tasks run at the same time. So the customer can read "sent" before "paid". Give such tasks the same key with `GoKey`. They then run one after another, in the order of the queue. Other orders do not wait for them.
 
 ```go
-for _, event := range []string{"created", "paid", "sent"} {
-	workers.GoKey(context.Background(), "order 7", func(context.Context) (string, error) {
+events := []string{"created", "paid", "sent"}
+for _, event := range events {
+	workers.GoKey(ctx, "order 7", func(context.Context) (string, error) {
 		fmt.Println(event)
 		return event, nil
 	})
@@ -84,6 +95,7 @@ for _, event := range []string{"created", "paid", "sent"} {
 - **A failure stops only its own task.** The next task of the key still runs, also after a panic or a cancel.
 - **Keys are cheap.** The pool forgets a key after its last task. So you can use millions of them.
 - **Two keys are equal if their types and values are equal.** Give each kind of key its own type, such as `type customerID int`. Then customer 7 and order 7 do not wait for each other.
+- **Use simple keys, such as a string or a number.** `GoKey` panics for a key that Go cannot compare, such as an interface with a slice in it.
 - **Do not wait for a later task of the same key inside a task.** The later task waits for the first one to end, so both wait without end.
 
 All keys share the one queue. If one key gets more work than it can do, its tasks fill the queue. Other tasks then still run if a worker is free, but they cannot wait in the queue.
@@ -97,7 +109,9 @@ Reference: [`Pool.GoKey`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Po
 | `Workers` | The number of tasks that run at the same time | What the service behind the tasks can handle. Minimum 1 |
 | `Queue` | The number of tasks that can wait | The largest burst that you want to accept. Minimum 0 |
 
-A large queue hides a slow service: callers get no error, but their work waits longer.
+A large queue hides a slow service: callers get no error, but their work waits longer. It costs no memory while it is empty.
+
+`New` panics if a setting is below its minimum.
 
 Reference: [`pool.Workers`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Workers), [`pool.Queue`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Queue)
 
@@ -105,15 +119,28 @@ Reference: [`pool.Workers`](https://pkg.go.dev/github.com/leonardomso/tick/pool#
 
 The context of a request ends when the request ends. If you give it to a task, the task is canceled at that moment, which is easy to miss.
 
-So in a request handler, pass `context.WithoutCancel(r.Context())`. The task then keeps the values of the request, but it does not end with the request.
+So in a request handler, pass `context.WithoutCancel(r.Context())`. The task then keeps the values of the request, but it does not end with the request:
 
-The context covers the wait for room, the time in the queue, and the run.
+```go
+saveVisit := func(ctx context.Context) (struct{}, error) {
+	return writer.Do(ctx, r.URL.Path)
+}
+
+// The task must not end with the request.
+taskCtx := context.WithoutCancel(r.Context())
+_, err := jobs.TryGo(taskCtx, saveVisit)
+if err != nil {
+	http.Error(w, "busy", http.StatusServiceUnavailable)
+}
+```
+
+The context covers the wait for room, the time in the queue, and the run. If it ends before the run, the task never runs.
 
 ## Errors
 
 | Error | Meaning |
 |---|---|
-| [`ErrFull`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrFull) | `TryGo` found no room |
+| [`ErrFull`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrFull) | `TryGo` or `TryGoKey` found no room |
 | [`ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrClosed) | `Shutdown` was called before the task, or `Shutdown` had to cancel the task |
 | [`tick.ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted) | The task never ran, so it is safe to try again |
 
@@ -121,7 +148,7 @@ If you ignore the task, nobody reads its error. Handle the error inside the func
 
 ## Shut down
 
-Call `Shutdown` once, when no more work will come. It refuses new tasks and finishes the tasks in the queue.
+You release a new version, and the old program must stop. 200 callbacks still wait in its queue. `Shutdown` refuses new tasks, finishes the 200, and then returns. Call it when no more work will come. The [example](#example) shows the code.
 
 Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels the running tasks and drops the tasks in the queue. It still waits for the running tasks, so they must watch their context. If a task ignores the cancel, the hook or the log gets the name of the pool after 10 seconds. The [guide](../docs/guide.md#find-each-stuck-task) explains these reports.
 
@@ -130,13 +157,30 @@ Give it a context with a timeout. If the timeout ends first, `Shutdown` cancels 
 | Each task returned without an error, and the queue was empty | nil |
 | A task failed, or a task in the queue was dropped | An error |
 
+You can call `Shutdown` again, for example from two places. Each call waits for the end, and each one returns an error if work was lost.
+
 A task must not call `Shutdown` of its own pool, because it would wait for itself.
 
 Reference: [`Pool.Shutdown`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.Shutdown)
 
 ## See the load
 
-Is the pool too small? `Stats` returns the number of tasks that run, wait, completed and failed. Send these numbers to your metrics. If `Queued` stays high, add workers or accept less work.
+Your callbacks arrive late. Is the pool too small, or is the other system slow? `Stats` shows how much work the pool has:
+
+```go
+stats := workers.Stats()
+fmt.Println("waiting:", stats.Queued)
+fmt.Println("failed:", stats.Failed)
+```
+
+| Field | Tasks that |
+|---|---|
+| `Running` | Run now |
+| `Queued` | Wait in the queue, also those that wait for their key |
+| `Completed` | Ran and returned no error |
+| `Failed` | Ran and returned an error, panicked, or called `runtime.Goexit` |
+
+Send these numbers to your metrics. If `Queued` stays high, add workers or accept less work. While the pool is busy, the numbers can differ a little from each other. A task that never ran is in none of them.
 
 Reference: [`Pool.Stats`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.Stats), [`pool.Stats`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Stats)
 

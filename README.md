@@ -11,7 +11,8 @@ go get github.com/leonardomso/tick
 Suppose that you must load some users, at most 4 at a time, and stop at the first error:
 
 ```go
-users, err := tick.Map(ctx, 4, "load-user", []int{7, 8, 9}, loadUser)
+ids := []int{7, 8, 9}
+users, err := tick.Map(ctx, 4, "load-user", ids, loadUser)
 ```
 
 That is all. The results are in order. No goroutine is left when `Map` returns. If `loadUser` panics, you get an error and your program continues.
@@ -42,6 +43,12 @@ That is all. The results are in order. No goroutine is left when `Map` returns. 
 - Use [`tick.Loop`](#loop) if a worker must run until the program stops, also after a panic.
 - Use [`tick.Every`](#every) if something must happen at a fixed interval.
 
+**You want to know what happens:**
+
+- Use [`tick.PanicError`](#find-a-panic) to find the task that panicked.
+- Use [`tick.WithHook`](#see-each-task) to measure each task, and to [find a task that hangs](#find-a-task-that-hangs).
+- Use [`tick.ErrNotStarted`](#know-if-it-is-safe-to-try-again) to know if you can try again.
+
 **You have a service:**
 
 - Use [`pool.Pool`](pool/README.md) if work must continue after the request has its answer.
@@ -54,6 +61,8 @@ That is all. The results are in order. No goroutine is left when `Map` returns. 
 - Use [`guard.Breaker`](guard/README.md#breaker) if a service can be down, and your calls make it worse.
 - Use [`guard.RateLimiter`](guard/README.md#ratelimiter) if a service allows only some calls each second.
 - Use [`tickotel.NewHook`](tickotel/README.md) if you want to see each task in OpenTelemetry.
+
+The examples on this page leave out the setup. [example_test.go](example_test.go) has each one complete, and the tests run them.
 
 Do you use conc today? [Move from conc](docs/from-conc.md) has the tick code for each of its functions.
 
@@ -93,18 +102,22 @@ This is the code for the example at the top, without tick:
 loadUsers := func(ctx context.Context, ids []int) ([]string, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+
 	users := make([]string, len(ids))
 	slots := make(chan struct{}, 4) // at most 4 at a time
 	var wg sync.WaitGroup
+
 	for i, id := range ids {
 		slots <- struct{}{}
 		wg.Go(func() {
-			defer func() { <-slots }()
 			defer func() {
-				if v := recover(); v != nil { // if not, the whole program stops
-					cancel(fmt.Errorf("load-user %d panicked: %v\n%s", id, v, debug.Stack()))
+				<-slots
+				if v := recover(); v != nil { // or the program stops
+					stack := debug.Stack()
+					cancel(fmt.Errorf("user %d: %v\n%s", id, v, stack))
 				}
 			}()
+
 			user, err := loadUser(ctx, id)
 			if err != nil {
 				cancel(err) // stop the others
@@ -113,6 +126,7 @@ loadUsers := func(ctx context.Context, ids []int) ([]string, error) {
 			users[i] = user
 		})
 	}
+
 	wg.Wait()
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
@@ -130,25 +144,51 @@ Each line is there for a reason, and it is easy to forget one. With tick it is o
 A page needs a user and a number of visits. They come from two services, and the page should not wait for one and then for the other. Start both, and then read both results:
 
 ```go
-report, err := tick.Run(context.Background(), 8, func(g *tick.Group) (string, error) {
-	user := g.Go("load-user", loadUser)       // *tick.Task[string]
-	visits := g.Go("load-visits", loadVisits) // *tick.Task[int]
+report, err := tick.Run(ctx, 8, func(g *tick.Group) (string, error) {
+	user := g.Go("load-user", loadUser)
+	visits := g.Go("load-visits", loadVisits)
 
-	u, err := user.Wait()
+	name, err := user.Wait() // a string
 	if err != nil {
 		return "", err
 	}
-	v, err := visits.Wait()
+
+	count, err := visits.Wait() // an int
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s: %d visits", u, v), nil
+
+	return fmt.Sprintf("%s: %d visits", name, count), nil
 })
 ```
 
-Each task keeps its own type, so `u` is a string and `v` is an int. If one task fails, `Run` cancels the other one. It returns when both have ended.
+Each task keeps its own type, so `name` is a string and `count` is an int. If one task fails, `Run` cancels the other one. It returns when both have ended.
 
-To close something after the tasks, such as a file, use `g.Cleanup`.
+The number 8 is the limit: at most 8 tasks run at the same time. If 8 already run, `g.Go` waits until one of them ends.
+
+A task has two methods:
+
+| Method | Use it if |
+|---|---|
+| `Wait()` | You need the result |
+| `WaitContext(ctx)` | You also want to stop waiting when `ctx` ends. The task itself continues |
+
+The tasks often share something that you must close after the last one, such as a file. Register that with `g.Cleanup`:
+
+```go
+_, err := tick.Run(ctx, 4, func(g *tick.Group) (struct{}, error) {
+	g.Cleanup("close-file", closeFile) // runs after the last write
+
+	for _, row := range rows {
+		g.Go("write-row", func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, write(ctx, row)
+		})
+	}
+	return struct{}{}, nil
+})
+```
+
+Cleanups run after all the tasks, also after a failure or a panic. The last one runs first, as with `defer`. Their context never ends, so set a timeout inside if a cleanup can hang.
 
 Reference: [`tick.Run`](https://pkg.go.dev/github.com/leonardomso/tick#Run), [`tick.Group`](https://pkg.go.dev/github.com/leonardomso/tick#Group), [`Group.Go`](https://pkg.go.dev/github.com/leonardomso/tick#Group.Go), [`Group.Cleanup`](https://pkg.go.dev/github.com/leonardomso/tick#Group.Cleanup), [`tick.Task`](https://pkg.go.dev/github.com/leonardomso/tick#Task)
 
@@ -157,10 +197,10 @@ Reference: [`tick.Run`](https://pkg.go.dev/github.com/leonardomso/tick#Run), [`t
 You check five services before a release. Three of them are down. With `Run` you see one problem, fix it, and then see the next one. `RunAll` lets each task finish and returns all the errors:
 
 ```go
-_, err := tick.RunAll(context.Background(), 1, func(g *tick.Group) (struct{}, error) {
-	for _, name := range []string{"a", "b"} {
-		g.Go("check", func(context.Context) (struct{}, error) {
-			return struct{}{}, fmt.Errorf("%s is down", name)
+_, err := tick.RunAll(ctx, 5, func(g *tick.Group) (struct{}, error) {
+	for _, service := range services {
+		g.Go("check", func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, check(ctx, service)
 		})
 	}
 	return struct{}{}, nil
@@ -176,32 +216,43 @@ Reference: [`tick.RunAll`](https://pkg.go.dev/github.com/leonardomso/tick#RunAll
 An API gives you its files page by page. You want the size of each file, but you do not know how many there are. `Collect` lets you start the tasks while you find them:
 
 ```go
-sizes, err := tick.Collect(ctx, 4, func(_ context.Context, c *tick.Collector[int]) error {
-	for _, files := range pages { // each page can be a request of its own
-		for _, file := range files {
-			c.Go("size", func(ctx context.Context) (int, error) { return size(ctx, file) })
+measureFiles := func(_ context.Context, c *tick.Collector[int]) error {
+	for _, page := range pages { // each page can be a request of its own
+		for _, file := range page {
+			c.Go("size", func(ctx context.Context) (int, error) {
+				return size(ctx, file)
+			})
 		}
 	}
 	return nil
-})
+}
+
+sizes, err := tick.Collect(ctx, 4, measureFiles)
 ```
 
-The results have the order of the calls of `Go`. The first failure cancels the others.
+The results have the order of the calls of `Go`. The first failure cancels the others. It also ends the context of your function. Pass that context to the request for the next page, so that it stops too.
+
+If you already have all the files in a slice, [`Map`](#map) is shorter.
 
 Reference: [`tick.Collect`](https://pkg.go.dev/github.com/leonardomso/tick#Collect), [`tick.Collector`](https://pkg.go.dev/github.com/leonardomso/tick#Collector), [`Collector.Go`](https://pkg.go.dev/github.com/leonardomso/tick#Collector.Go)
 
 ### CollectAll
 
-You import a list, and some lines are bad. One bad line must not throw away the good ones. `CollectAll` gives each task its own [`Result`](#results), with a value or an error:
+One of the files is broken. With `Collect` you lose the sizes of all the others. `CollectAll` takes the same function, and gives each task its own [`Result`](#results), with a value or an error:
 
 ```go
-results, err := tick.CollectAll(context.Background(), tick.NoLimit, func(_ context.Context, c *tick.Collector[int]) error {
-	for _, s := range []string{"1", "two", "3"} {
-		c.Go("parse", func(context.Context) (int, error) { return strconv.Atoi(s) })
+results, err := tick.CollectAll(ctx, 4, measureFiles)
+
+for i, result := range results {
+	if result.Err != nil {
+		fmt.Println("file", i, "failed:", result.Err)
+		continue
 	}
-	return nil
-})
+	fmt.Println("file", i, "has size", result.Value)
+}
 ```
+
+`err` has all the errors, and is nil if every task succeeded.
 
 Reference: [`tick.CollectAll`](https://pkg.go.dev/github.com/leonardomso/tick#CollectAll)
 
@@ -210,10 +261,12 @@ Reference: [`tick.CollectAll`](https://pkg.go.dev/github.com/leonardomso/tick#Co
 The same data is on two servers. One of them is slow today, but you do not know which one. Ask both, and use the first answer:
 
 ```go
-answer, err := tick.Race(context.Background(), 2, "replica", slow, fast)
+answer, err := tick.Race(ctx, 2, "ask-server", askServerA, askServerB)
 ```
 
-The first success cancels the other tasks. `Race` fails only if all the tasks fail.
+The first success cancels the other tasks. `Race` fails only if all the tasks fail, and then returns all their errors.
+
+With a limit of 1, the tasks run one after another until one succeeds. Use this if the second server is only a reserve.
 
 If most calls are fast, a second call each time is a waste. Then use [`guard.Hedge`](guard/README.md#hedge), which starts the second call only if the first one is slow.
 
@@ -224,7 +277,12 @@ Reference: [`tick.Race`](https://pkg.go.dev/github.com/leonardomso/tick#Race)
 You call code that you do not trust, such as a parser for files of users. If it panics, you want an error and not a crash:
 
 ```go
-_, err := tick.Try(context.Background(), "parse", parse)
+parse := func(context.Context) (int, error) {
+	panic("bad input")
+}
+
+_, err := tick.Try(ctx, "parse", parse)
+fmt.Println(err)
 ```
 
 `Try` starts no goroutine. It calls the function on yours.
@@ -238,10 +296,13 @@ Reference: [`tick.Try`](https://pkg.go.dev/github.com/leonardomso/tick#Try)
 You have a slice of IDs, and loading them one by one is too slow:
 
 ```go
-users, err := tick.Map(ctx, 4, "load-user", []int{7, 8, 9}, loadUser)
+ids := []int{7, 8, 9}
+users, err := tick.Map(ctx, 4, "load-user", ids, loadUser)
 ```
 
-At most 4 calls run at the same time. The results have the same order as the items. The first failure cancels the other calls.
+At most 4 calls run at the same time. The results have the same order as the items. The first failure cancels the other calls, and you get only the error.
+
+tick does not add the item to your error. So `loadUser` must say which user it could not load.
 
 Reference: [`tick.Map`](https://pkg.go.dev/github.com/leonardomso/tick#Map)
 
@@ -250,13 +311,15 @@ Reference: [`tick.Map`](https://pkg.go.dev/github.com/leonardomso/tick#Map)
 This is `Map` for a function that only does something, such as a check or a delete:
 
 ```go
-err := tick.ForEach(context.Background(), 4, "check port", []int{80, 443, 99999},
-	func(_ context.Context, port int) error {
-		if port > 65535 {
-			return fmt.Errorf("port %d is too high", port)
-		}
-		return nil
-	})
+checkPort := func(_ context.Context, port int) error {
+	if port > 65535 {
+		return fmt.Errorf("port %d is too high", port)
+	}
+	return nil
+}
+
+ports := []int{80, 443, 99999}
+err := tick.ForEach(ctx, 4, "check-port", ports, checkPort)
 ```
 
 Reference: [`tick.ForEach`](https://pkg.go.dev/github.com/leonardomso/tick#ForEach)
@@ -267,28 +330,34 @@ You want to write into a slice from several goroutines, without a lock. `ForEach
 
 ```go
 squares := make([]int, 4)
-err := tick.ForEachIndex(context.Background(), tick.PerCPU(), "square", len(squares),
-	func(_ context.Context, i int) error {
-		squares[i] = i * i // each index goes to one call, so this needs no lock
-		return nil
-	})
+square := func(_ context.Context, i int) error {
+	squares[i] = i * i // no other call uses this index
+	return nil
+}
+
+err := tick.ForEachIndex(ctx, tick.PerCPU(), "square", len(squares), square)
 ```
 
 Reference: [`tick.ForEachIndex`](https://pkg.go.dev/github.com/leonardomso/tick#ForEachIndex)
 
 ### MapAll
 
-You send 1000 emails, and 3 addresses are wrong. `Map` would stop at the first one. `MapAll` continues, and tells you what happened to each item:
+You read 1000 prices from a file, and 3 of them are not numbers. `Map` would stop at the first one. `MapAll` continues, and tells you what happened to each item:
 
 ```go
-results, err := tick.MapAll(context.Background(), 4, "parse", []string{"1", "two", "3"},
-	func(_ context.Context, s string) (int, error) { return strconv.Atoi(s) })
-for i, r := range results {
-	if r.Err != nil {
-		fmt.Println(i, "failed")
+parsePrice := func(_ context.Context, text string) (int, error) {
+	return strconv.Atoi(text)
+}
+
+texts := []string{"10", "free", "30"}
+results, err := tick.MapAll(ctx, 4, "parse-price", texts, parsePrice)
+
+for i, result := range results {
+	if result.Err != nil {
+		fmt.Println(texts[i], "is not a price")
 		continue
 	}
-	fmt.Println(i, r.Value)
+	fmt.Println(result.Value)
 }
 ```
 
@@ -298,6 +367,8 @@ Reference: [`tick.MapAll`](https://pkg.go.dev/github.com/leonardomso/tick#MapAll
 
 `MapAll` and `CollectAll` return one `Result` for each item or task, in order. `Value` is what your function returned, and `Err` says what went wrong. The error next to the slice joins all the errors, so one check tells you if everything worked.
 
+A panic is a bug, so it still stops the other items. Those that never ran have an error that matches [`ErrNotStarted`](#know-if-it-is-safe-to-try-again).
+
 Reference: [`tick.Result`](https://pkg.go.dev/github.com/leonardomso/tick#Result)
 
 ### Stream
@@ -305,16 +376,19 @@ Reference: [`tick.Result`](https://pkg.go.dev/github.com/leonardomso/tick#Result
 You read a file of 10 GB, or a queue that never ends. The items do not fit in a slice, so `Map` cannot help. `Stream` reads an item only when there is room for its result:
 
 ```go
-for n, err := range tick.Stream(context.Background(), 2, "length", words, length) {
+counts := tick.Stream(ctx, 2, "count-words", lines, countWords)
+for count, err := range counts {
 	if err != nil {
 		fmt.Println("failed:", err)
 		break
 	}
-	fmt.Println(n)
+	fmt.Println(count)
 }
 ```
 
-So the memory stays small, however long the input is. The results have the order of the items. You can leave the loop at any time: `Stream` then cancels its calls and waits for them.
+`lines` is any sequence of type `iter.Seq`, such as the result of `strings.Lines`. The memory stays small, however long it is. The results have the order of the items. The first failure is the last value that you get. You can leave the loop at any time: `Stream` then cancels its calls and waits for them.
+
+The limit counts the calls that run and the results that you have not read. So it must be a real number: the streams panic with `NoLimit`.
 
 Reference: [`tick.Stream`](https://pkg.go.dev/github.com/leonardomso/tick#Stream)
 
@@ -323,7 +397,8 @@ Reference: [`tick.Stream`](https://pkg.go.dev/github.com/leonardomso/tick#Stream
 You ask many servers, and one of them needs a minute. In order, its answer holds back all the answers after it. `StreamUnordered` gives you each result as soon as it is ready:
 
 ```go
-for city, err := range tick.StreamUnordered(context.Background(), 2, "ping", slices.Values(cities), ping) {
+answers := tick.StreamUnordered(ctx, 2, "ping", slices.Values(cities), ping)
+for city, err := range answers {
 	if err != nil {
 		fmt.Println("failed:", err)
 		break
@@ -341,16 +416,29 @@ Reference: [`tick.StreamUnordered`](https://pkg.go.dev/github.com/leonardomso/ti
 You build a report with a title, some pages and a summary. Each part is different work, and you want to send each one as soon as it can go out, in the correct order:
 
 ```go
-report := tick.StreamTasks(context.Background(), 2, func(_ context.Context, s *tick.Pusher[string]) error {
-	s.Go("title", func(context.Context) (string, error) { return "Report", nil })
+buildReport := func(_ context.Context, s *tick.Pusher[string]) error {
+	s.Go("title", writeTitle)
 	for page := range 2 {
-		s.Go("page", func(context.Context) (string, error) { return fmt.Sprint("page ", page+1), nil })
+		s.Go("page", func(ctx context.Context) (string, error) {
+			return writePage(ctx, page+1)
+		})
 	}
+	s.Go("summary", writeSummary)
 	return nil
-})
+}
+
+for part, err := range tick.StreamTasks(ctx, 2, buildReport) {
+	if err != nil {
+		fmt.Println("failed:", err)
+		break
+	}
+	fmt.Println(part)
+}
 ```
 
-Then range over `report`, as with `Stream`.
+Nothing starts before the `range`.
+
+`s.Go` waits while the limit is reached. So do not call it in the loop that reads the results.
 
 Reference: [`tick.StreamTasks`](https://pkg.go.dev/github.com/leonardomso/tick#StreamTasks), [`tick.Pusher`](https://pkg.go.dev/github.com/leonardomso/tick#Pusher), [`Pusher.Go`](https://pkg.go.dev/github.com/leonardomso/tick#Pusher.Go)
 
@@ -361,54 +449,107 @@ Reference: [`tick.StreamTasks`](https://pkg.go.dev/github.com/leonardomso/tick#S
 A worker takes jobs from a queue until the program stops. One bad job makes it panic. The worker must not die quietly, and it must not restart without end:
 
 ```go
-tick.Loop(g, "writer", tick.RestartPolicy{MaxPanics: 3, Backoff: tick.Backoff{Min: time.Second}}, func(context.Context) error {
+writeNext := func(context.Context) error {
 	if len(queue) == 0 {
 		return tick.ErrStop
 	}
 	fmt.Println("write", queue[0])
 	queue = queue[1:]
 	return nil
+}
+policy := tick.RestartPolicy{
+	MaxPanics:  3,
+	Backoff:    tick.Backoff{Min: time.Second, Max: time.Minute},
+	ResetAfter: time.Hour,
+}
+
+_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
+	tick.Loop(g, "writer", policy, writeNext)
+	return struct{}{}, nil
 })
 ```
 
-`g` is the group of a [`Run`](#run). After a panic, `Loop` reports it, waits, and continues. After too many panics it fails the group. Return `ErrStop` to end the loop without an error.
+`g` is the group of a [`Run`](#run). What your function returns decides what happens next:
 
-`Loop` calls your function again at once. So the function must wait until it has work.
+| Your function | `Loop` |
+|---|---|
+| Returns nil | Calls it again at once. So the function must wait until it has work |
+| Returns `ErrStop` | Ends without an error |
+| Returns another error | Fails the group |
+| Panics | Reports the panic, waits, and continues. After too many panics it fails the group |
 
-Reference: [`tick.Loop`](https://pkg.go.dev/github.com/leonardomso/tick#Loop), [`tick.RestartPolicy`](https://pkg.go.dev/github.com/leonardomso/tick#RestartPolicy), [`tick.Backoff`](https://pkg.go.dev/github.com/leonardomso/tick#Backoff), [`tick.ErrStop`](https://pkg.go.dev/github.com/leonardomso/tick#ErrStop)
+`Loop` also ends when the context of the group ends. The `RestartPolicy` says how many panics are too many:
+
+| Setting | Meaning |
+|---|---|
+| `MaxPanics` | The number of panics that the loop survives. With 0, the first one fails the group |
+| `Backoff` | [The wait after a panic](#choose-the-wait-between-attempts) |
+| `ResetAfter` | The count of panics starts again at 0 if this much time passes without one. With 0, it never does |
+
+A loop holds one slot of its group until it ends. Add one to the limit for each loop.
+
+Reference: [`tick.Loop`](https://pkg.go.dev/github.com/leonardomso/tick#Loop), [`tick.RestartPolicy`](https://pkg.go.dev/github.com/leonardomso/tick#RestartPolicy), [`tick.ErrStop`](https://pkg.go.dev/github.com/leonardomso/tick#ErrStop)
 
 ### Every
 
 You refresh a cache each minute, or send a heartbeat. `Every` keeps the schedule, and it never runs two calls at the same time:
 
 ```go
-tick.Every(g, "heartbeat", 10*time.Millisecond, tick.RestartPolicy{}, func(context.Context) error {
-	n++
-	fmt.Println("beat", n)
-	if n == 3 {
+interval := 10 * time.Millisecond
+
+beats := 0
+heartbeat := func(context.Context) error {
+	beats++
+	fmt.Println("beat", beats)
+	if beats == 3 {
 		return tick.ErrStop
 	}
 	return nil
+}
+
+_, err := tick.Run(ctx, 1, func(g *tick.Group) (struct{}, error) {
+	tick.Every(g, "heartbeat", interval, tick.RestartPolicy{}, heartbeat)
+	return struct{}{}, nil
 })
 ```
 
-If a call takes longer than the interval, `Every` skips the times that it missed.
+The first call is at once. If a call takes longer than the interval, `Every` skips the times that it missed. Errors, panics and the slot work as in [`Loop`](#loop).
 
 Reference: [`tick.Every`](https://pkg.go.dev/github.com/leonardomso/tick#Every)
+
+### Choose the wait between attempts
+
+A service is down, and 1000 callers try again at the same moment. That can bring it down a second time. A `Backoff` makes each wait longer, and a little different for each caller. `Loop`, `Every` and [`guard.Retry`](guard/README.md#retry) use it.
+
+| Setting | Meaning |
+|---|---|
+| `Min` | The first wait. It doubles each time. With 0, there is no wait |
+| `Max` | The longest wait. With 0, there is no maximum |
+
+tick makes each wait shorter by a random part of up to one half.
+
+Reference: [`tick.Backoff`](https://pkg.go.dev/github.com/leonardomso/tick#Backoff)
 
 ## When something goes wrong
 
 ### Find a panic
 
-A panic comes back as an error. It knows which task it was, and where:
+Your log says "division by zero", and 50 tasks divide something. Which one was it? A panic comes back as an error that knows its task:
 
 ```go
 if p, ok := errors.AsType[*tick.PanicError](err); ok {
-	fmt.Println(p.Task, "/", p.Value)
+	fmt.Println("task:", p.Task)
+	fmt.Println("panic:", p.Value)
 }
 ```
 
-`p.Stack` has the stack of the panic.
+| Field | Meaning |
+|---|---|
+| `Task` | The name of the task. For one of many items it has the index, such as `load-user[3]` |
+| `Value` | The value that the code passed to `panic` |
+| `Stack` | The stack at the panic, with the file and the line. Write it to your log |
+
+Some panics can come when nobody reads the error, such as in a pool. tick reports those [to the hook or the log](docs/guide.md#find-each-panic).
 
 Reference: [`tick.PanicError`](https://pkg.go.dev/github.com/leonardomso/tick#PanicError)
 
@@ -425,7 +566,43 @@ ctx := tick.WithHook(context.Background(), &tick.Hook{
 })
 ```
 
-A hook can also see each task start and end, for your own metrics. [The guide](docs/guide.md#find-each-stuck-task) explains the reports.
+[The guide](docs/guide.md#find-each-stuck-task) explains the reports, and how to find the cause.
+
+### See each task
+
+Your service is slow today. Which task needs the time? Set a hook, and tick calls it for each task:
+
+```go
+type startKey struct{}
+
+taskStart := func(ctx context.Context, _ tick.TaskInfo) context.Context {
+	return context.WithValue(ctx, startKey{}, time.Now())
+}
+taskEnd := func(ctx context.Context, task tick.TaskInfo, err error) {
+	start, _ := ctx.Value(startKey{}).(time.Time)
+	slow := time.Since(start) > time.Minute
+	fmt.Println(task.Name, "slow:", slow, "error:", err)
+}
+
+ctx := tick.WithHook(context.Background(), &tick.Hook{
+	TaskStart: taskStart,
+	TaskEnd:   taskEnd, // gets the context that taskStart returned
+})
+```
+
+Use this `ctx` for all your work. Nested work gets the hook from it. Each field is optional:
+
+| Field | When tick calls it |
+|---|---|
+| `TaskStart` | Before a task runs. It returns the context for the task |
+| `TaskEnd` | After a task ended, with its error |
+| `Panicked` | After a panic that [might otherwise stay hidden](docs/guide.md#find-each-panic). Without it, the panic goes to the log |
+| `Stuck` | When a task [ignores its cancel](#find-a-task-that-hangs). Without it, the log gets a warning |
+| `StuckAfter` | Not a function: how long tick waits before it calls `Stuck`. 0 means 10 seconds |
+
+`TaskInfo` has the `Name` of the task. The functions can run at the same time, so protect what they share.
+
+If you use OpenTelemetry, [`tickotel`](tickotel/README.md) has a hook for you.
 
 Reference: [`tick.WithHook`](https://pkg.go.dev/github.com/leonardomso/tick#WithHook), [`tick.Hook`](https://pkg.go.dev/github.com/leonardomso/tick#Hook), [`tick.TaskInfo`](https://pkg.go.dev/github.com/leonardomso/tick#TaskInfo)
 
@@ -444,11 +621,13 @@ A call failed. Did the payment go out or not? If the error matches `ErrNotStarte
 
 ## Rules
 
-- **Choose the limit for the slowest part.** For work that computes, use [`tick.PerCPU()`](https://pkg.go.dev/github.com/leonardomso/tick#PerCPU). For a service, use what it can handle. Use [`tick.NoLimit`](https://pkg.go.dev/github.com/leonardomso/tick#NoLimit) only for a short list. A [`Limit`](https://pkg.go.dev/github.com/leonardomso/tick#Limit) is just a number.
+- **Choose the limit for the slowest part.** For work that computes, use [`tick.PerCPU()`](https://pkg.go.dev/github.com/leonardomso/tick#PerCPU). For a service, use what it can handle. Use [`tick.NoLimit`](https://pkg.go.dev/github.com/leonardomso/tick#NoLimit) only for a short list. A [`Limit`](https://pkg.go.dev/github.com/leonardomso/tick#Limit) is a number, so you can write 4.
+- **Give each task a fixed name, such as `load-user`.** The name appears in panics, in the hook and in traces. Keep IDs out of it, and put them in your errors.
 - **Watch the context.** Go cannot stop a goroutine from the outside. tick cancels the context and then waits. A task that ignores its context makes its caller wait.
 - **Count the long tasks.** A task holds a slot of its group until it returns. Give the group one slot for each task that runs until the end.
 - **Use a new `Run` for nested work.** A task that calls `Go` on its own full group waits for itself.
 - **Add details to your errors.** tick returns the error of a task without changes. It adds the name of the task only to panics and to tasks that never ran.
+- **Expect a panic for a wrong setting.** A limit of 0 can never work, so tick panics at once, where you made the mistake.
 
 ## Benchmarks
 

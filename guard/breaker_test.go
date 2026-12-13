@@ -520,16 +520,56 @@ func TestBreakerIgnoresWorkThatNeverRan(t *testing.T) {
 	})
 }
 
-func ExampleBreaker() {
-	b := guard.NewBreaker(guard.BreakerPolicy{Failures: 2, Cooldown: time.Minute})
-	flaky := b.Wrap(func(context.Context) (string, error) { return "", errors.New("unreachable") })
+// An answer such as "not found" shows that the service works.
+func ExampleBreakerPolicy() {
+	ctx := context.Background()
+	errNotFound := errors.New("not found")
+	find := func(context.Context) (string, error) {
+		return "", errNotFound
+	}
 
+	serviceFailed := func(err error) bool {
+		return !errors.Is(err, errNotFound)
+	}
+	breaker := guard.NewBreaker(guard.BreakerPolicy{
+		Failures: 2,
+		Cooldown: 30 * time.Second,
+		FailIf:   serviceFailed,
+	})
+
+	findSafely := breaker.Wrap(find)
 	for range 3 {
-		_, err := flaky(context.Background())
-		fmt.Println(errors.Is(err, guard.ErrBreakerOpen), err)
+		_, err := findSafely(ctx)
+		fmt.Println(err)
 	}
 	// Output:
-	// false unreachable
-	// false unreachable
-	// true tick: task not started: tick: breaker open
+	// not found
+	// not found
+	// not found
+}
+
+func ExampleBreaker() {
+	ctx := context.Background()
+	load := func(context.Context) (string, error) {
+		return "", errors.New("unreachable")
+	}
+
+	breaker := guard.NewBreaker(guard.BreakerPolicy{
+		Failures: 2,
+		Cooldown: time.Minute,
+	})
+	loadSafely := breaker.Wrap(load)
+
+	for range 3 {
+		_, err := loadSafely(ctx)
+		if errors.Is(err, guard.ErrBreakerOpen) {
+			fmt.Println("the service is down, try again later")
+			continue
+		}
+		fmt.Println("failed:", err)
+	}
+	// Output:
+	// failed: unreachable
+	// failed: unreachable
+	// the service is down, try again later
 }

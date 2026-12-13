@@ -7,6 +7,7 @@ Package `share` joins calls for the same key into one call. All the callers get 
 - Use [`share.New`](#example) once for each kind of call, when the program starts.
 - Use [`Do`](#example) in each caller, with the key of what it needs.
 - Read [what happens when a caller leaves](#what-happens-when-a-caller-leaves) if your callers have short deadlines.
+- Read [calls inside calls](#calls-inside-calls) if your function needs the result of another key.
 
 ## Why you need it
 
@@ -28,12 +29,16 @@ A `Share` is not a cache. It forgets the result when the call ends.
 ## Example
 
 ```go
-s := share.New("load", func(_ context.Context, id string) (string, error) {
-	return "user " + id, nil
-})
-// Callers that ask for the same id while a call runs share it.
-v, err := s.Do(context.Background(), "42")
+// When the program starts:
+users := share.New("load-user", loadUser)
+
+// In each request:
+user, err := users.Do(ctx, "42")
 ```
+
+`loadUser` is your function. It gets a context and the key, here the ID of the user.
+
+The first argument of `New` is the name of the `Share`. You see it in panics, in the hook and in the log.
 
 Create one `Share` for each kind of call, when the program starts. All callers must use the same one.
 
@@ -48,12 +53,43 @@ Ten callers wait for one call, and one of them gives up. The other nine still ne
 
 So one caller with a short deadline does not fail the others.
 
+A caller that comes during the cancel starts a new call. It does not get the canceled one.
+
 If the call ignores its cancel, the last caller waits for it. After 10 seconds, the hook or the log gets the name of the `Share`. The [guide](../docs/guide.md#find-each-stuck-task) explains these reports.
+
+## Calls inside calls
+
+The price of a set depends on the price of one cup. So the call for one key asks for another key. This works, also between two different `Share`s:
+
+```go
+var prices *share.Share[string, int]
+
+priceOf := func(ctx context.Context, product string) (int, error) {
+	if product == "cup" {
+		return 5, nil
+	}
+
+	cup, err := prices.Do(ctx, "cup") // the ctx of this function
+	if err != nil {
+		return 0, err
+	}
+	return 4 * cup, nil
+}
+prices = share.New("price", priceOf)
+```
+
+Now suppose that the call for `a` asks for `b`, and the call for `b` asks for `a`. Both would wait without end. `Do` finds this circle and returns `ErrCycle`.
+
+- Pass the `ctx` that your function got. `Do` finds a circle only with that context.
+- `Do` does not see a circle that goes through a [`Batcher`](../batch/README.md), because a batch has its own context.
+
+Reference: [`share.ErrCycle`](https://pkg.go.dev/github.com/leonardomso/tick/share#ErrCycle)
 
 ## Errors
 
-- **An error or a panic of the call goes to each caller.** A panic is also reported once, through `tick.Hook` or the log.
-- **[`share.ErrCycle`](https://pkg.go.dev/github.com/leonardomso/tick/share#ErrCycle)**: the calls would wait for each other without end. For example, the call for `a` asks for `b`, and the call for `b` asks for `a`. The call never ran.
+- **An error of your function** goes to each caller.
+- **A panic of your function** goes to each caller too, as a [`tick.PanicError`](https://pkg.go.dev/github.com/leonardomso/tick#PanicError). It is also reported once, through `tick.Hook` or the log.
+- **`share.ErrCycle`**: the calls would [wait for each other](#calls-inside-calls). The call never ran.
 - **[`tick.ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted)**: the context ended before `Do`, or `Do` returned `ErrCycle`.
 
 ## Rules
@@ -61,7 +97,6 @@ If the call ignores its cancel, the last caller waits for it. After 10 seconds, 
 - **Put everything that changes the answer in the key.** If the answer depends on the tenant, the key needs the tenant. If not, one tenant gets the data of another tenant.
 - **Do not read values from the context in your function.** The call serves many callers, so its context has no values from them.
 - **Treat the result as read-only.** All callers get the same value. If it is a pointer, a slice or a map, a change is visible to all of them.
-- **Pass the given `ctx` to each nested `Do`.** `ErrCycle` works only with that context.
 
 A `Share` needs no shutdown and no limit. It runs a call only while a caller waits for it.
 

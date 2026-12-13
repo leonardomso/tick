@@ -497,16 +497,18 @@ func TestPoolKeysStress(t *testing.T) {
 }
 
 func ExamplePool_GoKey() {
+	ctx := context.Background()
 	workers := pool.New("events", pool.Workers(8), pool.Queue(1000))
 
-	for _, event := range []string{"created", "paid", "sent"} {
-		workers.GoKey(context.Background(), "order 7", func(context.Context) (string, error) {
+	events := []string{"created", "paid", "sent"}
+	for _, event := range events {
+		workers.GoKey(ctx, "order 7", func(context.Context) (string, error) {
 			fmt.Println(event)
 			return event, nil
 		})
 	}
 
-	fmt.Println(workers.Shutdown(context.Background()))
+	fmt.Println(workers.Shutdown(ctx))
 	// Output:
 	// created
 	// paid

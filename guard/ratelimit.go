@@ -12,8 +12,8 @@ import (
 	"github.com/leonardomso/tick/internal/core"
 )
 
-// RateLimiter allows count starts in each per, spread evenly. After a quiet
-// time it allows up to burst starts at once. Create it with [NewRateLimiter].
+// RateLimiter allows some starts in each period, spread evenly. After a quiet time it
+// allows a burst of starts at once; see [RatePolicy]. Create it with [NewRateLimiter].
 //
 // All callers of Wait and all tasks that one limiter wraps share its turns. It
 // starts no goroutine, so it needs no shutdown.
@@ -42,22 +42,37 @@ type waiter struct {
 	prev, next *waiter
 }
 
-// NewRateLimiter returns a limiter that allows count starts in each per. After
-// a quiet time it allows up to burst starts at once. A burst of 1 spreads the
-// starts evenly. It panics if count, per or burst is below 1.
-//
-// A burst comes on top of the rate. So at most count + burst - 1 calls start in
-// one period. If a service counts the calls in each period, choose count and
-// burst so that this sum is within its quota.
-func NewRateLimiter(count int, per time.Duration, burst int) *RateLimiter {
+// RatePolicy says how often calls start under a [RateLimiter]. Every field must be set.
+type RatePolicy struct {
+	// Count is the number of starts in each period. It must be at least 1.
+	Count int
+	// Per is the length of a period. It must be at least 1us.
+	Per time.Duration
+	// Burst is the number of starts that can happen at once after a quiet time. 1
+	// spreads the starts evenly. It must be at least 1.
+	//
+	// A burst comes on top of the rate. So at most Count + Burst - 1 calls start
+	// in one period. If a service counts the calls in each period, choose Count
+	// and Burst so that this sum is within its quota.
+	Burst int
+}
+
+// NewRateLimiter returns a limiter that lets calls start as often as policy says. It
+// panics if policy.Count or policy.Burst is below 1, or if policy.Per is below 1us.
+func NewRateLimiter(policy RatePolicy) *RateLimiter {
+	core.CheckTime("RatePolicy.Per", policy.Per)
+	return newRateLimiter(policy.Count, policy.Per, policy.Burst)
+}
+
+func newRateLimiter(count int, per time.Duration, burst int) *RateLimiter {
 	if count < 1 {
-		panic(fmt.Sprintf("tick: rate limiter count must be at least 1, got %d", count))
+		panic(fmt.Sprintf("tick: RatePolicy.Count must be at least 1, got %d", count))
 	}
-	if per < 1 {
-		panic(fmt.Sprintf("tick: rate limiter period must be at least 1ns, got %v", per))
+	if per <= 0 {
+		panic(fmt.Sprintf("tick: RatePolicy.Per must be above 0, got %v", per))
 	}
 	if burst < 1 {
-		panic(fmt.Sprintf("tick: rate limiter burst must be at least 1, got %d", burst))
+		panic(fmt.Sprintf("tick: RatePolicy.Burst must be at least 1, got %d", burst))
 	}
 	return &RateLimiter{
 		count:  uint64(count),

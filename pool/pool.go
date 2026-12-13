@@ -33,18 +33,21 @@ var (
 	ErrClosed = errors.New("tick: pool is closed")
 )
 
-// Workers is the number of goroutines of a [Pool]. It must be at least 1.
-type Workers int
-
-// Queue is the number of tasks that can wait in a [Pool]. It can be 0. Then
-// [Pool.Go] waits for a free worker, and [Pool.TryGo] fails unless a worker is
-// free at that moment. A worker needs a moment to become free after each task. So
-// leave some room in the queue if you use TryGo.
-//
-// A task of [Pool.GoKey] that waits for its key is in the queue too, also while a
-// worker is free. The queue needs memory only for the tasks that wait, so a large
-// number costs nothing by itself.
-type Queue int
+// Policy says how many tasks a [Pool] runs, and how many can wait.
+type Policy struct {
+	// Workers is the largest number of tasks that run at the same time. It must be
+	// at least 1.
+	Workers int
+	// Queue is the number of tasks that can wait. With 0, [Pool.Go] waits for a
+	// free worker, and [Pool.TryGo] fails unless a worker is free at that moment. A
+	// worker needs a moment to become free after each task. So leave some room in
+	// the queue if you use TryGo.
+	//
+	// A task of [Pool.GoKey] that waits for its key is in the queue too, also while
+	// a worker is free. The queue needs memory only for the tasks that wait, so a
+	// large number costs nothing by itself.
+	Queue int
+}
 
 // Pool runs tasks on a fixed number of goroutines, with a queue that has a
 // limit. Use it for work that continues after its caller returns. Use
@@ -101,20 +104,21 @@ func (w *poolWorker) stop(cause error) {
 }
 
 // New starts a pool. The name is the name of all its tasks, in panics and
-// for the [tick.Hook]. New panics if workers is below 1 or queue below 0.
-func New(name string, workers Workers, queue Queue) *Pool {
+// for the [tick.Hook]. New panics if policy.Workers is below 1 or policy.Queue below 0.
+func New(name string, policy Policy) *Pool {
+	workers, queue := policy.Workers, policy.Queue
 	if workers < 1 {
-		panic(fmt.Sprintf("tick: workers must be at least 1, got %d", int(workers)))
+		panic(fmt.Sprintf("tick: pool.Policy.Workers must be at least 1, got %d", workers))
 	}
 	if queue < 0 {
-		panic(fmt.Sprintf("tick: queue must be at least 0, got %d", int(queue)))
+		panic(fmt.Sprintf("tick: pool.Policy.Queue must be at least 0, got %d", queue))
 	}
 	p := &Pool{
 		name:    name,
 		workers: make([]poolWorker, workers),
-		drain:   core.NewDrain(ErrClosed, int(workers)),
+		drain:   core.NewDrain(ErrClosed, workers),
 	}
-	p.tasks.open(int(workers), int(queue))
+	p.tasks.open(workers, queue)
 	for i := range p.workers {
 		w := &p.workers[i]
 		w.pool = p

@@ -112,7 +112,7 @@ func FuzzRateLimiter(f *testing.F) {
 		if p.next()%2 == 0 { // more often small, so that callers wait
 			count, per, burst = 1+count%5, 1+per%20, 1+burst%4
 		}
-		r := guard.NewRateLimiter(int(count), time.Duration(per), int(burst))
+		r := guard.NewRateLimiterForTest(guard.RatePolicy{Count: int(count), Per: time.Duration(per), Burst: int(burst)})
 		ref := &limiterReference{big.NewInt(count), big.NewInt(per), big.NewInt(burst - 1), new(big.Int)}
 		origin := time.Now()
 		now := func() int64 { return int64(time.Since(origin)) }
@@ -249,7 +249,7 @@ func FuzzBreaker(f *testing.F) {
 		"\x00\x03\x00\x00\x00\x01\x00\x01\x02\x03\x00\x01\x01\x02\x00\x01\x01\x03\x02\x09\x00\x00\x01\x00\x04",
 	}
 	fuzzBubble(f, seeds, func(t *testing.T, p *program) {
-		failures, cooldown := 1+p.next()%4, time.Duration(1+p.next()%10)
+		failures, cooldown := 1+p.next()%4, time.Duration(1+p.next()%10)*time.Microsecond
 		b := guard.NewBreaker(guard.BreakerPolicy{
 			Failures: failures, Cooldown: cooldown,
 			FailIf: func(err error) bool { return !errors.Is(err, errPolite) },
@@ -335,7 +335,7 @@ func FuzzBreaker(f *testing.F) {
 					}
 				}
 			case 2: // time passes
-				time.Sleep(time.Duration(p.next() % 12))
+				time.Sleep(time.Duration(p.next()%12) * time.Microsecond)
 			}
 		}
 		for _, c := range running {
@@ -359,11 +359,11 @@ func FuzzHedge(f *testing.F) {
 	}
 	fuzzBubble(f, seeds, func(t *testing.T, p *program) {
 		// Each copy ends, and the caller cancels, at a moment of its own.
-		const unit = 100
+		const unit = 1000
 		attempts, delay := 1+p.next()%5, time.Duration(1+p.next()%5)*unit
 		cancelAt := time.Duration(math.MaxInt64)
 		if c := p.next(); c%2 == 1 {
-			cancelAt = time.Duration(c/2%30)*unit + 50
+			cancelAt = time.Duration(c/2%30)*unit + 500
 		}
 		copies := make([]hedgeCopy, attempts)
 		for i := range copies {
@@ -509,6 +509,10 @@ func FuzzRetry(f *testing.F) {
 			b.Max = -b.Max
 		case 2:
 			b.Min %= time.Hour
+		}
+		b.Min = max(b.Min, time.Microsecond) // Retry refuses less
+		if b.Max > 0 {
+			b.Max = max(b.Max, time.Microsecond)
 		}
 		deadline := time.Duration(p.number(int64(100 * year)))
 		script := make([]int, attempts)

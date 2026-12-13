@@ -75,7 +75,7 @@ func TestHookDetails(t *testing.T) {
 		g.Go("bad", func(context.Context) (int, error) { return 0, errors.New("boom") })
 		return 0, nil
 	})
-	jobs := pool.New("job", 1, 1)
+	jobs := pool.New("job", pool.Policy{Workers: 1, Queue: 1})
 	_, err = jobs.Go(ctx, func(context.Context) (int, error) { panic("p") }).Wait()
 	if err == nil {
 		t.Fatal("no error")

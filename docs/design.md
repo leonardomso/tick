@@ -26,6 +26,9 @@ Each part of tick keeps these four rules. All other documents use their names.
 | `Goexit` in the body or a cleanup | `Run` cannot return. If a task panicked, `Run` raises that panic again |
 | Limit below 1, or `Go` after `Run` returned | Panic |
 | A mistake of the caller | tick makes it impossible if the types can. If not, it panics at the call, then it reports, and last it documents. A document protects only those who read it |
+| Settings | The fields of a struct whose name ends in `Policy`, so that nobody can swap two numbers. `Hedge` has only a time and a number. If you swap them, the time has no unit, and `Hedge` panics |
+| A time above 0 and below 1us in a setting | Panics at the call. `10` is a time of 10ns in Go, and compiles where `10*time.Millisecond` was the intention. `Timeout` accepts it, because its time is often computed. So does `StuckAfter`, whose reports show the mistake |
+| `Retry` with more than one attempt and no `Backoff` | Panics at the call. Many callers that try again at once can overload a service |
 | Retry | Our own, and small |
 | Metrics and traces | `Hook`, a struct of optional functions in the context. A new field does not break users. OpenTelemetry is a separate module |
 | Base of the other parts | `Map`, `Loop` and `Stream` run on a `Group`. So one scheduler decides when work starts |

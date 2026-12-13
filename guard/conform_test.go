@@ -72,7 +72,7 @@ func pause() {
 func TestHedgeConforms(t *testing.T) {
 	for range conformRuns() {
 		const attempts = 4
-		delay := rand.N(60*time.Microsecond) * time.Duration(rand.N(2))
+		delay := (time.Microsecond + rand.N(60*time.Microsecond)) * time.Duration(rand.N(2))
 		run := func() {
 			var mu sync.Mutex
 			reported := []int{}
@@ -163,7 +163,7 @@ func TestBreakerConforms(t *testing.T) {
 	for range conformRuns() {
 		failures, callers, calls := 1+rand.N(3), 1+rand.N(5), 1+rand.N(6)
 		steps := trace.Record(func() {
-			b := guard.NewBreaker(guard.BreakerPolicy{Failures: failures, Cooldown: 1 + rand.N(40*time.Microsecond)})
+			b := guard.NewBreaker(guard.BreakerPolicy{Failures: failures, Cooldown: time.Microsecond + rand.N(40*time.Microsecond)})
 			var wg sync.WaitGroup
 			for range callers {
 				wg.Go(func() {
@@ -233,7 +233,7 @@ func TestRateLimiterConforms(t *testing.T) {
 		// The fake clock moves in whole nanoseconds, like the clock of the model.
 		check.Bubble(t, strconv.Itoa(i), func(*testing.T) {
 			steps = trace.Record(func() {
-				r := guard.NewRateLimiter(count, time.Duration(per), burst)
+				r := guard.NewRateLimiterForTest(guard.RatePolicy{Count: count, Per: time.Duration(per), Burst: burst})
 				var wg sync.WaitGroup
 				for range callers {
 					ctx, cancel := context.WithCancel(context.Background())

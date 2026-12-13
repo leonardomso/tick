@@ -248,10 +248,10 @@ func BenchmarkWrap(b *testing.B) {
 	}{
 		{"none", number},
 		{"timeout", guard.Timeout(time.Hour, number)},
-		{"retry", guard.Retry(guard.RetryPolicy{Attempts: 3}, number)},
+		{"retry", guard.Retry(guard.RetryPolicy{Attempts: 3, Backoff: tick.Backoff{Min: time.Second}}, number)},
 		{"hedge", guard.Hedge(time.Hour, 2, number)},
 		{"breaker", guard.NewBreaker(forever).Wrap(number)},
-		{"rate-limiter", guard.NewRateLimiter(1_000_000_000, time.Nanosecond, 1).Wrap(number)},
+		{"rate-limiter", guard.NewRateLimiter(guard.RatePolicy{Count: 1_000_000_000, Per: time.Microsecond, Burst: 1}).Wrap(number)},
 		{"share", func(ctx context.Context) (int, error) { return shared.Do(ctx, 1) }},
 	} {
 		b.Run(w.name, func(b *testing.B) {
@@ -286,7 +286,7 @@ func BenchmarkBatcher(b *testing.B) {
 	b.Run("tick", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetParallelism(50)
-		bt := batch.New("save", save, 500, 0, 1)
+		bt := batch.New("save", save, batch.Policy{MaxSize: 500, Limit: 1})
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				_, _ = bt.Do(context.Background(), 1)
@@ -297,7 +297,7 @@ func BenchmarkBatcher(b *testing.B) {
 	b.Run("tick-overhead", func(b *testing.B) { // the batch itself is free
 		b.ReportAllocs()
 		b.SetParallelism(50)
-		bt := batch.New("save", func(_ context.Context, items []int) ([]int, error) { return items, nil }, 500, 0, 1)
+		bt := batch.New("save", func(_ context.Context, items []int) ([]int, error) { return items, nil }, batch.Policy{MaxSize: 500, Limit: 1})
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				_, _ = bt.Do(context.Background(), 1)

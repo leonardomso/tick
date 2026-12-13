@@ -26,7 +26,7 @@ func TestPanicAsCause(t *testing.T) {
 
 	check.Bubble(t, "is not reported again by a pool", func(t *testing.T) {
 		var r check.Reports
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		_, err := tick.Run(tick.WithHook(t.Context(), r.Hook()), 1, func(_ context.Context, g *tick.Group) (check.None, error) {
 			g.Go("outer", func(ctx context.Context) (check.None, error) {
@@ -81,7 +81,7 @@ func TestPanicInTaskAndTaskEnd(t *testing.T) {
 	}
 	check.Bubble(t, "both are reported by a pool", func(t *testing.T) {
 		ctx, r := setup(t)
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		p.Go(ctx, check.Panicking("p"))
 		check.Shutdown(t, p)
 		if r.Count() != 2 {
@@ -114,7 +114,7 @@ func twoPanics(ctx context.Context) (int, error) {
 func TestTwoPanicsInOneError(t *testing.T) {
 	check.Bubble(t, "are both reported by a pool", func(t *testing.T) {
 		var r check.Reports
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		p.Go(tick.WithHook(t.Context(), r.Hook()), twoPanics)
 		check.Shutdown(t, p)
 		if r.Count() != 2 {
@@ -164,7 +164,7 @@ func TestErrNotStartedOnlyIfNothingRan(t *testing.T) {
 	})
 
 	check.Bubble(t, "Hedge with a limiter inside", func(t *testing.T) {
-		limiter := guard.NewRateLimiter(1, time.Hour, 1)
+		limiter := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Hour, Burst: 1})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		breaker := guard.NewBreaker(guard.BreakerPolicy{Failures: 1, Cooldown: time.Hour})
@@ -182,7 +182,11 @@ func TestErrNotStartedOnlyIfNothingRan(t *testing.T) {
 	check.Bubble(t, "Retry with a breaker inside", func(t *testing.T) {
 		breaker := guard.NewBreaker(guard.BreakerPolicy{Failures: 1, Cooldown: time.Hour})
 		// RetryIf sees the error of each attempt as it is.
-		policy := guard.RetryPolicy{Attempts: 3, RetryIf: func(err error) bool { return !errors.Is(err, tick.ErrNotStarted) }}
+		policy := guard.RetryPolicy{
+			Attempts: 3,
+			Backoff:  tick.Backoff{Min: time.Second},
+			RetryIf:  func(err error) bool { return !errors.Is(err, tick.ErrNotStarted) },
+		}
 		call := guard.Retry(policy, breaker.Wrap(check.Failure(check.ErrBoom)))
 		_, err := call(t.Context())
 		check.Is(t, err, guard.ErrBreakerOpen)
@@ -200,18 +204,18 @@ func TestShutdownWithEndedContext(t *testing.T) {
 	cancel()
 	check.Bubble(t, "is nil if nothing is left to do", func(t *testing.T) {
 		for range 100 {
-			p := pool.New("p", 4, 4)
+			p := pool.New("p", pool.Policy{Workers: 4, Queue: 4})
 			_, err := p.Go(t.Context(), check.Value(1)).Wait()
 			check.Nil(t, err)
 			synctest.Wait()
 			check.Nil(t, p.Shutdown(ended))
-			b := batch.New("b", func(_ context.Context, n []int) ([]int, error) { return n, nil }, 1, 0, 1)
+			b := batch.New("b", func(_ context.Context, n []int) ([]int, error) { return n, nil }, batch.Policy{MaxSize: 1, Limit: 1})
 			check.Nil(t, b.Shutdown(ended))
 		}
 	})
 	check.Bubble(t, "is an error if a task was cut", func(t *testing.T) {
 		for _, ctx := range []context.Context{context.Background(), t.Context()} {
-			p := pool.New("p", 1, 4)
+			p := pool.New("p", pool.Policy{Workers: 1, Queue: 4})
 			p.Go(ctx, check.UntilCanceled)
 			synctest.Wait()
 			check.Is(t, p.Shutdown(ended), context.Canceled)
@@ -238,13 +242,13 @@ func TestEveryShutdownReportsACut(t *testing.T) {
 		}
 	}
 	check.Bubble(t, "Pool", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		p.Go(t.Context(), check.UntilCanceled)
 		synctest.Wait()
 		cutTwice(t, p)
 	})
 	check.Bubble(t, "Batcher", func(t *testing.T) {
-		b := batch.New("b", func(ctx context.Context, n []int) ([]int, error) { <-ctx.Done(); return n, ctx.Err() }, 1, 0, 1)
+		b := batch.New("b", func(ctx context.Context, n []int) ([]int, error) { <-ctx.Done(); return n, ctx.Err() }, batch.Policy{MaxSize: 1, Limit: 1})
 		go func() { _, _ = b.Do(t.Context(), 1) }()
 		synctest.Wait()
 		cutTwice(t, b)
@@ -290,7 +294,7 @@ func TestHookGoexit(t *testing.T) {
 	})
 	check.Bubble(t, "in Panicked still ends the task", func(t *testing.T) {
 		ctx := tick.WithHook(t.Context(), &tick.Hook{Panicked: func(context.Context, *tick.PanicError) { runtime.Goexit() }})
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		_, err := p.Go(ctx, check.Panicking("p")).Wait()
 		check.PanicError(t, err, "p", "p")
@@ -301,7 +305,7 @@ func TestHookGoexit(t *testing.T) {
 			check.PanicError(t, err, "s", "s")
 		}
 
-		b := batch.New("b", func(context.Context, []int) ([]int, error) { panic("b") }, 1, 0, 1)
+		b := batch.New("b", func(context.Context, []int) ([]int, error) { panic("b") }, batch.Policy{MaxSize: 1, Limit: 1})
 		defer check.Shutdown(t, b)
 		_, err = b.Do(ctx, 1)
 		check.PanicError(t, err, "b", "b")

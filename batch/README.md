@@ -6,7 +6,7 @@ Package `batch` joins many small calls into a few large calls. Each caller still
 
 - Use [`batch.New`](#example) once for each kind of call, when the program starts.
 - Use [`Do`](#example) in each caller, as if it made the call alone.
-- Use [`MaxSize`, `MaxWait` and `tick.Limit`](#settings) to choose between fewer calls and a shorter wait.
+- Use [`batch.Policy`](#settings) to choose between fewer calls and a shorter wait.
 - Return [an error for each item](#fail-only-one-item) if one bad item must not fail the others.
 - Use [`Shutdown`](#shut-down) when your program stops, so that no item is lost.
 
@@ -42,11 +42,11 @@ saveUsers := func(_ context.Context, names []string) ([]int, error) {
 }
 
 // When the program starts:
-batcher := batch.New("save-users", saveUsers,
-	batch.MaxSize(500),
-	batch.MaxWait(2*time.Millisecond),
-	tick.Limit(4),
-)
+batcher := batch.New("save-users", saveUsers, batch.Policy{
+	MaxSize: 500,
+	MaxWait: 2 * time.Millisecond,
+	Limit:   4,
+})
 
 // In each request:
 id, err := batcher.Do(ctx, "Ada")
@@ -95,13 +95,13 @@ Each caller then checks the error of `Do`, and after that the `Err` of its resul
 |---|---|---|
 | `MaxSize` | The largest number of items in one batch | The limit of your service. Minimum 1 |
 | `MaxWait` | How long the first item waits for other items | The delay that a caller can accept, for example 2 ms. 0 starts the batch as soon as the limit allows |
-| `tick.Limit` | The number of batches that run at the same time | What the service can handle. Minimum 1 |
+| `Limit` | The number of batches that run at the same time | What the service can handle. Minimum 1 |
 
 A batch starts when it has `MaxSize` items, or when `MaxWait` has passed. If all batches of the limit are running, the next batch waits and collects more items.
 
-`New` panics if a setting is below its minimum, or if the function is nil.
+`New` panics if a setting is below its minimum, or if the function is nil. It also panics if `MaxWait` has no unit, such as 10 instead of `10*time.Millisecond`.
 
-Reference: [`batch.MaxSize`](https://pkg.go.dev/github.com/leonardomso/tick/batch#MaxSize), [`batch.MaxWait`](https://pkg.go.dev/github.com/leonardomso/tick/batch#MaxWait)
+Reference: [`batch.Policy`](https://pkg.go.dev/github.com/leonardomso/tick/batch#Policy)
 
 ## Errors
 

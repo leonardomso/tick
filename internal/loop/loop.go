@@ -39,6 +39,7 @@ func Every(g *group.Group, name string, interval time.Duration, policy Policy, f
 	if interval <= 0 {
 		panic(fmt.Sprintf("tick: interval must be positive, got %v", interval))
 	}
+	core.CheckTime("the interval of Every", interval)
 	loop(g, name, policy, f, func() (func(context.Context, time.Duration), func()) {
 		s := schedule{interval: interval, start: time.Now()}
 		return s.wait, s.stop
@@ -103,6 +104,8 @@ func loop(g *group.Group, name string, policy Policy, f func(context.Context) er
 	if policy.MaxPanics < 0 {
 		panic(fmt.Sprintf("tick: RestartPolicy.MaxPanics must be at least 0, got %d", policy.MaxPanics))
 	}
+	core.CheckBackoff("RestartPolicy", policy.Backoff)
+	core.CheckTime("RestartPolicy.ResetAfter", policy.ResetAfter)
 	// Extra, because a cancel is a normal end, also if it comes before the first call.
 	g.SpawnExtra(name, func(ctx context.Context, err *error) {
 		wait, end := begin()

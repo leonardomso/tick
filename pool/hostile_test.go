@@ -59,7 +59,7 @@ func TestPoolEndings(t *testing.T) {
 						ctx, cancel = context.WithCancel(ctx)
 						defer cancel()
 					}
-					p := pool.New("p", 1, 1)
+					p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 					task := p.Go(ctx, func(ctx context.Context) (int, error) { time.Sleep(time.Minute); return end.f(ctx) })
 					synctest.Wait()
 					stop, cancel := context.WithCancel(context.Background())
@@ -115,7 +115,7 @@ func TestPoolHostileHooks(t *testing.T) {
 					case "Panicked":
 						hook.Panicked = func(context.Context, *tick.PanicError) { do() }
 					}
-					p := pool.New("p", 2, 2)
+					p := pool.New("p", pool.Policy{Workers: 2, Queue: 2})
 					ctx := tick.WithHook(t.Context(), hook)
 					for range 10 {
 						_, err := p.Go(ctx, check.Panicking("task")).Wait()
@@ -137,7 +137,7 @@ func TestPoolHostileHooks(t *testing.T) {
 		}
 	}
 	check.Bubble(t, "a TaskStart that returns no context", func(t *testing.T) {
-		p := pool.New("p", 1, 0)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 0})
 		defer check.Shutdown(t, p)
 		hook := &tick.Hook{TaskStart: func(context.Context, tick.TaskInfo) context.Context { return nil }}
 		_, err := p.Go(tick.WithHook(t.Context(), hook), func(ctx context.Context) (int, error) { return 1, ctx.Err() }).Wait()
@@ -148,7 +148,7 @@ func TestPoolHostileHooks(t *testing.T) {
 func TestPoolCallsItself(t *testing.T) {
 	check.Bubble(t, "Go on a full pool waits until Shutdown, and then both end", func(t *testing.T) {
 		for queue := range 3 {
-			p := pool.New("p", 1, pool.Queue(queue))
+			p := pool.New("p", pool.Policy{Workers: 1, Queue: queue})
 			var inner error
 			outer := p.Go(t.Context(), func(ctx context.Context) (int, error) {
 				for range queue {
@@ -167,7 +167,7 @@ func TestPoolCallsItself(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "a task that waits for its own queue ends with its context", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		_, err := p.Go(ctx, func(ctx context.Context) (int, error) { return p.Go(ctx, check.Value(1)).WaitContext(ctx) }).Wait()
@@ -175,7 +175,7 @@ func TestPoolCallsItself(t *testing.T) {
 		check.Shutdown(t, p)
 	})
 	check.Bubble(t, "TryGo never waits", func(t *testing.T) {
-		p := pool.New("p", 1, 0)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 0})
 		defer check.Shutdown(t, p)
 		_, err := p.Go(t.Context(), func(ctx context.Context) (int, error) { _, err := p.TryGo(ctx, check.Value(1)); return 0, err }).Wait()
 		check.Is(t, err, pool.ErrFull)
@@ -203,7 +203,7 @@ func TestPoolOddContexts(t *testing.T) {
 	newOdd := func() *odd { return &odd{Context: context.Background(), done: make(chan struct{})} }
 	check.Bubble(t, "a type of the user ends a task at each moment", func(t *testing.T) {
 		for _, moment := range []string{"before", "waits", "queued", "running"} {
-			p := pool.New("p", 1, 1)
+			p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 			release := make(chan struct{})
 			block := func(context.Context) (int, error) { <-release; return 0, nil }
 			if moment != "running" {
@@ -234,7 +234,7 @@ func TestPoolOddContexts(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "a cause arrives in the task and in its error", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		ctx, cancel := context.WithCancelCause(t.Context())
 		task := p.Go(ctx, func(ctx context.Context) (int, error) { <-ctx.Done(); return 0, context.Cause(ctx) })
@@ -249,7 +249,7 @@ func TestPoolOddContexts(t *testing.T) {
 		check.Is(t, err, tick.ErrNotStarted)
 	})
 	check.Bubble(t, "a deadline arrives, also one that has passed", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
@@ -265,7 +265,7 @@ func TestPoolOddContexts(t *testing.T) {
 		check.Is(t, err, context.DeadlineExceeded)
 	})
 	check.Bubble(t, "a nil context panics in the caller, and the pool goes on", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		check.Panics(t, func() { p.Go(nil, check.Value(1)) }) //nolint:staticcheck // this is the test
 		_, err := p.Go(t.Context(), check.Value(1)).Wait()
@@ -273,7 +273,7 @@ func TestPoolOddContexts(t *testing.T) {
 	})
 	check.Bubble(t, "a task sees the cancel of the pool in a context below its own", func(t *testing.T) {
 		for _, parent := range []context.Context{context.Background(), t.Context(), newOdd()} {
-			p := pool.New("p", 1, 1)
+			p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 			task := p.Go(parent, func(ctx context.Context) (int, error) {
 				child, cancel := context.WithTimeout(ctx, time.Hour)
 				defer cancel()
@@ -292,7 +292,7 @@ func TestPoolOddContexts(t *testing.T) {
 
 func TestPoolExtremeSettings(t *testing.T) {
 	check.Bubble(t, "many workers and a large queue", func(t *testing.T) {
-		p := pool.New("p", 2000, 1<<16)
+		p := pool.New("p", pool.Policy{Workers: 2000, Queue: 1 << 16})
 		start := time.Now()
 		for range 4000 {
 			p.Go(t.Context(), check.After(time.Second))
@@ -302,7 +302,7 @@ func TestPoolExtremeSettings(t *testing.T) {
 		statsWant(t, p, pool.Stats{Completed: 4000})
 	})
 	check.Bubble(t, "the largest queue needs no memory", func(t *testing.T) {
-		p := pool.New("p", 1, math.MaxInt)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: math.MaxInt})
 		for range 1000 {
 			_, err := p.TryGo(t.Context(), check.Value(1))
 			check.Nil(t, err)
@@ -311,16 +311,16 @@ func TestPoolExtremeSettings(t *testing.T) {
 		statsWant(t, p, pool.Stats{Completed: 1000})
 	})
 	// Such a setting cannot work, so it must panic at the call.
-	check.Panics(t, func() { pool.New("p", math.MaxInt, 1) })
-	check.Panics(t, func() { pool.New("p", math.MinInt, 1) })
-	check.Panics(t, func() { pool.New("p", 1, math.MinInt) })
+	check.Panics(t, func() { pool.New("p", pool.Policy{Workers: math.MaxInt, Queue: 1}) })
+	check.Panics(t, func() { pool.New("p", pool.Policy{Workers: math.MinInt, Queue: 1}) })
+	check.Panics(t, func() { pool.New("p", pool.Policy{Workers: 1, Queue: math.MinInt}) })
 }
 
 // TestPoolManyShutdowns calls Shutdown often at the same time. All calls must agree.
 func TestPoolManyShutdowns(t *testing.T) {
 	for _, cut := range []bool{false, true} {
 		check.Bubble(t, fmt.Sprintf("cut %v", cut), func(t *testing.T) {
-			p := pool.New("p", 3, 3)
+			p := pool.New("p", pool.Policy{Workers: 3, Queue: 3})
 			for range 5 {
 				p.Go(t.Context(), func(ctx context.Context) (int, error) {
 					select {
@@ -362,7 +362,7 @@ func TestPoolStress(t *testing.T) {
 	ends := endings()
 	for range 60 {
 		workers, queue := 1+rand.IntN(4), rand.IntN(4)
-		p := pool.New("p", pool.Workers(workers), pool.Queue(queue))
+		p := pool.New("p", pool.Policy{Workers: workers, Queue: queue})
 		var running, ran, good atomic.Int64
 		var wg sync.WaitGroup
 		for range 8 {
@@ -430,7 +430,7 @@ func (c *hookedCtx) Done() <-chan struct{} { c.onDone(); return c.Context.Done()
 
 func TestPoolShutdownBetweenLookAndStart(t *testing.T) {
 	check.Bubble(t, "still cancels the task", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		synctest.Wait()
 		stop, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
@@ -461,7 +461,7 @@ func TestPoolShutdownBetweenLookAndStart(t *testing.T) {
 
 func TestPoolReleasesWhatATaskUsed(t *testing.T) {
 	t.Run("the context of a task ends with it", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		own, err := p.Go(t.Context(), func(ctx context.Context) (context.Context, error) { return ctx, ctx.Err() }).Wait()
 		check.Nil(t, err)
@@ -469,7 +469,7 @@ func TestPoolReleasesWhatATaskUsed(t *testing.T) {
 	})
 	t.Run("a task that is kept does not keep its function and its context", func(t *testing.T) {
 		type key struct{}
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		var freed atomic.Int64
 		big := func() *[1 << 16]byte {

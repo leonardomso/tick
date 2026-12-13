@@ -18,7 +18,7 @@ import (
 
 func TestPool(t *testing.T) {
 	check.Bubble(t, "runs typed tasks on its workers", func(t *testing.T) {
-		p := pool.New("p", 2, 10)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 10})
 		defer check.Shutdown(t, p)
 		start := time.Now()
 		n := p.Go(t.Context(), func(context.Context) (int, error) { time.Sleep(time.Second); return 1, nil })
@@ -35,7 +35,7 @@ func TestPool(t *testing.T) {
 	})
 
 	check.Bubble(t, "full: TryGo refuses, Go waits or is canceled", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		p.Go(t.Context(), check.After(10*time.Second))
 		synctest.Wait()
@@ -64,7 +64,7 @@ func TestPool(t *testing.T) {
 	})
 
 	check.Bubble(t, "a task canceled in the queue never runs", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		p.Go(t.Context(), check.After(time.Second))
 		ctx, cancel := context.WithCancel(t.Context())
@@ -77,7 +77,7 @@ func TestPool(t *testing.T) {
 
 	check.Bubble(t, "the caller cancels a running task, and its values arrive", func(t *testing.T) {
 		type key struct{}
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), key{}, "v"))
 		read := func(ctx context.Context) (any, error) { return ctx.Value(key{}), nil }
@@ -96,7 +96,7 @@ func TestPool(t *testing.T) {
 
 	check.Bubble(t, "reports a panic of an ignored task, and goes on", func(t *testing.T) {
 		var r check.Reports
-		p := pool.New("p", 1, 5)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 5})
 		defer check.Shutdown(t, p)
 		ctx := tick.WithHook(t.Context(), r.Hook())
 		p.Go(ctx, check.Panicking("p"))
@@ -108,7 +108,7 @@ func TestPool(t *testing.T) {
 	})
 
 	check.Bubble(t, "replaces a worker after Goexit", func(t *testing.T) {
-		p := pool.New("p", 1, 5)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 5})
 		defer check.Shutdown(t, p)
 		_, err := p.Go(t.Context(), func(context.Context) (int, error) { runtime.Goexit(); return 0, nil }).Wait()
 		check.Is(t, err, tick.ErrGoexit)
@@ -116,13 +116,13 @@ func TestPool(t *testing.T) {
 		check.Nil(t, err)
 	})
 
-	check.Panics(t, func() { pool.New("p", 0, 1) })
-	check.Panics(t, func() { pool.New("p", 1, -1) })
+	check.Panics(t, func() { pool.New("p", pool.Policy{Workers: 0, Queue: 1}) })
+	check.Panics(t, func() { pool.New("p", pool.Policy{Workers: 1, Queue: -1}) })
 }
 
 func TestPoolShutdown(t *testing.T) {
 	check.Bubble(t, "drains the queue and refuses new tasks", func(t *testing.T) {
-		p := pool.New("p", 1, 5)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 5})
 		var ran atomic.Int64
 		for range 5 {
 			p.Go(t.Context(), func(context.Context) (check.None, error) {
@@ -143,7 +143,7 @@ func TestPoolShutdown(t *testing.T) {
 	})
 
 	check.Bubble(t, "frees a caller that waits for room", func(t *testing.T) {
-		p := pool.New("p", 1, 0)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 0})
 		synctest.Wait()
 		p.Go(t.Context(), check.After(time.Minute))
 		go func() {
@@ -157,7 +157,7 @@ func TestPoolShutdown(t *testing.T) {
 	})
 
 	check.Bubble(t, "cancels what is left when its context ends", func(t *testing.T) {
-		p := pool.New("p", 2, 5)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 5})
 		var causes [2]error
 		for i, ctx := range []context.Context{t.Context(), context.Background()} { // with and without a Done channel
 			p.Go(ctx, func(ctx context.Context) (check.None, error) {
@@ -185,7 +185,7 @@ func TestPoolShutdown(t *testing.T) {
 
 	check.Bubble(t, "loses no task to a race with Go", func(t *testing.T) {
 		for i := range 300 {
-			p := pool.New("p", 3, pool.Queue(i%4))
+			p := pool.New("p", pool.Policy{Workers: 3, Queue: i % 4})
 			var ran, accepted atomic.Int64
 			var wg sync.WaitGroup
 			for range 8 {
@@ -225,7 +225,7 @@ func TestPoolShutdownCutsOneTask(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			time.AfterFunc(time.Second, cancel)
 			for _, parent := range []context.Context{t.Context(), context.Background()} { // with and without a Done channel
-				p := pool.New("p", 1, 1)
+				p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 				p.Go(parent, func(ctx context.Context) (int, error) { <-ctx.Done(); return tt.f(ctx) })
 				synctest.Wait()
 				err := p.Shutdown(ctx)
@@ -256,7 +256,7 @@ func TestPoolCauseOfDetachedContext(t *testing.T) {
 	type key struct{}
 	check.Bubble(t, "is the one of the pool, and not of the request", func(t *testing.T) {
 		request, end := context.WithCancelCause(context.WithValue(t.Context(), key{}, "v"))
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		task := p.Go(detached{request}, func(ctx context.Context) (any, error) {
 			if err := context.Cause(ctx); err != nil {
 				t.Errorf("the cause before the end is %v", err)
@@ -284,7 +284,7 @@ func TestPoolCauseOfDetachedContext(t *testing.T) {
 func TestPanicInPanicked(t *testing.T) {
 	l := check.CaptureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
 		ctx := tick.WithHook(t.Context(), &tick.Hook{Panicked: func(context.Context, *tick.PanicError) { panic("hook") }})
 		task, err := p.TryGo(ctx, check.Panicking("task"))
@@ -304,7 +304,10 @@ func ExamplePool() {
 	}
 
 	// When the program starts:
-	workers := pool.New("callbacks", pool.Workers(8), pool.Queue(1000))
+	workers := pool.New("callbacks", pool.Policy{
+		Workers: 8,
+		Queue:   1000,
+	})
 
 	// In a request:
 	task := workers.Go(ctx, sendCallback)
@@ -324,7 +327,10 @@ func ExamplePool() {
 
 func ExamplePool_Stats() {
 	ctx := context.Background()
-	workers := pool.New("callbacks", pool.Workers(8), pool.Queue(1000))
+	workers := pool.New("callbacks", pool.Policy{
+		Workers: 8,
+		Queue:   1000,
+	})
 	sendCallback := func(context.Context) (string, error) {
 		return "sent", nil
 	}
@@ -343,7 +349,10 @@ func ExamplePool_Stats() {
 
 func ExamplePool_TryGo() {
 	ctx := context.Background()
-	workers := pool.New("callbacks", pool.Workers(1), pool.Queue(0))
+	workers := pool.New("callbacks", pool.Policy{
+		Workers: 1,
+		Queue:   0,
+	})
 	started, release := make(chan struct{}), make(chan struct{})
 	workers.Go(ctx, func(context.Context) (string, error) {
 		close(started)

@@ -59,20 +59,20 @@ func (s *service) trouble(ctx context.Context) (int, error) {
 
 func startService() *service {
 	s := &service{}
-	s.pool = pool.New("pool", pool.Workers(1+rand.IntN(8)), pool.Queue(rand.IntN(32)))
+	s.pool = pool.New("pool", pool.Policy{Workers: 1 + rand.IntN(8), Queue: rand.IntN(32)})
 	s.batcher = batch.New("batch", func(ctx context.Context, items []int) ([]int, error) {
 		_, err := s.trouble(ctx)
 		return slices.Clone(items), err
-	}, batch.MaxSize(1+rand.IntN(8)), batch.MaxWait(time.Duration(rand.IntN(200))*time.Microsecond), tick.Limit(1+rand.IntN(4)))
+	}, batch.Policy{MaxSize: 1 + rand.IntN(8), MaxWait: time.Duration(rand.IntN(200)) * time.Microsecond, Limit: tick.Limit(1 + rand.IntN(4))})
 	s.share = share.New("share", func(ctx context.Context, key int) (int, error) {
 		_, err := s.trouble(ctx)
 		return key, err
 	})
 	breaker := guard.NewBreaker(guard.BreakerPolicy{Failures: 3, Cooldown: time.Millisecond})
-	limiter := guard.NewRateLimiter(10_000, 10*time.Millisecond, 100)
+	limiter := guard.NewRateLimiter(guard.RatePolicy{Count: 10_000, Per: 10 * time.Millisecond, Burst: 100})
 	call := limiter.Wrap(guard.Timeout(5*time.Millisecond, s.trouble))
 	call = breaker.Wrap(guard.Hedge(200*time.Microsecond, 2, call))
-	s.guarded = guard.Retry(guard.RetryPolicy{Attempts: 3, Backoff: tick.Backoff{Max: time.Millisecond}}, call)
+	s.guarded = guard.Retry(guard.RetryPolicy{Attempts: 3, Backoff: tick.Backoff{Min: time.Microsecond, Max: time.Millisecond}}, call)
 	return s
 }
 

@@ -507,7 +507,7 @@ func TestBreakerTrialThatNeverRan(t *testing.T) {
 
 func TestBreakerIgnoresWorkThatNeverRan(t *testing.T) {
 	check.Bubble(t, "such as a refusal of a rate limiter", func(t *testing.T) {
-		limiter := guard.NewRateLimiter(1, time.Hour, 1)
+		limiter := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Hour, Burst: 1})
 		breaker := guard.NewBreaker(guard.BreakerPolicy{Failures: 1, Cooldown: time.Hour})
 		call := breaker.Wrap(guard.Timeout(time.Second, limiter.Wrap(check.Value(1))))
 		_, err := call(t.Context())

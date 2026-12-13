@@ -26,15 +26,15 @@ func limiterWait(t *testing.T, r *guard.RateLimiter, start time.Time) time.Durat
 }
 
 func TestRateLimiterMisuse(t *testing.T) {
-	check.Panics(t, func() { guard.NewRateLimiter(0, time.Second, 1) })
-	check.Panics(t, func() { guard.NewRateLimiter(1, 0, 1) })
-	check.Panics(t, func() { guard.NewRateLimiter(1, time.Second, 0) })
-	check.Panics(t, func() { guard.NewRateLimiter(-1, time.Second, 1) })
+	check.Panics(t, func() { guard.NewRateLimiter(guard.RatePolicy{Count: 0, Per: time.Second, Burst: 1}) })
+	check.Panics(t, func() { guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: 0, Burst: 1}) })
+	check.Panics(t, func() { guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 0}) })
+	check.Panics(t, func() { guard.NewRateLimiter(guard.RatePolicy{Count: -1, Per: time.Second, Burst: 1}) })
 }
 
 func TestRateLimiterSpreadsStarts(t *testing.T) {
 	check.Bubble(t, "even", func(t *testing.T) {
-		r := guard.NewRateLimiter(10, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 10, Per: time.Second, Burst: 1})
 		start := time.Now()
 		for i := range 5 {
 			if got, want := limiterWait(t, r, start), time.Duration(i)*100*time.Millisecond; got != want {
@@ -46,7 +46,7 @@ func TestRateLimiterSpreadsStarts(t *testing.T) {
 
 func TestRateLimiterBurst(t *testing.T) {
 	check.Bubble(t, "burst then spread", func(t *testing.T) {
-		r := guard.NewRateLimiter(10, time.Second, 3)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 10, Per: time.Second, Burst: 3})
 		start := time.Now()
 		for i := range 3 {
 			if got := limiterWait(t, r, start); got != 0 {
@@ -60,7 +60,7 @@ func TestRateLimiterBurst(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "quiet time refills but never past the burst", func(t *testing.T) {
-		r := guard.NewRateLimiter(10, time.Second, 3)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 10, Per: time.Second, Burst: 3})
 		for range 3 {
 			check.Nil(t, r.Wait(context.Background()))
 		}
@@ -81,7 +81,7 @@ func TestRateLimiterBurst(t *testing.T) {
 func TestRateLimiterLongRun(t *testing.T) {
 	check.Bubble(t, "seven in a second for ten hours", func(t *testing.T) {
 		const count, hours = 7, 10
-		r := guard.NewRateLimiter(count, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: count, Per: time.Second, Burst: 1})
 		start := time.Now()
 		total := count * hours * 3600
 		for i := range total {
@@ -96,7 +96,7 @@ func TestRateLimiterLongRun(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "three in seven seconds with a burst", func(t *testing.T) {
-		r := guard.NewRateLimiter(3, 7*time.Second, 2)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 3, Per: 7 * time.Second, Burst: 2})
 		start := time.Now()
 		const periods = 20000
 		var last time.Duration
@@ -115,7 +115,7 @@ func TestRateLimiterLongRun(t *testing.T) {
 func TestRateLimiterExtremeSettings(t *testing.T) {
 	check.Bubble(t, "one in a year", func(t *testing.T) {
 		const year = 365 * 24 * time.Hour
-		r := guard.NewRateLimiter(1, year, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: year, Burst: 1})
 		start := time.Now()
 		for i := range 4 {
 			if got, want := limiterWait(t, r, start), time.Duration(i)*year; got != want {
@@ -124,7 +124,7 @@ func TestRateLimiterExtremeSettings(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "a billion in a second", func(t *testing.T) {
-		r := guard.NewRateLimiter(1_000_000_000, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1_000_000_000, Per: time.Second, Burst: 1})
 		start := time.Now()
 		for i := range 1000 {
 			if got, want := limiterWait(t, r, start), time.Duration(i); got != want {
@@ -133,7 +133,7 @@ func TestRateLimiterExtremeSettings(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "more than a start in each nanosecond", func(t *testing.T) {
-		r := guard.NewRateLimiter(math.MaxInt, time.Nanosecond, 1)
+		r := guard.NewRateLimiterForTest(guard.RatePolicy{Count: math.MaxInt, Per: time.Nanosecond, Burst: 1})
 		start := time.Now()
 		for range 1000 {
 			if got := limiterWait(t, r, start); got != 0 {
@@ -142,13 +142,13 @@ func TestRateLimiterExtremeSettings(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "largest values", func(t *testing.T) {
-		r := guard.NewRateLimiter(math.MaxInt, time.Duration(math.MaxInt64), math.MaxInt)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: math.MaxInt, Per: time.Duration(math.MaxInt64), Burst: math.MaxInt})
 		for range 100 {
 			check.Nil(t, r.Wait(context.Background()))
 		}
 		// The next turn is a whole period away at most; it must not be in the
 		// past because of an overflow.
-		r = guard.NewRateLimiter(1, time.Duration(math.MaxInt64), 1)
+		r = guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Duration(math.MaxInt64), Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
@@ -157,7 +157,7 @@ func TestRateLimiterExtremeSettings(t *testing.T) {
 		check.Is(t, err, tick.ErrNotStarted)
 	})
 	check.Bubble(t, "huge burst", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Hour, math.MaxInt)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Hour, Burst: math.MaxInt})
 		start := time.Now()
 		for range 1000 {
 			if got := limiterWait(t, r, start); got != 0 {
@@ -169,7 +169,7 @@ func TestRateLimiterExtremeSettings(t *testing.T) {
 
 func TestRateLimiterServesInOrder(t *testing.T) {
 	check.Bubble(t, "order of arrival", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		var mu sync.Mutex
 		var order []int
@@ -197,7 +197,7 @@ func TestRateLimiterServesInOrder(t *testing.T) {
 
 func TestRateLimiterDeadline(t *testing.T) {
 	check.Bubble(t, "fails at once when the turn is after the deadline", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Minute, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Minute, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -211,7 +211,7 @@ func TestRateLimiterDeadline(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "waits when the turn is before the deadline", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Minute, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Minute, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -220,7 +220,7 @@ func TestRateLimiterDeadline(t *testing.T) {
 		check.Elapsed(t, start, time.Minute)
 	})
 	check.Bubble(t, "a failed caller takes no turn", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Minute, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Minute, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		for range 5 {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -232,7 +232,7 @@ func TestRateLimiterDeadline(t *testing.T) {
 		check.Elapsed(t, start, time.Minute)
 	})
 	check.Bubble(t, "counts the callers that wait ahead", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Minute, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Minute, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		var wg sync.WaitGroup
 		for range 2 {
@@ -255,7 +255,7 @@ func TestRateLimiterDeadline(t *testing.T) {
 
 func TestRateLimiterCancel(t *testing.T) {
 	check.Bubble(t, "a canceled caller gives its turn back", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		start := time.Now()
 		var mu sync.Mutex
@@ -290,7 +290,7 @@ func TestRateLimiterCancel(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "the first in the queue cancels", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		start := time.Now()
 		ctxA, cancelA := context.WithCancel(context.Background())
@@ -308,7 +308,7 @@ func TestRateLimiterCancel(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "the error has the context and its cause", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Hour, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Hour, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		cause := errors.New("shutting down")
 		ctx, cancel := context.WithCancelCause(context.Background())
@@ -322,7 +322,7 @@ func TestRateLimiterCancel(t *testing.T) {
 		check.Is(t, err, cause)
 	})
 	check.Bubble(t, "a context that has ended takes no turn", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Minute, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Minute, Burst: 1})
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		err := r.Wait(ctx)
@@ -333,7 +333,7 @@ func TestRateLimiterCancel(t *testing.T) {
 		check.Elapsed(t, start, 0)
 	})
 	check.Bubble(t, "a waiter in the middle cancels while the first is timing", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		ctxs := make([]context.CancelFunc, 3)
 		var wg sync.WaitGroup
@@ -356,7 +356,7 @@ func TestRateLimiterCancel(t *testing.T) {
 
 func TestRateLimiterWrap(t *testing.T) {
 	check.Bubble(t, "waits, then calls", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 		f := r.Wrap(func(context.Context) (int, error) { return 7, nil })
 		start := time.Now()
 		for i := range 3 {
@@ -369,7 +369,7 @@ func TestRateLimiterWrap(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "shares the limiter between tasks", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 		a := r.Wrap(check.Value("a"))
 		b := r.Wrap(check.Value(2))
 		start := time.Now()
@@ -380,7 +380,7 @@ func TestRateLimiterWrap(t *testing.T) {
 		check.Elapsed(t, start, time.Second)
 	})
 	check.Bubble(t, "does not call f when the wait fails", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Hour, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Hour, Burst: 1})
 		check.Nil(t, r.Wait(context.Background()))
 		called := false
 		f := r.Wrap(func(context.Context) (int, error) { called = true; return 1, nil })
@@ -394,10 +394,10 @@ func TestRateLimiterWrap(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "each attempt of Retry takes a turn", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 		var times []time.Duration
 		start := time.Now()
-		f := guard.Retry(guard.RetryPolicy{Attempts: 4}, r.Wrap(func(context.Context) (int, error) {
+		f := guard.Retry(guard.RetryPolicy{Attempts: 4, Backoff: soon()}, r.Wrap(func(context.Context) (int, error) {
 			times = append(times, time.Since(start))
 			return 0, check.ErrBoom
 		}))
@@ -415,7 +415,7 @@ func TestRateLimiterFreeTurnDoesNotAllocate(t *testing.T) {
 	if trace.On {
 		t.Skip("the trace allocates")
 	}
-	r := guard.NewRateLimiter(1, time.Hour, math.MaxInt32)
+	r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Hour, Burst: math.MaxInt32})
 	ctx := context.Background()
 	if n := testing.AllocsPerRun(1000, func() { _ = r.Wait(ctx) }); n != 0 {
 		t.Fatalf("Wait allocates %v times on a free turn, want 0", n)
@@ -428,7 +428,7 @@ func TestRateLimiterFreeTurnDoesNotAllocate(t *testing.T) {
 
 func TestRateLimiterRace(t *testing.T) {
 	check.Bubble(t, "mixed outcomes", func(t *testing.T) {
-		r := guard.NewRateLimiter(50, time.Second, 4)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 50, Per: time.Second, Burst: 4})
 		ctx, cancel := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
 		var mu sync.Mutex
@@ -490,7 +490,7 @@ func TestRateLimiterRace(t *testing.T) {
 
 func TestRateLimiterNewCallerDoesNotJumpTheQueue(t *testing.T) {
 	check.Bubble(t, "even if a turn is free at that moment", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 		check.Nil(t, r.Wait(t.Context()))
 		var mu sync.Mutex
 		var order []int
@@ -516,7 +516,7 @@ func TestRateLimiterNewCallerDoesNotJumpTheQueue(t *testing.T) {
 
 func TestRateLimiterDoesNotDrift(t *testing.T) {
 	check.Bubble(t, "each start is the exact time, rounded down", func(t *testing.T) {
-		r := guard.NewRateLimiter(3, 10*time.Nanosecond, 1)
+		r := guard.NewRateLimiterForTest(guard.RatePolicy{Count: 3, Per: 10, Burst: 1})
 		start := time.Now()
 		for i := range 100 {
 			check.Nil(t, r.Wait(t.Context()))
@@ -556,7 +556,7 @@ func TestRateLimiterBurstLongerThanTheClock(t *testing.T) {
 		{1, time.Hour, 3_000_000}, // the burst is worth 342 years
 	} {
 		check.Bubble(t, fmt.Sprintf("%d in %v, %d at once", c.count, c.per, c.burst), func(t *testing.T) {
-			r := guard.NewRateLimiter(c.count, c.per, c.burst)
+			r := guard.NewRateLimiter(guard.RatePolicy{Count: c.count, Per: c.per, Burst: c.burst})
 			if got := startsNow(t, r, c.burst+100); got != c.burst {
 				t.Fatalf("%d starts at once, want %d", got, c.burst)
 			}
@@ -565,7 +565,11 @@ func TestRateLimiterBurstLongerThanTheClock(t *testing.T) {
 }
 
 func ExampleRateLimiter_Wait() {
-	limiter := guard.NewRateLimiter(100, time.Second, 1)
+	limiter := guard.NewRateLimiter(guard.RatePolicy{
+		Count: 100,
+		Per:   time.Second,
+		Burst: 1,
+	})
 
 	readPages := func(ctx context.Context) error {
 		for page := range 3 {
@@ -592,7 +596,11 @@ func ExampleRateLimiter() {
 	}
 
 	// 100 calls in each second, spread evenly.
-	limiter := guard.NewRateLimiter(100, time.Second, 1)
+	limiter := guard.NewRateLimiter(guard.RatePolicy{
+		Count: 100,
+		Per:   time.Second,
+		Burst: 1,
+	})
 	sendInTurn := limiter.Wrap(send)
 
 	answer, err := sendInTurn(ctx)

@@ -131,7 +131,8 @@ type PanicError = core.PanicError
 // half, so that many callers do not retry at the same moment.
 //
 // Min and Max are of type [time.Duration]. A Min of 0 means no wait, and a Max
-// of 0 means no maximum.
+// of 0 means no maximum. A function that gets a Backoff panics if one of them is
+// above 0 and below 1us, because such a number has no unit.
 type Backoff = core.Backoff
 
 var (
@@ -538,7 +539,8 @@ type RestartPolicy struct {
 // for it. Loop does not wait between calls, so f must block until it has work.
 // The [Hook] sees each call of f as a task.
 //
-// Loop panics if policy.MaxPanics is below 0.
+// Loop panics if policy.MaxPanics is below 0. It also panics if a time in policy is
+// above 0 and below 1us, because such a number has no unit.
 func Loop(g *Group, name string, policy RestartPolicy, f func(context.Context) error) {
 	loop.Run(g.engine(), name, loop.Policy(policy), f)
 }
@@ -554,7 +556,7 @@ func Loop(g *Group, name string, policy RestartPolicy, f func(context.Context) e
 // Everything else is the same as for [Loop]: ErrStop, a cancel, other errors,
 // the count of panics, the reports, and the slot of the group.
 //
-// Every panics if interval is 0 or below, or if policy.MaxPanics is below 0.
+// Every panics if interval is below 1us, and if [Loop] would panic with policy.
 func Every(g *Group, name string, interval time.Duration, policy RestartPolicy, f func(context.Context) error) {
 	loop.Every(g.engine(), name, interval, loop.Policy(policy), f)
 }

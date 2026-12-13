@@ -43,7 +43,7 @@ func (o *order) want(t *testing.T, want ...string) {
 func TestPoolOrder(t *testing.T) {
 	check.Bubble(t, "the queue and the callers are served in order, without those who left", func(t *testing.T) {
 		for queue := range 3 {
-			p := pool.New("p", 1, pool.Queue(queue))
+			p := pool.New("p", pool.Policy{Workers: 1, Queue: queue})
 			var o order
 			var want []string
 			leave := func() {}
@@ -66,7 +66,7 @@ func TestPoolOrder(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "a queue that grows stays in order", func(t *testing.T) {
-		p := pool.New("p", 1, 1000)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1000})
 		var o order
 		want := make([]string, 500)
 		for i := range want {
@@ -79,7 +79,7 @@ func TestPoolOrder(t *testing.T) {
 		o.want(t, want...)
 	})
 	check.Bubble(t, "the last and the first caller can leave", func(t *testing.T) {
-		p := pool.New("p", 1, 0)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 0})
 		var o order
 		p.Go(t.Context(), o.task("running", time.Second))
 		short, cancel := context.WithTimeout(t.Context(), time.Millisecond)
@@ -103,7 +103,7 @@ func TestPoolOrder(t *testing.T) {
 	})
 	check.Bubble(t, "a worker is free from the start", func(t *testing.T) {
 		for range 100 {
-			p := pool.New("p", 2, 0)
+			p := pool.New("p", pool.Policy{Workers: 2, Queue: 0})
 			for range 2 {
 				_, err := p.TryGo(t.Context(), check.After(time.Second))
 				check.Nil(t, err)
@@ -116,7 +116,7 @@ func TestPoolOrder(t *testing.T) {
 	check.Bubble(t, "each task gets a worker, also if the others never end", func(t *testing.T) {
 		// The tiny tasks first, because the pool wakes fewer workers after them.
 		for range 50 {
-			p := pool.New("p", 8, 64)
+			p := pool.New("p", pool.Policy{Workers: 8, Queue: 64})
 			for range 20 {
 				p.Go(t.Context(), check.Value(1))
 			}

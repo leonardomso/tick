@@ -26,7 +26,7 @@ type BreakerPolicy struct {
 	// must be at least 1.
 	Failures int
 	// Cooldown is how long the breaker stays open before it lets one trial
-	// call pass. It must be above 0.
+	// call pass. It must be at least 1us.
 	Cooldown time.Duration
 	// FailIf reports whether an error counts as a failure. If it is nil, every
 	// error does. If it returns false, the call counts as a success, because
@@ -82,7 +82,7 @@ type Breaker struct {
 }
 
 // NewBreaker returns a closed breaker. It panics if policy.Failures is below 1
-// or policy.Cooldown is not above 0.
+// or policy.Cooldown is below 1us.
 func NewBreaker(policy BreakerPolicy) *Breaker {
 	if policy.Failures < 1 {
 		panic(fmt.Sprintf("tick: BreakerPolicy.Failures must be at least 1, got %d", policy.Failures))
@@ -90,6 +90,7 @@ func NewBreaker(policy BreakerPolicy) *Breaker {
 	if policy.Cooldown <= 0 {
 		panic(fmt.Sprintf("tick: BreakerPolicy.Cooldown must be above 0, got %v", policy.Cooldown))
 	}
+	core.CheckTime("BreakerPolicy.Cooldown", policy.Cooldown)
 	b := &Breaker{policy: policy}
 	b.calm.Store(1)
 	return b

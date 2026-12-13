@@ -42,7 +42,7 @@ func TestStuck(t *testing.T) {
 		stuck, other := check.NewStuck(), check.NewStuck()
 		late := other.Hook()
 		late.StuckAfter = 20 * time.Second
-		b := batch.New("save", f, 1, 0, 8)
+		b := batch.New("save", f, batch.Policy{MaxSize: 1, Limit: 8})
 		do(t, b, stuck.Hook(), time.Millisecond, time.Hour, -1, 5*time.Second, time.Minute)
 		do(t, b, late, time.Hour, 15*time.Second)
 		do(t, b, nil, time.Hour)
@@ -57,7 +57,7 @@ func TestStuck(t *testing.T) {
 
 	check.Bubble(t, "not for a Shutdown that only waits", func(t *testing.T) {
 		stuck := check.NewStuck()
-		b := batch.New("save", f, 1, 0, 1)
+		b := batch.New("save", f, batch.Policy{MaxSize: 1, Limit: 1})
 		do(t, b, stuck.Hook(), time.Minute, time.Minute)
 		check.Shutdown(t, b)
 		stuck.Got(t)
@@ -70,7 +70,7 @@ func TestStuck(t *testing.T) {
 				runtime.Goexit()
 			}
 			return f(ctx, items)
-		}, 1, 0, 2)
+		}, batch.Policy{MaxSize: 1, Limit: 2})
 		do(t, b, stuck.Hook(), 0, time.Hour, 0, time.Minute)
 		check.Nil(t, b.Shutdown(after(time.Second)))
 		stuck.Got(t, "save at 11s", "save at 11s")
@@ -78,7 +78,7 @@ func TestStuck(t *testing.T) {
 	check.Bubble(t, "Stuck blocks, and Shutdown waits for it", func(t *testing.T) {
 		ended := false
 		hook := &tick.Hook{Stuck: func(context.Context, tick.TaskInfo) { time.Sleep(time.Hour); ended = true }}
-		b := batch.New("save", f, 1, 0, 1)
+		b := batch.New("save", f, batch.Policy{MaxSize: 1, Limit: 1})
 		do(t, b, hook, time.Minute)
 		check.Nil(t, b.Shutdown(after(time.Second)))
 		if !ended {
@@ -88,7 +88,7 @@ func TestStuck(t *testing.T) {
 
 	check.Bubble(t, "batches that ended in any order are forgotten", func(t *testing.T) {
 		stuck := check.NewStuck()
-		b := batch.New("save", f, 1, 0, 4)
+		b := batch.New("save", f, batch.Policy{MaxSize: 1, Limit: 4})
 		do(t, b, stuck.Hook(), 1*time.Second, 2*time.Second, time.Hour, 3*time.Second)
 		time.Sleep(4 * time.Second)
 		do(t, b, stuck.Hook(), time.Hour, time.Second, 2*time.Second)

@@ -25,7 +25,7 @@ A call over the network fails in different ways, and each way needs a different 
 | The service is down for minutes | [`Breaker`](#breaker) | Refuses calls for some time, so that the service can recover |
 | The service allows only some calls each second | [`RateLimiter`](#ratelimiter) | Makes each call wait for its turn |
 
-These five are wrappers. A wrapper takes a task and returns a task of the same type, `func(context.Context) (T, error)`. So you can put one wrapper around another.
+These five are wrappers. A wrapper takes a function and returns a function of the same type, `func(context.Context) (T, error)`. So you can put one wrapper around another.
 
 ## Put the wrappers in this order
 
@@ -74,7 +74,7 @@ answer, err := loadWithRetry(ctx)
 | Setting | Meaning |
 |---|---|
 | `Attempts` | The largest number of calls, with the first one. Minimum 1 |
-| `Backoff` | [The wait between calls](../README.md#choose-the-wait-between-attempts). Without it, there is no wait |
+| `Backoff` | [The wait between calls](../README.md#choose-the-wait-between-attempts). Its `Min` must be set if `Attempts` is above 1, because calls without a wait can overload the service |
 | `RetryIf` | Returns true if the error is worth another call. Without it, each error is |
 
 Some errors do not change, such as "not found". Another call only costs time. Tell `Retry` with `RetryIf`:
@@ -180,23 +180,27 @@ An API allows 100 calls each second. The call number 101 gets an error, or your 
 
 ```go
 // 100 calls in each second, spread evenly.
-limiter := guard.NewRateLimiter(100, time.Second, 1)
+limiter := guard.NewRateLimiter(guard.RatePolicy{
+	Count: 100,
+	Per:   time.Second,
+	Burst: 1,
+})
 sendInTurn := limiter.Wrap(send)
 
 answer, err := sendInTurn(ctx)
 ```
 
-| Argument | Meaning |
+| Setting | Meaning |
 |---|---|
-| `count` | The number of starts in each period. Minimum 1 |
-| `per` | The period, such as `time.Second` |
-| `burst` | The number of starts that can happen at once after a quiet time. 1 spreads the starts evenly. Minimum 1 |
+| `Count` | The number of starts in each period. Minimum 1 |
+| `Per` | The period, such as `time.Second` |
+| `Burst` | The number of starts that can happen at once after a quiet time. 1 spreads the starts evenly. Minimum 1 |
 
-The burst comes on top of the rate: at most `count + burst - 1` calls start in one period. For a strict quota, keep this sum within it.
+The burst comes on top of the rate: at most `Count + Burst - 1` calls start in one period. For a strict quota, keep this sum within it.
 
 ### Wait for a turn without a wrapper
 
-`Wrap` needs a task. In a loop you often have none. Then call `Wait` before each step:
+`Wrap` needs a function. In a loop you often have none. Then call `Wait` before each step:
 
 ```go
 for page := range 3 {
@@ -217,7 +221,7 @@ for page := range 3 {
 - It limits how often calls start. To limit how many run at the same time, use the limit of `tick.Run` or the workers of a pool.
 - It works in one process. Two copies of your program have two limiters.
 
-Reference: [`guard.NewRateLimiter`](https://pkg.go.dev/github.com/leonardomso/tick/guard#NewRateLimiter), [`guard.RateLimiter`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter), [`RateLimiter.Wrap`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter.Wrap), [`RateLimiter.Wait`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter.Wait)
+Reference: [`guard.NewRateLimiter`](https://pkg.go.dev/github.com/leonardomso/tick/guard#NewRateLimiter), [`guard.RatePolicy`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RatePolicy), [`guard.RateLimiter`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter), [`RateLimiter.Wrap`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter.Wrap), [`RateLimiter.Wait`](https://pkg.go.dev/github.com/leonardomso/tick/guard#RateLimiter.Wait)
 
 ## Errors
 
@@ -227,7 +231,7 @@ Reference: [`guard.NewRateLimiter`](https://pkg.go.dev/github.com/leonardomso/ti
 | [`tick.ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted) | Your function never ran, so it is safe to try again |
 | `context.DeadlineExceeded` | `Timeout` ended the call, or the turn of a rate limiter came too late |
 
-A setting that cannot work, such as 0 attempts or a nil function, panics when you create the wrapper.
+A setting that cannot work, such as 0 attempts or a nil function, panics when you create the wrapper. A time from 1 to 999 nanoseconds panics too, because its unit is missing: `Cooldown: 30` is 30 nanoseconds, and not 30 seconds.
 
 ## Read next
 

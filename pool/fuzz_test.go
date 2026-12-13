@@ -176,7 +176,7 @@ type shutdownCall struct {
 
 func runPoolProgram(t *testing.T, program []byte) {
 	m := &poolModel{workers: 1 + int(program[0]%3), queue: int(program[1] % 4)}
-	p := pool.New("p", pool.Workers(m.workers), pool.Queue(m.queue))
+	p := pool.New("p", pool.Policy{Workers: m.workers, Queue: m.queue})
 	var r check.Reports
 	base := tick.WithHook(context.Background(), r.Hook())
 	var calls []*shutdownCall

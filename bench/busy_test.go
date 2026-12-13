@@ -96,7 +96,7 @@ func BenchmarkBusy(b *testing.B) {
 			})
 		})
 		run("tick-pool-callers", func(b *testing.B) {
-			p := pool.New("work", 4, 1024)
+			p := pool.New("work", pool.Policy{Workers: 4, Queue: 1024})
 			callers(b, func() { _, _ = p.Go(context.Background(), task).Wait() })
 			_ = p.Shutdown(context.Background())
 		})

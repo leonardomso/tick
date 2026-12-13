@@ -35,6 +35,12 @@ func Delay(b Backoff, n int) time.Duration {
 	return d - rand.N(d/2+1) //nolint:gosec // only spreads the load
 }
 
+// CheckBackoff panics if a time of b has no unit. policy is the name of its policy.
+func CheckBackoff(policy string, b Backoff) {
+	CheckTime(policy+".Backoff.Min", b.Min)
+	CheckTime(policy+".Backoff.Max", b.Max)
+}
+
 // Sleep waits for d, and reports false if ctx ended.
 func Sleep(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {

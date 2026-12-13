@@ -21,7 +21,7 @@ import (
 
 func TestPoolKeys(t *testing.T) {
 	check.Bubble(t, "one key runs in order, and other keys at the same time", func(t *testing.T) {
-		p := pool.New("p", 3, 10)
+		p := pool.New("p", pool.Policy{Workers: 3, Queue: 10})
 		var o order
 		start := time.Now()
 		for _, name := range []string{"a1", "a2", "b1", "a3"} {
@@ -39,7 +39,7 @@ func TestPoolKeys(t *testing.T) {
 
 	check.Bubble(t, "a busy key holds back nobody, also with a full queue", func(t *testing.T) {
 		for queue := range 3 {
-			p := pool.New("p", 2, pool.Queue(queue))
+			p := pool.New("p", pool.Policy{Workers: 2, Queue: queue})
 			release := make(chan struct{})
 			block := func(context.Context) (int, error) { <-release; return 1, nil }
 			p.GoKey(t.Context(), "busy", block)
@@ -67,7 +67,7 @@ func TestPoolKeys(t *testing.T) {
 	})
 
 	check.Bubble(t, "a caller with a busy key lets the others go first, and then has its turn", func(t *testing.T) {
-		p := pool.New("p", 2, 0)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 0})
 		var o order
 		p.GoKey(t.Context(), "a", o.task("a1", 10*time.Second))
 		synctest.Wait()
@@ -85,7 +85,7 @@ func TestPoolKeys(t *testing.T) {
 	check.Bubble(t, "callers of one key are served in order, and can leave", func(t *testing.T) {
 		for queue := range 3 {
 			for leaves := range 6 {
-				p := pool.New("p", 2, pool.Queue(queue))
+				p := pool.New("p", pool.Policy{Workers: 2, Queue: queue})
 				var o order
 				var want []string
 				leave := func() {}
@@ -113,7 +113,7 @@ func TestPoolKeys(t *testing.T) {
 	})
 
 	check.Bubble(t, "a caller that leaves does not hide the next ones", func(t *testing.T) {
-		p := pool.New("p", 2, 0)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 0})
 		defer check.Shutdown(t, p)
 		p.GoKey(t.Context(), "a", check.After(time.Hour))
 		p.Go(t.Context(), check.After(time.Second))
@@ -131,7 +131,7 @@ func TestPoolKeys(t *testing.T) {
 	})
 
 	check.Bubble(t, "a caller runs when its key is free, also if another key has the only place", func(t *testing.T) {
-		p := pool.New("p", 3, 1)
+		p := pool.New("p", pool.Policy{Workers: 3, Queue: 1})
 		var o order
 		release := make(chan struct{})
 		p.GoKey(t.Context(), "b", func(context.Context) (int, error) { <-release; return 1, nil })
@@ -151,8 +151,8 @@ func TestPoolKeys(t *testing.T) {
 	})
 
 	check.Bubble(t, "the next task runs after each ending of the one before it", func(t *testing.T) {
-		for _, workers := range []pool.Workers{1, 3} {
-			p := pool.New("p", workers, 10)
+		for _, workers := range []int{1, 3} {
+			p := pool.New("p", pool.Policy{Workers: workers, Queue: 10})
 			var r check.Reports
 			ctx := tick.WithHook(t.Context(), r.Hook())
 			for _, end := range endings() {
@@ -168,7 +168,7 @@ func TestPoolKeys(t *testing.T) {
 	})
 
 	check.Bubble(t, "a cancel stops only its own task, in the queue and while it runs", func(t *testing.T) {
-		p := pool.New("p", 2, 10)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 10})
 		defer check.Shutdown(t, p)
 		ctx, cancel := context.WithCancel(t.Context())
 		running := p.GoKey(ctx, "k", check.UntilCanceled)
@@ -187,7 +187,7 @@ func TestPoolKeys(t *testing.T) {
 	})
 
 	check.Bubble(t, "a task can start a later one of its key, and waits for it only until its context ends", func(t *testing.T) {
-		p := pool.New("p", 2, 2)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 2})
 		defer check.Shutdown(t, p)
 		var later *tick.Task[int]
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -205,7 +205,7 @@ func TestPoolKeys(t *testing.T) {
 	})
 
 	check.Bubble(t, "refuses as Go and TryGo do", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		ended, cancel := context.WithCancel(t.Context())
 		cancel()
 		_, err := p.GoKey(ended, "k", check.Value(1)).Wait()
@@ -226,7 +226,7 @@ func TestPoolKeys(t *testing.T) {
 
 func TestPoolKeysShutdown(t *testing.T) {
 	check.Bubble(t, "finishes the tasks that wait for their key", func(t *testing.T) {
-		p := pool.New("p", 3, 10)
+		p := pool.New("p", pool.Policy{Workers: 3, Queue: 10})
 		var o order
 		start := time.Now()
 		for _, name := range []string{"a1", "a2", "a3", "b1", "b2"} {
@@ -237,7 +237,7 @@ func TestPoolKeysShutdown(t *testing.T) {
 		statsWant(t, p, pool.Stats{Completed: 5})
 	})
 	check.Bubble(t, "drops them when its context ends, and says so", func(t *testing.T) {
-		p := pool.New("p", 2, 10)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 10})
 		running := p.GoKey(t.Context(), "k", func(ctx context.Context) (int, error) { <-ctx.Done(); return 1, nil })
 		var dropped [3]*tick.Task[int]
 		for i := range dropped {
@@ -256,7 +256,7 @@ func TestPoolKeysShutdown(t *testing.T) {
 		statsWant(t, p, pool.Stats{Completed: 1})
 	})
 	check.Bubble(t, "refuses a caller who waits for a busy key", func(t *testing.T) {
-		p := pool.New("p", 2, 0)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 0})
 		p.GoKey(t.Context(), "k", check.After(time.Second))
 		result := make(chan error, 1)
 		go func() { _, err := p.GoKey(t.Context(), "k", check.Value(1)).Wait(); result <- err }()
@@ -269,13 +269,13 @@ func TestPoolKeysShutdown(t *testing.T) {
 // together reports whether tasks with the keys a and b run at the same time.
 func together[A, B comparable](t *testing.T, a A, b B) bool {
 	t.Helper()
-	p := pool.New("p", 2, 2)
+	p := pool.New("p", pool.Policy{Workers: 2, Queue: 2})
 	p.GoKey(t.Context(), a, check.After(time.Second))
 	p.GoKey(t.Context(), b, check.After(time.Second))
 	synctest.Wait()
 	running := p.Stats().Running
 	check.Shutdown(t, p)
-	try := pool.New("p", 2, 2) // and the same with TryGoKey
+	try := pool.New("p", pool.Policy{Workers: 2, Queue: 2}) // and the same with TryGoKey
 	_, errA := try.TryGoKey(t.Context(), a, check.After(time.Second))
 	_, errB := try.TryGoKey(t.Context(), b, check.After(time.Second))
 	check.Nil(t, errors.Join(errA, errB))
@@ -332,7 +332,7 @@ func TestPoolKeyTypes(t *testing.T) {
 		}
 	})
 	check.Bubble(t, "a key that cannot be compared panics in the caller, and the pool goes on", func(t *testing.T) {
-		p := pool.New("p", 2, 2)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 2})
 		p.GoKey(t.Context(), any("busy"), check.After(time.Second))
 		for _, key := range []any{[]int{1}, map[string]int{}, func() {}, pair{"a", []int{}}, [1]any{[]int{}}} {
 			check.Panics(t, func() { p.GoKey(t.Context(), key, check.Value(1)) })
@@ -360,7 +360,7 @@ func TestPoolForgetsKeys(t *testing.T) {
 			runtime.ReadMemStats(&m)
 			return m.HeapAlloc
 		}
-		p := pool.New("p", 4, 64)
+		p := pool.New("p", pool.Policy{Workers: 4, Queue: 64})
 		defer check.Shutdown(t, p)
 		use := func(n int) {
 			for i := range n {
@@ -384,7 +384,7 @@ func TestPoolForgetsKeys(t *testing.T) {
 	// garbage then. What use returns is kept.
 	freed := func(name string, use func(p *pool.Pool, v *[1 << 16]byte) any) {
 		t.Run(name, func(t *testing.T) {
-			p := pool.New("p", 1, 8)
+			p := pool.New("p", pool.Policy{Workers: 1, Queue: 8})
 			defer check.Shutdown(t, p)
 			var free atomic.Bool
 			start := func() any {
@@ -432,7 +432,7 @@ func TestPoolKeysStress(t *testing.T) {
 	ends := endings()
 	for range 100 {
 		workers, queue := 1+rand.IntN(4), rand.IntN(5)
-		p := pool.New("p", pool.Workers(workers), pool.Queue(queue))
+		p := pool.New("p", pool.Policy{Workers: workers, Queue: queue})
 		var running [keys]atomic.Int64
 		var last [keys][callers]int // written by the tasks, so the race detector checks the order too
 		var ran, good atomic.Int64
@@ -498,7 +498,10 @@ func TestPoolKeysStress(t *testing.T) {
 
 func ExamplePool_GoKey() {
 	ctx := context.Background()
-	workers := pool.New("events", pool.Workers(8), pool.Queue(1000))
+	workers := pool.New("events", pool.Policy{
+		Workers: 8,
+		Queue:   1000,
+	})
 
 	events := []string{"created", "paid", "sent"}
 	for _, event := range events {

@@ -23,13 +23,18 @@ import (
 // also the cancel cause of a batch that Shutdown had to cancel.
 var ErrClosed = errors.New("tick: batcher is closed")
 
-// MaxSize is the largest number of items in one batch. It must be at least 1.
-type MaxSize int
-
-// MaxWait is how long the first item of a batch waits for others. With 0, a
-// batch starts as soon as the limit allows. Then items wait for each other only
-// while other batches run.
-type MaxWait time.Duration
+// Policy says when a [Batcher] starts a batch, and how many run at the same time.
+type Policy struct {
+	// MaxSize is the largest number of items in one batch. It must be at least 1.
+	MaxSize int
+	// MaxWait is how long the first item of a batch waits for others. With 0, a
+	// batch starts as soon as Limit allows. Then items wait for each other only
+	// while other batches run.
+	MaxWait time.Duration
+	// Limit is the largest number of batches that run at the same time. It must be
+	// at least 1.
+	Limit tick.Limit
+}
 
 // Batcher joins many small calls into a few large calls. Its methods are safe
 // for concurrent use.
@@ -71,27 +76,30 @@ type batch[T, R any] struct {
 	done    chan struct{}
 }
 
-// New returns a batcher that calls f with at most size items. f must return one
+// New returns a batcher that calls f with the items of one batch. f must return one
 // result for each item, in the same order. The callers read the results after f
-// has returned, so f must not use that slice again. At most limit calls of f run
-// at the same time. The name appears in panics and in the [tick.Hook].
+// has returned, so f must not use that slice again. The name appears in panics and
+// in the [tick.Hook].
 //
-// New panics if size or limit is below 1, or if wait is below 0, or if f is nil.
-func New[T, R any](name string, f func(context.Context, []T) ([]R, error), size MaxSize, wait MaxWait, limit tick.Limit) *Batcher[T, R] {
+// New panics if f is nil, or if policy.MaxSize or policy.Limit is below 1. It also
+// panics if policy.MaxWait is below 0, or above 0 and below 1us, because such a number
+// has no unit.
+func New[T, R any](name string, f func(context.Context, []T) ([]R, error), policy Policy) *Batcher[T, R] {
 	core.CheckFunc("batch.New", f == nil)
-	core.CheckLimit(int(limit))
-	if size < 1 {
-		panic(fmt.Sprintf("tick: batch size must be at least 1, got %d", int(size)))
+	core.CheckLimit(int(policy.Limit))
+	if policy.MaxSize < 1 {
+		panic(fmt.Sprintf("tick: batch.Policy.MaxSize must be at least 1, got %d", policy.MaxSize))
 	}
-	if wait < 0 {
-		panic(fmt.Sprintf("tick: batch wait must be at least 0, got %v", time.Duration(wait)))
+	if policy.MaxWait < 0 {
+		panic(fmt.Sprintf("tick: batch.Policy.MaxWait must be at least 0, got %v", policy.MaxWait))
 	}
+	core.CheckTime("batch.Policy.MaxWait", policy.MaxWait)
 	b := &Batcher[T, R]{
 		name:  name,
 		f:     f,
-		size:  int(size),
-		wait:  time.Duration(wait),
-		limit: int(limit),
+		size:  policy.MaxSize,
+		wait:  policy.MaxWait,
+		limit: int(policy.Limit),
 		drain: core.NewDrain(ErrClosed, 1), // the batcher itself, until Shutdown
 	}
 	return b

@@ -5,6 +5,7 @@ package contest
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -30,9 +31,11 @@ type Contest[T any] struct {
 	mu     sync.Mutex
 	live   int32         // copies that run, and the one that waits for timer
 	want   int32         // await ends when live is below this. 0 if nobody waits
-	timer  *time.Timer   // starts the next copy. nil if no copy waits for it
+	timer  *time.Timer   // of Run. The last one that was set
 	wake   chan struct{} // with room for one value, so that leave never blocks
 	drawn  bool          // Result has all that it needs. Only the caller uses it
+	last   bool          // the caller waits for the last copy
+	use    use           // what timer is for now
 	closed bool          // decided: later results are dropped
 	fatal  bool          // a panic decided, and is the only error in errs
 	won    bool
@@ -47,6 +50,17 @@ type Repeat[T any] struct {
 	Delay    time.Duration
 	Attempts int // the largest number of copies
 }
+
+// use is what the timer of a contest is for. If it is set, it counts in live, because the
+// goroutine of its function must end before the contest does.
+type use uint8
+
+const (
+	unused  use = iota
+	copying     // to start the next copy
+	looking     // to report the copies that are stuck
+	looked      // the last state: the report was made, or is not wanted
+)
 
 // Open starts a contest without copies. The copies get a context that derives from
 // parent, and are named name[i] in errors. Defer [Contest.Close].
@@ -79,7 +93,7 @@ func (c *Contest[T]) Run(r *Repeat[T]) {
 // Result waits for the copies. It returns the first success, or what went wrong.
 func (c *Contest[T]) Result() (T, error) {
 	c.mu.Lock()
-	c.await(1, false)
+	c.awaitAll()
 	if !c.closed {
 		c.cancel() // only to release the context
 	}
@@ -99,7 +113,7 @@ func (c *Contest[T]) Close() {
 	c.mu.Lock()
 	c.halt()
 	c.trace("Halt", traceCaller)
-	c.await(1, false)
+	c.awaitAll()
 	c.mu.Unlock()
 	if c.fatal {
 		core.ReportAll(c.parent, c.hook, c.errs[0])
@@ -134,6 +148,7 @@ func (c *Contest[T]) begin(i int, more int32) bool {
 	c.live += more
 	if c.repeat != nil && i+1 < c.repeat.Attempts {
 		c.live++
+		c.use = copying
 		c.timer = time.AfterFunc(c.repeat.Delay, func() { c.next(i + 1) })
 	}
 	c.trace("Begin", i)
@@ -144,16 +159,51 @@ func (c *Contest[T]) begin(i int, more int32) bool {
 // next is the function of the timer for copy i.
 func (c *Contest[T]) next(i int) {
 	c.mu.Lock()
-	c.timer = nil
+	if c.use == looking {
+		c.mu.Unlock()
+		c.report()
+		return
+	}
+	c.use = unused
 	ok := c.begin(i, 0)
 	if !ok {
 		c.leave()
+		c.look()
 		c.trace("Refuse", i)
 	}
 	c.mu.Unlock()
 	if ok {
 		c.run(i, c.repeat.F)
 	}
+}
+
+// look sets the timer again, to report the copies that still run some time after the
+// cancel. c.mu is held.
+//
+// Copy 0 runs on the goroutine of the caller. While it runs, the caller cannot wait for
+// the others, or look for a stuck copy. So each copy that ends after the cancel does it.
+// This costs no memory, because the timer has started a copy before.
+func (c *Contest[T]) look() {
+	if c.repeat == nil || c.use != unused || c.live == 0 || c.ctx.Err() == nil {
+		return
+	}
+	c.use = looked
+	if after := core.StuckTime(c.hook); after > 0 {
+		c.use = looking
+		c.live++
+		c.timer.Reset(after)
+	}
+}
+
+// report is the function of the timer after look.
+func (c *Contest[T]) report() {
+	defer func() { // also if the hook calls runtime.Goexit
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.use = looked
+		c.leave()
+	}()
+	core.ReportStuck(c.ctx, c.hook, c.running())
 }
 
 // await waits until fewer than n copies are live. With orOver it also ends when the
@@ -183,11 +233,68 @@ func (c *Contest[T]) await(n int, orOver bool) {
 	}
 }
 
+// awaitAll waits until no copy is live. c.mu is held, but not during the wait.
+//
+// The context ends for one of two reasons: a cancel, or the end of the last copy. So this
+// goroutine needs nothing else to wait for both.
+func (c *Contest[T]) awaitAll() {
+	c.yield()
+	if c.live > 0 && c.ctx.Err() == nil {
+		c.last = true
+		c.mu.Unlock()
+		<-c.ctx.Done()
+		c.mu.Lock()
+	}
+	c.yield() // the other copies have just been canceled, so they often end now
+	if c.live == 0 {
+		return
+	}
+	if c.repeat != nil {
+		c.look()
+		c.await(1, false)
+		return
+	}
+	c.mu.Unlock() // because running needs it
+	watch := core.WatchStuck(c.ctx, c.hook, c.running)
+	c.mu.Lock()
+	c.await(1, false)
+	c.mu.Unlock()
+	watch.Stop()
+	c.mu.Lock()
+}
+
+// yield lets the copies run if there are any. c.mu is held, but not during that.
+func (c *Contest[T]) yield() {
+	if c.live > 0 {
+		c.mu.Unlock()
+		runtime.Gosched()
+		c.mu.Lock()
+	}
+}
+
+// running returns the name of each copy that runs, without the use of timer.
+func (c *Contest[T]) running() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Repeat([]string{c.name}, int(c.copies()))
+}
+
+// copies is live without the report of stuck copies. c.mu is held.
+func (c *Contest[T]) copies() int32 {
+	if c.use == looking {
+		return c.live - 1
+	}
+	return c.live
+}
+
 // leave says that a copy is no longer live. c.mu is held.
 func (c *Contest[T]) leave() {
 	c.live--
-	if c.live == 1 && c.timer != nil {
+	if c.live == 1 && (c.use == copying || c.use == looking) {
 		c.halt() // no copy runs, and a failure is no reason to start one
+	}
+	if c.live == 0 && c.last {
+		c.cancel()
 	}
 	if c.live < c.want {
 		c.want = 0
@@ -199,8 +306,12 @@ func (c *Contest[T]) leave() {
 // still runs, and sees the cancel. c.mu is held.
 func (c *Contest[T]) halt() {
 	c.cancel()
-	if c.timer != nil && c.timer.Stop() {
-		c.timer = nil
+	if c.use == copying && c.timer.Stop() {
+		c.use = unused
+		c.leave()
+	}
+	if c.use == looking && c.live == 1 && c.timer.Stop() {
+		c.use = looked
 		c.leave()
 	}
 }
@@ -242,6 +353,7 @@ func (c *Contest[T]) finish(i int, val T, err error) {
 		c.cut = c.cut || cut
 	}
 	c.leave()
+	c.look()
 	c.trace("Finish", i)
 }
 

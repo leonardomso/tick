@@ -39,6 +39,14 @@ import (
 // before delay starts no goroutine. It also means that [runtime.Goexit] in that
 // copy ends the caller, after the other copies have ended.
 //
+// # Copies that ignore their cancel
+//
+// Stuck of the [tick.Hook] gets the name Hedge for each copy that still runs a long
+// time after its cancel. But the first copy has the goroutine of the caller, so Hedge
+// cannot watch it all the time. If it ignores its cancel, the time starts when another
+// copy ends, or when the next copy would have started. If no copy ends, the group
+// around the call reports its own task.
+//
 // Hedge panics if attempts is below 1 or delay is below 0.
 func Hedge[T any](delay time.Duration, attempts int, f func(context.Context) (T, error)) func(context.Context) (T, error) {
 	if attempts < 1 {

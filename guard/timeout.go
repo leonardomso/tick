@@ -12,6 +12,10 @@ import (
 // timeout, the error matches [context.DeadlineExceeded], also if the context of
 // the caller ends later.
 //
+// Timeout does not report a function that ignores its context, because that would
+// cost a timer for each call. If the task around the call is canceled, its group
+// reports that task: see Stuck of [tick.Hook].
+//
 // If d is 0 or below, f runs with a context that has already ended. So d can be
 // computed, as in time.Until(deadline).
 func Timeout[T any](d time.Duration, f func(context.Context) (T, error)) func(context.Context) (T, error) {

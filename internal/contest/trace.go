@@ -20,7 +20,7 @@ func (c *Contest[T]) trace(action string, i int) {
 	}
 	var state trace.State
 	if action != "Report" {
-		state = trace.State{"live": c.live, "closed": c.closed}
+		state = trace.State{"live": c.copies(), "closed": c.closed}
 	}
 	if i == traceCaller {
 		trace.Step(c, action, state)

@@ -133,7 +133,10 @@ You count the orders of each country, and for each country you count the orders 
 A limit belongs to one call. With a limit of 3 on both levels, nine queries can run at the same time. So give the limit to the thing that has it. Create one [`Pool`](../pool/README.md) for the database, and send each query through it:
 
 ```go
-database := pool.New("database", 3, 0)
+database := pool.New("database", pool.Policy{
+	Workers: 3,
+	Queue:   0,
+})
 
 countOrders := func(ctx context.Context, city string) (int, error) {
 	query := func(context.Context) (int, error) {

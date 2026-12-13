@@ -539,7 +539,7 @@ A service is down, and 1000 callers try again at the same moment. That can bring
 
 | Setting | Meaning |
 |---|---|
-| `Min` | The first wait. It doubles each time. With 0, there is no wait |
+| `Min` | The first wait. It doubles each time. With 0, there is no wait. `guard.Retry` does not accept 0 |
 | `Max` | The longest wait. With 0, there is no maximum |
 
 tick makes each wait shorter by a random part of up to one half.

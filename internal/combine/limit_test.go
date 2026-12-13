@@ -81,7 +81,7 @@ func functions() map[string]func(ctx context.Context, limit tick.Limit, n int, f
 			b := batch.New("t", func(ctx context.Context, items []int) ([]int, error) {
 				_, err := f(ctx)
 				return items, err
-			}, 1, 0, limit)
+			}, batch.Policy{MaxSize: 1, Limit: limit})
 			var wg sync.WaitGroup
 			for range n {
 				wg.Go(func() { _, _ = b.Do(ctx, 1) })

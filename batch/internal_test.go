@@ -18,7 +18,7 @@ func TestActive(t *testing.T) {
 				runtime.Goexit()
 			}
 			return items, nil
-		}, 1, 0, 8)
+		}, Policy{MaxSize: 1, Limit: 8})
 		for item := range 6 {
 			go func() { _, _ = b.Do(t.Context(), item) }()
 			synctest.Wait()

@@ -163,7 +163,7 @@ func runBatchProgram(t *testing.T, program []byte) {
 			out[i] *= 2
 		}
 		return out, nil
-	}, batch.MaxSize(m.size), batch.MaxWait(m.wait), tick.Limit(m.limit))
+	}, batch.Policy{MaxSize: m.size, MaxWait: m.wait, Limit: tick.Limit(m.limit)})
 	base := tick.WithHook(context.Background(), r.Hook())
 	var calls []*shutdownCall
 	panics := 0

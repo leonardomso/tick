@@ -37,7 +37,7 @@ func TestStuck(t *testing.T) {
 		stuck, other := check.NewStuck(), check.NewStuck()
 		late := other.Hook()
 		late.StuckAfter = 20 * time.Second
-		p := pool.New("save", 8, 8)
+		p := pool.New("save", pool.Policy{Workers: 8, Queue: 8})
 		p.Go(with(stuck.Hook()), f(time.Hour))
 		p.Go(with(stuck.Hook()), f(-1))
 		p.Go(with(stuck.Hook()), f(5*time.Second))
@@ -60,7 +60,7 @@ func TestStuck(t *testing.T) {
 
 	check.Bubble(t, "not for a Shutdown that only waits", func(t *testing.T) {
 		stuck := check.NewStuck()
-		p := pool.New("save", 1, 1)
+		p := pool.New("save", pool.Policy{Workers: 1, Queue: 1})
 		p.Go(with(stuck.Hook()), f(time.Minute))
 		p.Go(with(stuck.Hook()), f(time.Minute))
 		check.Shutdown(t, p)
@@ -80,7 +80,7 @@ func TestStuck(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, 24*time.Hour)
 				t.Cleanup(cancel)
 			}
-			p := pool.New("save", 1, 0)
+			p := pool.New("save", pool.Policy{Workers: 1, Queue: 0})
 			p.Go(ctx, f(time.Hour))
 			synctest.Wait()
 			check.Nil(t, p.Shutdown(after(0)))
@@ -92,7 +92,7 @@ func TestStuck(t *testing.T) {
 
 	check.Bubble(t, "after a task that called Goexit", func(t *testing.T) {
 		stuck := check.NewStuck()
-		p := pool.New("save", 1, 2)
+		p := pool.New("save", pool.Policy{Workers: 1, Queue: 2})
 		p.Go(with(stuck.Hook()), func(context.Context) (int, error) { runtime.Goexit(); return 0, nil })
 		p.Go(with(stuck.Hook()), f(time.Hour))
 		synctest.Wait()
@@ -103,7 +103,7 @@ func TestStuck(t *testing.T) {
 	check.Bubble(t, "Stuck blocks, and Shutdown waits for it", func(t *testing.T) {
 		ended := false
 		hook := &tick.Hook{Stuck: func(context.Context, tick.TaskInfo) { time.Sleep(time.Hour); ended = true }}
-		p := pool.New("save", 1, 0)
+		p := pool.New("save", pool.Policy{Workers: 1, Queue: 0})
 		p.Go(with(hook), f(time.Minute))
 		synctest.Wait()
 		check.Nil(t, p.Shutdown(after(time.Second)))

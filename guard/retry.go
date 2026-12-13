@@ -14,7 +14,9 @@ type RetryPolicy struct {
 	// Attempts is the largest number of calls, including the first. It must be
 	// at least 1.
 	Attempts int
-	// Backoff is the wait between calls.
+	// Backoff is the wait between calls. Its Min must be at least 1us if Attempts
+	// is above 1. Without a wait, all the calls would come at once, to a service
+	// that is perhaps already down.
 	Backoff tick.Backoff
 	// RetryIf reports whether an error is worth another call. If it is nil,
 	// every error is. If f contains a [Breaker], return false for
@@ -28,12 +30,17 @@ type RetryPolicy struct {
 // error of the last call. That error matches [tick.ErrNotStarted] only if none
 // of the calls ran.
 //
-// Retry panics if policy.Attempts is below 1, or if f is nil.
+// Retry panics if policy.Attempts is below 1, if policy has more than one attempt and
+// no wait between them, or if f is nil.
 func Retry[T any](policy RetryPolicy, f func(context.Context) (T, error)) func(context.Context) (T, error) {
 	core.CheckFunc("guard.Retry", f == nil)
 	if policy.Attempts < 1 {
 		panic(fmt.Sprintf("tick: RetryPolicy.Attempts must be at least 1, got %d", policy.Attempts))
 	}
+	if policy.Attempts > 1 && policy.Backoff.Min <= 0 {
+		panic("tick: RetryPolicy.Backoff.Min must be set, such as 100*time.Millisecond, because Attempts is above 1")
+	}
+	core.CheckBackoff("RetryPolicy", policy.Backoff)
 	return func(ctx context.Context) (T, error) {
 		ran := false // an attempt got further than a refusal
 		for n := 1; ; n++ {

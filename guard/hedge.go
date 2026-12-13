@@ -48,7 +48,8 @@ import (
 // copy ends, or when the next copy would have started. If no copy ends, the group
 // around the call reports its own task.
 //
-// Hedge panics if attempts is below 1, if delay is below 0, or if f is nil.
+// Hedge panics if attempts is below 1, if delay is below 0, or if f is nil. It also
+// panics if delay is above 0 and below 1us, because such a number has no unit.
 func Hedge[T any](delay time.Duration, attempts int, f func(context.Context) (T, error)) func(context.Context) (T, error) {
 	core.CheckFunc("guard.Hedge", f == nil)
 	if attempts < 1 {
@@ -57,6 +58,7 @@ func Hedge[T any](delay time.Duration, attempts int, f func(context.Context) (T,
 	if delay < 0 {
 		panic(fmt.Sprintf("tick: Hedge delay must not be negative, got %v", delay))
 	}
+	core.CheckTime("the delay of Hedge", delay)
 	repeat := &contest.Repeat[T]{F: f, Delay: delay, Attempts: attempts}
 	return func(ctx context.Context) (T, error) {
 		c := contest.Open[T](ctx, "Hedge")

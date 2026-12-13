@@ -46,7 +46,7 @@ func TestContextOfATask(t *testing.T) {
 			return context.WithCancelCause(context.WithValue(t.Context(), tenant{}, "a"))
 		}
 		check.Bubble(t, name+", and then the caller cancels", func(t *testing.T) {
-			p := pool.New("p", 1, 1)
+			p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 			defer check.Shutdown(t, p)
 			ctx, cancel := parent(t)
 			_, _ = p.Go(ctx, func(ctx context.Context) (int, error) {
@@ -59,7 +59,7 @@ func TestContextOfATask(t *testing.T) {
 			}).Wait()
 		})
 		check.Bubble(t, name+", and then Shutdown cancels", func(t *testing.T) {
-			p := pool.New("p", 1, 1)
+			p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 			ctx, cancel := parent(t)
 			defer cancel(nil)
 			task := p.Go(ctx, func(ctx context.Context) (int, error) {
@@ -79,7 +79,7 @@ func TestContextOfATask(t *testing.T) {
 			check.Nil(t, err)
 		})
 		check.Bubble(t, name+", and then the task ends", func(t *testing.T) {
-			p := pool.New("p", 1, 1)
+			p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 			ctx, cancel := parent(t)
 			defer cancel(nil)
 			var kept context.Context

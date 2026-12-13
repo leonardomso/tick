@@ -34,7 +34,10 @@ A pool limits the goroutines, reports each panic, and finishes the accepted work
 
 ```go
 // When the program starts:
-workers := pool.New("callbacks", pool.Workers(8), pool.Queue(1000))
+workers := pool.New("callbacks", pool.Policy{
+	Workers: 8,
+	Queue:   1000,
+})
 
 // In a request:
 task := workers.Go(ctx, sendCallback)
@@ -66,7 +69,7 @@ if errors.Is(err, pool.ErrFull) {
 
 `TryGo` returns an error only if the pool did not accept the task. The error of the task itself is in the task.
 
-Leave some room in the queue if you use `TryGo`. After each task, a worker needs a moment until it is free. With `Queue(0)`, `TryGo` can fail in that moment.
+Leave some room in the queue if you use `TryGo`. After each task, a worker needs a moment until it is free. With a `Queue` of 0, `TryGo` can fail in that moment.
 
 Reference: [`Pool.TryGo`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.TryGo), [`pool.ErrFull`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrFull)
 
@@ -113,7 +116,7 @@ A large queue hides a slow service: callers get no error, but their work waits l
 
 `New` panics if a setting is below its minimum.
 
-Reference: [`pool.Workers`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Workers), [`pool.Queue`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Queue)
+Reference: [`pool.Policy`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Policy)
 
 ## Choose the context of a task
 

@@ -583,7 +583,10 @@ func Example_sideTask() {
 func Example_sharedLimit() {
 	ctx := context.Background()
 
-	database := pool.New("database", 3, 0)
+	database := pool.New("database", pool.Policy{
+		Workers: 3,
+		Queue:   0,
+	})
 
 	countOrders := func(ctx context.Context, city string) (int, error) {
 		query := func(context.Context) (int, error) {
@@ -617,7 +620,11 @@ func Example_client() {
 	}
 
 	// Create these when the program starts. All requests share them.
-	limiter := guard.NewRateLimiter(100, time.Second, 10)
+	limiter := guard.NewRateLimiter(guard.RatePolicy{
+		Count: 100,
+		Per:   time.Second,
+		Burst: 10,
+	})
 	breaker := guard.NewBreaker(guard.BreakerPolicy{
 		Failures: 5,
 		Cooldown: 30 * time.Second,
@@ -671,14 +678,17 @@ func Example_service() {
 	// One slot for each of the three long tasks: http, http-stop and refresh.
 	serve := func(ctx context.Context, g *tick.Group) (tick.None, error) {
 		// The batcher is registered first, so it stops last.
-		writer := batch.New("save", save,
-			batch.MaxSize(500),
-			batch.MaxWait(2*time.Millisecond),
-			tick.Limit(4),
-		)
+		writer := batch.New("save", save, batch.Policy{
+			MaxSize: 500,
+			MaxWait: 2 * time.Millisecond,
+			Limit:   4,
+		})
 		g.Cleanup("stop-writer", within(time.Second, writer.Shutdown))
 
-		jobs := pool.New("jobs", pool.Workers(8), pool.Queue(1000))
+		jobs := pool.New("jobs", pool.Policy{
+			Workers: 8,
+			Queue:   1000,
+		})
 		g.Cleanup("stop-jobs", within(2*time.Second, jobs.Shutdown))
 
 		handle := func(w http.ResponseWriter, r *http.Request) {

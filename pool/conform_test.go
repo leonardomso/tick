@@ -78,7 +78,7 @@ func kindOf(try, cancelable bool, key string) string {
 
 // randomRun counts the tasks of each kind. It always ends with a Shutdown that waits.
 func randomRun(r *rand.Rand, workers, queue, tasks, shutdowns int, kinds map[string]int) {
-	p := pool.New("p", pool.Workers(workers), pool.Queue(queue))
+	p := pool.New("p", pool.Policy{Workers: workers, Queue: queue})
 	var wg sync.WaitGroup
 	type number struct{}
 	// newContext returns a context that the model calls name, and no other task has.

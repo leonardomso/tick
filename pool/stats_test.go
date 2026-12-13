@@ -22,13 +22,13 @@ func statsWant(t *testing.T, p *pool.Pool, want pool.Stats) {
 
 func TestPoolStats(t *testing.T) {
 	check.Bubble(t, "is zero for a new pool", func(t *testing.T) {
-		p := pool.New("p", 2, 4)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 4})
 		defer check.Shutdown(t, p)
 		statsWant(t, p, pool.Stats{})
 	})
 
 	check.Bubble(t, "counts running and queued tasks", func(t *testing.T) {
-		p := pool.New("p", 2, 3)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 3})
 		release := make(chan struct{})
 		block := func(context.Context) (int, error) { <-release; return 1, nil }
 		for range 5 {
@@ -42,7 +42,7 @@ func TestPoolStats(t *testing.T) {
 	})
 
 	check.Bubble(t, "counts an error, a panic and Goexit as failed", func(t *testing.T) {
-		p := pool.New("p", 1, 8)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 8})
 		var r check.Reports
 		ctx := tick.WithHook(t.Context(), r.Hook())
 		p.Go(ctx, check.Value(1))
@@ -56,7 +56,7 @@ func TestPoolStats(t *testing.T) {
 	})
 
 	check.Bubble(t, "a task that was canceled while it ran failed", func(t *testing.T) {
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		ctx, cancel := context.WithCancel(t.Context())
 		task := p.Go(ctx, check.UntilCanceled)
 		synctest.Wait()
@@ -68,7 +68,7 @@ func TestPoolStats(t *testing.T) {
 	})
 
 	check.Bubble(t, "tasks that never started are in no count", func(t *testing.T) {
-		p := pool.New("p", 1, 4)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 4})
 		release := make(chan struct{})
 		p.Go(t.Context(), func(context.Context) (int, error) { <-release; return 1, nil })
 		synctest.Wait()
@@ -95,7 +95,7 @@ func TestPoolStats(t *testing.T) {
 	})
 
 	check.Bubble(t, "a task dropped by a Shutdown that ran out of time is not counted", func(t *testing.T) {
-		p := pool.New("p", 1, 2)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 2})
 		p.Go(t.Context(), check.UntilCanceled)
 		p.Go(t.Context(), check.Value(1))
 		synctest.Wait()
@@ -108,7 +108,7 @@ func TestPoolStats(t *testing.T) {
 	})
 
 	t.Run("a task that Wait has returned for is counted", func(t *testing.T) {
-		p := pool.New("p", 4, 16)
+		p := pool.New("p", pool.Policy{Workers: 4, Queue: 16})
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
@@ -133,7 +133,7 @@ func TestPoolStats(t *testing.T) {
 	})
 
 	t.Run("a single caller finds its own task counted when Wait returns", func(t *testing.T) {
-		p := pool.New("p", 3, 2)
+		p := pool.New("p", pool.Policy{Workers: 3, Queue: 2})
 		defer check.Shutdown(t, p)
 		for i := range 2000 {
 			_, _ = p.Go(t.Context(), check.Value(i)).Wait()
@@ -145,7 +145,7 @@ func TestPoolStats(t *testing.T) {
 	})
 
 	t.Run("Running is never negative and never above the workers", func(t *testing.T) {
-		p := pool.New("p", 4, 8)
+		p := pool.New("p", pool.Policy{Workers: 4, Queue: 8})
 		stop := make(chan struct{})
 		var wg sync.WaitGroup
 		wg.Go(func() {
@@ -182,7 +182,7 @@ func TestPoolStats(t *testing.T) {
 
 func TestPoolStatsRace(t *testing.T) {
 	check.Bubble(t, "mixes success, failure, panic, Goexit and cancel", func(t *testing.T) {
-		p := pool.New("p", 5, 5)
+		p := pool.New("p", pool.Policy{Workers: 5, Queue: 5})
 		var r check.Reports
 		hooked := tick.WithHook(t.Context(), r.Hook())
 		timeout := func(context.Context) (int, error) {
@@ -214,7 +214,7 @@ func TestPoolStatsRace(t *testing.T) {
 }
 
 func TestPoolFailureAllocations(t *testing.T) {
-	p := pool.New("p", 1, 1)
+	p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 	defer check.Shutdown(t, p)
 	ctx := context.Background()
 	run := func(f func(context.Context) (int, error)) float64 {
@@ -227,7 +227,7 @@ func TestPoolFailureAllocations(t *testing.T) {
 
 func TestPoolWithEndedContext(t *testing.T) {
 	check.Bubble(t, "Go returns a task with the error, and TryGo the error", func(t *testing.T) {
-		p := pool.New("p", 1, 4)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 4})
 		defer check.Shutdown(t, p)
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()

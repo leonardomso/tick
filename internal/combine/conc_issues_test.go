@@ -100,7 +100,7 @@ func TestIssuesOfConc(t *testing.T) {
 	})
 
 	check.Bubble(t, "#103: a caller that waits for a place gets an error when the pool stops", func(t *testing.T) {
-		p := pool.New("p", 1, 0)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 0})
 		slow := func(context.Context) (int, error) { time.Sleep(time.Minute); return 0, nil }
 		running := p.Go(t.Context(), slow)
 		refused := make(chan error, 1)
@@ -187,7 +187,7 @@ func TestSideTask(t *testing.T) {
 // Several groups share the workers of one pool. Issue #84 of conc.
 func TestOneLimitForSeveralGroups(t *testing.T) {
 	check.Bubble(t, "is the number of workers", func(t *testing.T) {
-		shared := pool.New("requests", 3, 0)
+		shared := pool.New("requests", pool.Policy{Workers: 3, Queue: 0})
 		defer check.Shutdown(t, shared)
 		var running, most atomic.Int32
 		load := func(context.Context) (string, error) {
@@ -213,10 +213,10 @@ func TestOneLimitForSeveralGroups(t *testing.T) {
 
 // A nil function is found where the program creates the part, and not at the first call.
 func TestNilFunctionWhenCreated(t *testing.T) {
-	limiter := guard.NewRateLimiter(1, time.Second, 1)
+	limiter := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 	breaker := guard.NewBreaker(guard.BreakerPolicy{Failures: 1, Cooldown: time.Second})
 	for name, create := range map[string]func(){
-		"batch.New":              func() { batch.New[int, int]("b", nil, 1, 0, 1) },
+		"batch.New":              func() { batch.New[int, int]("b", nil, batch.Policy{MaxSize: 1, Limit: 1}) },
 		"share.New":              func() { share.New[int, int]("s", nil) },
 		"guard.Timeout":          func() { guard.Timeout[int](time.Second, nil) },
 		"guard.Retry":            func() { guard.Retry[int](guard.RetryPolicy{Attempts: 1}, nil) },

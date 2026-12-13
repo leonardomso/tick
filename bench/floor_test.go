@@ -173,12 +173,12 @@ func BenchmarkParallel(b *testing.B) {
 		return number(ctx)
 	})
 	run("breaker", guard.NewBreaker(guard.BreakerPolicy{Failures: 1, Cooldown: time.Hour}).Wrap(number))
-	run("rate-limiter", guard.NewRateLimiter(1_000_000_000, time.Nanosecond, 1).Wrap(number))
+	run("rate-limiter", guard.NewRateLimiter(guard.RatePolicy{Count: 1_000_000_000, Per: time.Microsecond, Burst: 1}).Wrap(number))
 	run("hedge", guard.Hedge(time.Hour, 2, number))
 	run("share-same-key", func(ctx context.Context) (int, error) { return shared.Do(ctx, 1) })
 	b.Run("pool", func(b *testing.B) {
 		b.ReportAllocs()
-		p := pool.New("p", limit, 1024)
+		p := pool.New("p", pool.Policy{Workers: limit, Queue: 1024})
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				p.Go(context.Background(), number)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,9 @@ import (
 	"github.com/leonardomso/tick/internal/check"
 	"github.com/leonardomso/tick/pool"
 )
+
+// soon is the shortest wait that Retry accepts.
+func soon() tick.Backoff { return tick.Backoff{Min: time.Microsecond, Max: time.Microsecond} }
 
 func TestRetry(t *testing.T) {
 	flaky := func(calls *int, failures int) func(context.Context) (int, error) {
@@ -26,14 +30,14 @@ func TestRetry(t *testing.T) {
 
 	check.Bubble(t, "until it succeeds", func(t *testing.T) {
 		calls := 0
-		v, err := guard.Retry(guard.RetryPolicy{Attempts: 3}, flaky(&calls, 2))(t.Context())
+		v, err := guard.Retry(guard.RetryPolicy{Attempts: 3, Backoff: soon()}, flaky(&calls, 2))(t.Context())
 		if v != 3 || err != nil {
 			t.Fatalf("got %d, %v", v, err)
 		}
 	})
 	check.Bubble(t, "gives up after the attempts", func(t *testing.T) {
 		calls := 0
-		_, err := guard.Retry(guard.RetryPolicy{Attempts: 3}, flaky(&calls, 9))(t.Context())
+		_, err := guard.Retry(guard.RetryPolicy{Attempts: 3, Backoff: soon()}, flaky(&calls, 9))(t.Context())
 		check.Is(t, err, check.ErrBoom)
 		if calls != 3 {
 			t.Fatalf("called %d times", calls)
@@ -41,7 +45,7 @@ func TestRetry(t *testing.T) {
 	})
 	check.Bubble(t, "only if RetryIf allows it", func(t *testing.T) {
 		calls := 0
-		policy := guard.RetryPolicy{Attempts: 3, RetryIf: func(err error) bool { return !errors.Is(err, check.ErrBoom) }}
+		policy := guard.RetryPolicy{Attempts: 3, Backoff: soon(), RetryIf: func(err error) bool { return !errors.Is(err, check.ErrBoom) }}
 		if _, err := guard.Retry(policy, flaky(&calls, 9))(t.Context()); err != check.ErrBoom || calls != 1 {
 			t.Fatalf("got %v after %d calls", err, calls)
 		}
@@ -73,7 +77,7 @@ func TestRetry(t *testing.T) {
 	})
 	check.Bubble(t, "never repeats a panic", func(t *testing.T) {
 		calls := 0
-		_, err := guard.Retry(guard.RetryPolicy{Attempts: 3}, func(ctx context.Context) (int, error) {
+		_, err := guard.Retry(guard.RetryPolicy{Attempts: 3, Backoff: soon()}, func(ctx context.Context) (int, error) {
 			calls++
 			return tick.Run(ctx, 1, func(context.Context, *tick.Group) (int, error) { panic("p") })
 		})(t.Context())
@@ -84,11 +88,23 @@ func TestRetry(t *testing.T) {
 	})
 	check.Bubble(t, "stacks with Timeout", func(t *testing.T) {
 		start := time.Now()
-		_, err := guard.Retry(guard.RetryPolicy{Attempts: 2}, guard.Timeout(time.Second, check.UntilCanceled))(t.Context())
+		_, err := guard.Retry(guard.RetryPolicy{Attempts: 2, Backoff: soon()}, guard.Timeout(time.Second, check.UntilCanceled))(t.Context())
 		check.Is(t, err, context.DeadlineExceeded)
-		check.Elapsed(t, start, 2*time.Second)
+		if d := time.Since(start); d < 2*time.Second || d > 2*time.Second+time.Microsecond {
+			t.Fatalf("took %v, want two timeouts and a short wait", d)
+		}
 	})
 	check.Panics(t, func() { guard.Retry(guard.RetryPolicy{}, check.Value(1)) })
+
+	check.Bubble(t, "one attempt needs no backoff", func(t *testing.T) {
+		v, err := guard.Retry(guard.RetryPolicy{Attempts: 1}, check.Value(1))(t.Context())
+		if v != 1 || err != nil {
+			t.Fatalf("got %d, %v", v, err)
+		}
+	})
+	for _, b := range []tick.Backoff{{}, {Max: time.Second}, {Min: -1}, {Min: math.MinInt64}} {
+		check.Panics(t, func() { guard.Retry(guard.RetryPolicy{Attempts: 2, Backoff: b}, check.Value(1)) })
+	}
 }
 
 func TestBackoffBounds(t *testing.T) {
@@ -130,9 +146,9 @@ func TestRetryErrorKeepsWhatItHides(t *testing.T) {
 	check.Bubble(t, "a panic beside a task that never ran is reported", func(t *testing.T) {
 		var panics atomic.Int64
 		ctx := tick.WithHook(t.Context(), &tick.Hook{Panicked: func(context.Context, *tick.PanicError) { panics.Add(1) }})
-		p := pool.New("p", 1, 1)
+		p := pool.New("p", pool.Policy{Workers: 1, Queue: 1})
 		defer check.Shutdown(t, p)
-		_, err := p.Go(ctx, guard.Retry(guard.RetryPolicy{Attempts: 2}, boom(func(context.Context) (int, error) {
+		_, err := p.Go(ctx, guard.Retry(guard.RetryPolicy{Attempts: 2, Backoff: soon()}, boom(func(context.Context) (int, error) {
 			_, bug := tick.Run(context.Background(), 1, func(context.Context, *tick.Group) (int, error) { panic("bug") })
 			return 0, errors.Join(tick.ErrNotStarted, bug)
 		}))).Wait()

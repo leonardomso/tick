@@ -52,7 +52,7 @@ func TestBatcher(t *testing.T) {
 
 	check.Bubble(t, "starts after MaxWait", func(t *testing.T) {
 		var r recorder
-		b := batch.New("b", double(&r, 0), 100, batch.MaxWait(time.Second), 1)
+		b := batch.New("b", double(&r, 0), batch.Policy{MaxSize: 100, MaxWait: time.Second, Limit: 1})
 		defer check.Shutdown(t, b)
 		for range 2 {
 			start := time.Now()
@@ -66,7 +66,7 @@ func TestBatcher(t *testing.T) {
 
 	check.Bubble(t, "starts at MaxSize", func(t *testing.T) {
 		var r recorder
-		b := batch.New("b", double(&r, 0), 2, batch.MaxWait(time.Hour), 4)
+		b := batch.New("b", double(&r, 0), batch.Policy{MaxSize: 2, MaxWait: time.Hour, Limit: 4})
 		defer check.Shutdown(t, b)
 		start := time.Now()
 		do(t, b, 1, 2, 3, 4).Wait()
@@ -78,7 +78,7 @@ func TestBatcher(t *testing.T) {
 
 	check.Bubble(t, "keeps the limit, and a batch that waits for it still grows", func(t *testing.T) {
 		var r recorder
-		b := batch.New("b", double(&r, time.Second), 10, 0, 1)
+		b := batch.New("b", double(&r, time.Second), batch.Policy{MaxSize: 10, Limit: 1})
 		defer check.Shutdown(t, b)
 		start := time.Now()
 		first := do(t, b, 1)
@@ -95,7 +95,7 @@ func TestBatcher(t *testing.T) {
 
 	check.Bubble(t, "leaves out an item that was canceled before the start", func(t *testing.T) {
 		var r recorder
-		b := batch.New("b", double(&r, 0), 10, batch.MaxWait(time.Minute), 1)
+		b := batch.New("b", double(&r, 0), batch.Policy{MaxSize: 10, MaxWait: time.Minute, Limit: 1})
 		defer check.Shutdown(t, b)
 		ctx, cancel := context.WithCancel(t.Context())
 		first := do(t, b, 1)
@@ -115,7 +115,11 @@ func TestBatcher(t *testing.T) {
 	})
 
 	check.Bubble(t, "does not run for nobody", func(t *testing.T) {
-		b := batch.New("b", func(context.Context, []int) ([]int, error) { t.Error("ran"); return nil, nil }, 10, batch.MaxWait(time.Minute), 1)
+		b := batch.New("b", func(context.Context, []int) ([]int, error) { t.Error("ran"); return nil, nil }, batch.Policy{
+			MaxSize: 10,
+			MaxWait: time.Minute,
+			Limit:   1,
+		})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		_, err := b.Do(ctx, 1)
@@ -125,7 +129,7 @@ func TestBatcher(t *testing.T) {
 
 	check.Bubble(t, "a caller can leave a running batch", func(t *testing.T) {
 		var r recorder
-		b := batch.New("b", double(&r, time.Minute), 1, 0, 1)
+		b := batch.New("b", double(&r, time.Minute), batch.Policy{MaxSize: 1, Limit: 1})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		start := time.Now()
@@ -155,7 +159,7 @@ func TestBatcher(t *testing.T) {
 				}
 			}},
 		} {
-			b := batch.New("b", tt.f, 2, batch.MaxWait(time.Second), 1)
+			b := batch.New("b", tt.f, batch.Policy{MaxSize: 2, MaxWait: time.Second, Limit: 1})
 			ctx := tick.WithHook(t.Context(), r.Hook())
 			var wg sync.WaitGroup
 			for range 4 { // two batches: the second shows that the goroutine goes on
@@ -170,9 +174,9 @@ func TestBatcher(t *testing.T) {
 	})
 
 	for _, f := range []func(){
-		func() { batch.New("b", double(nil, 0), 0, 0, 1) },
-		func() { batch.New("b", double(nil, 0), 1, -1, 1) },
-		func() { batch.New("b", double(nil, 0), 1, 0, 0) },
+		func() { batch.New("b", double(nil, 0), batch.Policy{MaxSize: 0, Limit: 1}) },
+		func() { batch.New("b", double(nil, 0), batch.Policy{MaxSize: 1, MaxWait: -1, Limit: 1}) },
+		func() { batch.New("b", double(nil, 0), batch.Policy{MaxSize: 1, Limit: 0}) },
 	} {
 		check.Panics(t, f)
 	}
@@ -182,7 +186,7 @@ func TestBatcherShutdown(t *testing.T) {
 	echo := func(_ context.Context, items []int) ([]int, error) { return items, nil }
 
 	check.Bubble(t, "runs the waiting items at once and refuses new ones", func(t *testing.T) {
-		b := batch.New("b", echo, 10, batch.MaxWait(time.Hour), 1)
+		b := batch.New("b", echo, batch.Policy{MaxSize: 10, MaxWait: time.Hour, Limit: 1})
 		start := time.Now()
 		go func() {
 			if v, err := b.Do(t.Context(), 5); v != 5 || err != nil {
@@ -202,7 +206,7 @@ func TestBatcherShutdown(t *testing.T) {
 		b := batch.New("b", func(ctx context.Context, _ []int) ([]int, error) {
 			<-ctx.Done()
 			return nil, context.Cause(ctx)
-		}, 1, 0, 1)
+		}, batch.Policy{MaxSize: 1, Limit: 1})
 		errs := make([]error, 2)
 		for i := range errs {
 			go func() { _, errs[i] = b.Do(t.Context(), i) }()
@@ -219,7 +223,7 @@ func TestBatcherShutdown(t *testing.T) {
 
 	check.Bubble(t, "answers every caller in a race", func(t *testing.T) {
 		for i := range 300 {
-			b := batch.New("b", echo, batch.MaxSize(1+i%5), batch.MaxWait(i%3), tick.Limit(1+i%2))
+			b := batch.New("b", echo, batch.Policy{MaxSize: 1 + i%5, MaxWait: time.Duration(i%3) * time.Second, Limit: tick.Limit(1 + i%2)})
 			var wg sync.WaitGroup
 			for n := range 20 {
 				wg.Go(func() {
@@ -246,7 +250,7 @@ func TestBatcherShutdown(t *testing.T) {
 
 func TestBatcherResultThatIsReady(t *testing.T) {
 	check.Bubble(t, "wins over the end of the context", func(t *testing.T) {
-		b := batch.New("b", func(_ context.Context, in []int) ([]int, error) { return slices.Clone(in), nil }, 1, 0, 1)
+		b := batch.New("b", func(_ context.Context, in []int) ([]int, error) { return slices.Clone(in), nil }, batch.Policy{MaxSize: 1, Limit: 1})
 		for i := range 60 {
 			got, err := b.Do(check.LateContext(t.Context()), i)
 			check.Nil(t, err)
@@ -260,7 +264,10 @@ func TestBatcherResultThatIsReady(t *testing.T) {
 
 func TestBatcherTooManyResults(t *testing.T) {
 	check.Bubble(t, "is an error", func(t *testing.T) {
-		b := batch.New("b", func(_ context.Context, in []int) ([]int, error) { return append(slices.Clone(in), 0), nil }, 1, 0, 1)
+		b := batch.New("b", func(_ context.Context, in []int) ([]int, error) { return append(slices.Clone(in), 0), nil }, batch.Policy{
+			MaxSize: 1,
+			Limit:   1,
+		})
 		_, err := b.Do(t.Context(), 1)
 		if err == nil {
 			t.Fatal("a batch that returns more results than items is not an error")
@@ -279,7 +286,7 @@ func TestHookInsideBatch(t *testing.T) {
 		}}
 		b := batch.New("b", func(ctx context.Context, items []int) ([]int, error) {
 			return tick.Map(ctx, 1, "inner", items, func(_ context.Context, n int) (int, error) { return n, nil })
-		}, 1, 0, 1)
+		}, batch.Policy{MaxSize: 1, Limit: 1})
 		defer check.Shutdown(t, b)
 		_, err := b.Do(tick.WithHook(t.Context(), hook), 1)
 		check.Nil(t, err)
@@ -302,7 +309,7 @@ func TestBatcherShutdownCutsOneBatch(t *testing.T) {
 		{"that calls Goexit is cut", func(context.Context, []int) ([]int, error) { runtime.Goexit(); return nil, nil }, true},
 	} {
 		check.Bubble(t, tt.name, func(t *testing.T) {
-			b := batch.New("b", func(ctx context.Context, n []int) ([]int, error) { <-ctx.Done(); return tt.f(ctx, n) }, 1, 0, 1)
+			b := batch.New("b", func(ctx context.Context, n []int) ([]int, error) { <-ctx.Done(); return tt.f(ctx, n) }, batch.Policy{MaxSize: 1, Limit: 1})
 			go func() { _, _ = b.Do(t.Context(), 1) }()
 			synctest.Wait()
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -342,11 +349,11 @@ func ExampleBatcher_Do() {
 		}
 		return results, nil
 	}
-	batcher := batch.New("save-users", saveUsers,
-		batch.MaxSize(2),
-		batch.MaxWait(time.Minute),
-		tick.Limit(1),
-	)
+	batcher := batch.New("save-users", saveUsers, batch.Policy{
+		MaxSize: 2,
+		MaxWait: time.Minute,
+		Limit:   1,
+	})
 
 	// Two callers, each with one name.
 	names := []string{"Ada", ""}
@@ -372,11 +379,11 @@ func ExampleBatcher() {
 	}
 
 	// When the program starts:
-	batcher := batch.New("save-users", saveUsers,
-		batch.MaxSize(500),
-		batch.MaxWait(2*time.Millisecond),
-		tick.Limit(4),
-	)
+	batcher := batch.New("save-users", saveUsers, batch.Policy{
+		MaxSize: 500,
+		MaxWait: 2 * time.Millisecond,
+		Limit:   4,
+	})
 
 	// In each request:
 	id, err := batcher.Do(ctx, "Ada")

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sync/atomic"
+	"time"
 
 	"github.com/leonardomso/tick/internal/trace"
 )
@@ -21,6 +22,14 @@ func CheckLimit(n int) {
 func CheckFunc(name string, isNil bool) {
 	if isNil {
 		panic("tick: the function of " + name + " must not be nil")
+	}
+}
+
+// CheckTime panics if a time in the settings is above 0 and below one microsecond. It
+// is then a number without a unit, such as 10 instead of 10*time.Millisecond.
+func CheckTime(name string, d time.Duration) {
+	if d > 0 && d < time.Microsecond {
+		panic(fmt.Sprintf("tick: %s is %v. Is the unit missing, as in %d*time.Millisecond?", name, d, int64(d)))
 	}
 }
 

@@ -175,7 +175,11 @@ func TestLoopExtremePolicies(t *testing.T) {
 		check.Bubble(t, name+" never gives up with the largest budget", func(t *testing.T) {
 			var r check.Reports
 			calls := 0
-			policy := tick.RestartPolicy{MaxPanics: math.MaxInt, ResetAfter: math.MaxInt64, Backoff: tick.Backoff{Min: 1, Max: 1}}
+			policy := tick.RestartPolicy{
+				MaxPanics:  math.MaxInt,
+				ResetAfter: math.MaxInt64,
+				Backoff:    tick.Backoff{Min: time.Microsecond, Max: time.Microsecond},
+			}
 			err := repeat(tick.WithHook(t.Context(), r.Hook()), start, policy, func(context.Context) error {
 				if calls++; calls > 100 {
 					return tick.ErrStop
@@ -200,7 +204,7 @@ func TestLoopExtremePolicies(t *testing.T) {
 	}
 	check.Bubble(t, "Every with the shortest interval", func(t *testing.T) {
 		calls := 0
-		check.Nil(t, everyRun(t.Context(), 1, tick.RestartPolicy{}, func(context.Context) error {
+		check.Nil(t, everyRun(t.Context(), time.Microsecond, tick.RestartPolicy{}, func(context.Context) error {
 			if calls++; calls == 100 {
 				return tick.ErrStop
 			}

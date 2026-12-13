@@ -30,7 +30,7 @@ type (
 // wrappers returns one of each wrapper of the package, with its own state.
 func wrappers() []wrapper {
 	b := guard.NewBreaker(guard.BreakerPolicy{Failures: 3, Cooldown: time.Second})
-	r := guard.NewRateLimiter(5, time.Second, 2)
+	r := guard.NewRateLimiter(guard.RatePolicy{Count: 5, Per: time.Second, Burst: 2})
 	return []wrapper{
 		{"Timeout", func(f intTask) intTask { return guard.Timeout(5*time.Second, f) }},
 		{"Retry", func(f intTask) intTask {
@@ -206,12 +206,9 @@ func TestRetryOddBackoff(t *testing.T) {
 		from, to  time.Duration // of the sum of 99 waits
 		wantsStop bool
 	}{
-		{b: tick.Backoff{Min: -1, Max: time.Hour}},
-		{b: tick.Backoff{Min: math.MinInt64, Max: math.MinInt64}},
-		{b: tick.Backoff{Max: longest}},
-		{b: tick.Backoff{Min: 1, Max: 1}, from: 0, to: 99},
+		{b: tick.Backoff{Min: time.Microsecond, Max: time.Microsecond}, from: 49 * time.Microsecond, to: 99 * time.Microsecond},
 		{b: tick.Backoff{Min: time.Hour, Max: time.Second}, from: 49 * time.Second, to: 99 * time.Second},
-		{b: tick.Backoff{Min: 1, Max: -1}, wantsStop: true}, // doubles without a maximum
+		{b: tick.Backoff{Min: time.Microsecond, Max: -1}, wantsStop: true}, // doubles without a maximum
 		{b: tick.Backoff{Min: longest}, wantsStop: true},
 		{b: tick.Backoff{Min: longest, Max: longest}, wantsStop: true},
 	} {
@@ -237,10 +234,10 @@ func TestRetryOddBackoff(t *testing.T) {
 			}
 		})
 	}
-	check.Bubble(t, "no wait and no end still sees the cancel", func(t *testing.T) {
+	check.Bubble(t, "a short wait and no end still sees the cancel", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		calls := 0
-		_, err := guard.Retry(guard.RetryPolicy{Attempts: math.MaxInt}, func(context.Context) (int, error) {
+		_, err := guard.Retry(guard.RetryPolicy{Attempts: math.MaxInt, Backoff: soon()}, func(context.Context) (int, error) {
 			if calls++; calls == 10_000 {
 				cancel()
 			}
@@ -255,11 +252,15 @@ func TestRetryOddBackoff(t *testing.T) {
 
 func TestRetryIfThatDoesNotReturn(t *testing.T) {
 	check.Bubble(t, "ends the caller", func(t *testing.T) {
-		panics := guard.Retry(guard.RetryPolicy{Attempts: 3, RetryIf: func(error) bool { panic("if") }}, check.Failure(check.ErrBoom))
+		panics := guard.Retry(guard.RetryPolicy{Attempts: 3, Backoff: soon(), RetryIf: func(error) bool { panic("if") }}, check.Failure(check.ErrBoom))
 		if e := callAlone(t.Context(), panics); e.panicked != "if" {
 			t.Fatalf("got %+v", e)
 		}
-		exits := guard.Retry(guard.RetryPolicy{Attempts: 3, RetryIf: func(error) bool { runtime.Goexit(); return true }}, check.Failure(check.ErrBoom))
+		exits := guard.Retry(guard.RetryPolicy{
+			Attempts: 3,
+			Backoff:  soon(),
+			RetryIf:  func(error) bool { runtime.Goexit(); return true },
+		}, check.Failure(check.ErrBoom))
 		if e := callAlone(t.Context(), exits); !e.goexit {
 			t.Fatalf("got %+v", e)
 		}
@@ -286,7 +287,7 @@ func TestHedgeOddDelays(t *testing.T) {
 }
 
 func TestHedgeCancelAtEachMoment(t *testing.T) {
-	const delay, work, attempts = 10, 25, 4
+	const delay, work, attempts = 10 * time.Microsecond, 25 * time.Microsecond, 4
 	for at := time.Duration(0); at <= 40; at++ {
 		check.Bubble(t, at.String(), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -361,15 +362,15 @@ func TestBreakerOddSettings(t *testing.T) {
 		breakerWantOpen(t, b.Wrap(check.Value(1)))
 	})
 	check.Bubble(t, "the shortest cooldown", func(t *testing.T) {
-		b := guard.NewBreaker(guard.BreakerPolicy{Failures: 1, Cooldown: 1})
+		b := guard.NewBreaker(guard.BreakerPolicy{Failures: 1, Cooldown: time.Microsecond})
 		breakerTrip(t, b.Wrap(check.Failure(check.ErrBoom)), 1)
 		breakerWantOpen(t, b.Wrap(check.Value(1)))
-		time.Sleep(time.Nanosecond)
+		time.Sleep(time.Microsecond)
 		_, err := b.Wrap(check.Value(1))(t.Context())
 		check.Nil(t, err)
 	})
 	check.Bubble(t, "the most failures never open it", func(t *testing.T) {
-		b := guard.NewBreaker(guard.BreakerPolicy{Failures: math.MaxInt, Cooldown: 1})
+		b := guard.NewBreaker(guard.BreakerPolicy{Failures: math.MaxInt, Cooldown: time.Microsecond})
 		breakerTrip(t, b.Wrap(check.Failure(check.ErrBoom)), 100_000)
 	})
 	check.Bubble(t, "Goexit in FailIf counts as a failure", func(t *testing.T) {
@@ -428,7 +429,7 @@ func TestBreakerOldResultsDuringTrials(t *testing.T) {
 func TestRateLimiterLongIdle(t *testing.T) {
 	const year = 365 * 24 * time.Hour
 	check.Bubble(t, "gives one burst, and then the rate", func(t *testing.T) {
-		r := guard.NewRateLimiter(7, time.Second, 3)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 7, Per: time.Second, Burst: 3})
 		for range 5 {
 			time.Sleep(50 * year)
 			if got := startsNow(t, r, 10); got != 3 {
@@ -446,7 +447,7 @@ func TestRateLimiterLongIdle(t *testing.T) {
 func TestRateLimiterMillionsOfTurns(t *testing.T) {
 	check.Bubble(t, "do not drift", func(t *testing.T) {
 		const count, turns = 999_983, 2_000_000 // a prime, so that each slot is a fraction
-		r := guard.NewRateLimiter(count, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: count, Per: time.Second, Burst: 1})
 		start := time.Now()
 		for i := range int64(turns) {
 			if err := r.Wait(t.Context()); err != nil {
@@ -464,7 +465,7 @@ func TestRateLimiterCancelAtEachMoment(t *testing.T) {
 	for who := range callers {
 		for at := time.Duration(1); at <= callers*per+1; at++ {
 			check.Bubble(t, fmt.Sprintf("caller %d at %d", who, at), func(t *testing.T) {
-				r := guard.NewRateLimiter(1, per, 1)
+				r := guard.NewRateLimiterForTest(guard.RatePolicy{Count: 1, Per: per, Burst: 1})
 				check.Nil(t, r.Wait(t.Context()))
 				start := time.Now()
 				var got [callers]time.Duration
@@ -500,7 +501,7 @@ func TestRateLimiterCancelAtEachMoment(t *testing.T) {
 
 func TestRateLimiterManyCancelAtOnce(t *testing.T) {
 	check.Bubble(t, "the next caller gets the turn", func(t *testing.T) {
-		r := guard.NewRateLimiter(1, time.Second, 1)
+		r := guard.NewRateLimiter(guard.RatePolicy{Count: 1, Per: time.Second, Burst: 1})
 		check.Nil(t, r.Wait(t.Context()))
 		start := time.Now()
 		ctx, cancel := context.WithCancel(t.Context())

@@ -82,7 +82,7 @@ func (s setup) run(r *rand.Rand) {
 			return items, context.Cause(ctx)
 		}
 		return items, nil
-	}, batch.MaxSize(s.size), batch.MaxWait(time.Duration(s.wait)*20*time.Microsecond), tick.Limit(s.limit))
+	}, batch.Policy{MaxSize: s.size, MaxWait: time.Duration(s.wait) * 20 * time.Microsecond, Limit: tick.Limit(s.limit)})
 
 	var wg sync.WaitGroup
 	for i := range s.callers {

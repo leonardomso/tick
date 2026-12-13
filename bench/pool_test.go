@@ -39,7 +39,7 @@ func BenchmarkPool(b *testing.B) {
 	for name, ctx := range map[string]context.Context{"tick": context.Background(), "tick-cancelable": b.Context()} {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
-			p := pool.New("p", limit, 1024)
+			p := pool.New("p", pool.Policy{Workers: limit, Queue: 1024})
 			for b.Loop() {
 				p.Go(ctx, number)
 			}
@@ -51,10 +51,10 @@ func BenchmarkPool(b *testing.B) {
 // The same pool with other tasks and other callers.
 
 func BenchmarkPoolUse(b *testing.B) {
-	run := func(name string, queue pool.Queue, once func(p *pool.Pool)) {
+	run := func(name string, queue int, once func(p *pool.Pool)) {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
-			p := pool.New("p", limit, queue)
+			p := pool.New("p", pool.Policy{Workers: limit, Queue: queue})
 			for b.Loop() {
 				once(p)
 			}
@@ -70,7 +70,7 @@ func BenchmarkPoolUse(b *testing.B) {
 	b.Run("parallel-wait", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetParallelism(16)
-		p := pool.New("p", limit, 1024)
+		p := pool.New("p", pool.Policy{Workers: limit, Queue: 1024})
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				_, _ = p.Go(ctx, number).Wait()
@@ -86,7 +86,7 @@ func BenchmarkPoolKey(b *testing.B) {
 	run := func(name string, key func(i int) int) {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
-			p := pool.New("p", limit, 1024)
+			p := pool.New("p", pool.Policy{Workers: limit, Queue: 1024})
 			for i := 0; b.Loop(); i++ {
 				p.GoKey(context.Background(), key(i), number)
 			}
@@ -98,7 +98,7 @@ func BenchmarkPoolKey(b *testing.B) {
 	run("one", func(int) int { return 0 })
 	b.Run("crowd", func(b *testing.B) { // a task without a key, while 10,000 callers wait for one key
 		b.ReportAllocs()
-		p := pool.New("p", 2, 1)
+		p := pool.New("p", pool.Policy{Workers: 2, Queue: 1})
 		release := make(chan struct{})
 		p.GoKey(context.Background(), 0, func(context.Context) (int, error) { <-release; return 0, nil })
 		var callers sync.WaitGroup

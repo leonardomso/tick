@@ -96,6 +96,10 @@ func HookFrom(ctx context.Context) *Hook {
 	return hook
 }
 
+// SeesTasks reports whether h has a function for the start or the end of a task. h can
+// be nil.
+func SeesTasks(h *Hook) bool { return h != nil && (h.TaskStart != nil || h.TaskEnd != nil) }
+
 func (h *Hook) start(ctx context.Context, name string) context.Context {
 	if h.TaskStart == nil {
 		return ctx

@@ -9,6 +9,7 @@ Package `pool` is a worker pool for work that continues after your function retu
 - Use [`GoKey`](#keep-the-order-of-each-key) if tasks that belong together must run in order.
 - Use [`TryGoKey`](#keep-the-order-of-each-key) if you need both.
 - Use [`Shutdown`](#shut-down) when your program stops, so that no accepted work is lost.
+- Use [`Drain`](#stop-without-a-cancel) if no task must ever be canceled, such as a payment.
 - Use [`Stats`](#see-the-load) to see if the pool has too much work.
 
 ## Why you need it
@@ -112,6 +113,8 @@ Reference: [`Pool.GoKey`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Po
 | `Workers` | The number of tasks that run at the same time | What the service behind the tasks can handle. Minimum 1 |
 | `Queue` | The number of tasks that can wait | The largest burst that you want to accept. Minimum 0 |
 
+Something else may already limit the tasks, such as the number of connections. Then write `Workers: int(tick.NoLimit)`. Each task runs at once, and nothing waits in the queue. The pool still owns the tasks, reports their panics and waits for them.
+
 A large queue hides a slow service: callers get no error, but their work waits longer. It costs no memory while it is empty.
 
 A worker costs nothing while it has no work. It gets a goroutine with its first task, and the goroutine ends after one or two seconds without work.
@@ -141,14 +144,14 @@ if err != nil {
 }
 ```
 
-The context covers the wait for room, the time in the queue, and the run. If it ends before the run, the task never runs.
+The context covers the wait for room, the time in the queue, and the run. If it ends before the run, the task never runs. It leaves the queue at once, so another task can have its place.
 
 ## Errors
 
 | Error | Meaning |
 |---|---|
 | [`ErrFull`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrFull) | `TryGo` or `TryGoKey` found no room |
-| [`ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrClosed) | `Shutdown` was called before the task, or `Shutdown` had to cancel the task |
+| [`ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick/pool#ErrClosed) | `Shutdown` or `Drain` was called before the task, or `Shutdown` had to cancel the task |
 | [`tick.ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted) | The task never ran, so it is safe to try again |
 
 If you ignore the task, handle its error inside the function. A panic is always reported, through `tick.Hook` or the log.
@@ -172,6 +175,29 @@ A task must not call `Shutdown` of its own pool, because it would wait for itsel
 
 Reference: [`Pool.Shutdown`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.Shutdown)
 
+### Stop without a cancel
+
+A task sends a payment. If `Shutdown` cancels it, you do not know if the money moved. `Drain` waits as `Shutdown` does, but it cancels nothing. If its context ends first, it returns an error, and the tasks go on:
+
+```go
+stopCtx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+defer cancel()
+err := payments.Drain(stopCtx)
+if errors.Is(err, context.DeadlineExceeded) {
+	fmt.Println("some payments still run")
+}
+```
+
+| When the context ends | `Shutdown` | `Drain` |
+|---|---|---|
+| Tasks that run | Are canceled, and it waits for them | Go on |
+| Tasks in the queue | Are dropped | Go on |
+| Returns | When all tasks have ended | At once, with the numbers of both |
+
+After `Drain` has returned an error, the pool still has its goroutines. Call `Drain` again to wait longer, or `Shutdown` to cancel. If you do neither, the end of the program cuts the tasks.
+
+Reference: [`Pool.Drain`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.Drain)
+
 ## See the load
 
 Your callbacks arrive late. Is the pool too small, or is the other system slow? `Stats` shows how much work the pool has:
@@ -188,8 +214,11 @@ fmt.Println("failed:", stats.Failed)
 | `Queued` | Wait in the queue, also those that wait for their key |
 | `Completed` | Ran and returned no error |
 | `Failed` | Ran and returned an error, panicked, or called `runtime.Goexit` |
+| `Accepted` | The pool has accepted so far. Each of them is in one of the other fields, but not in `Refused` |
+| `Dropped` | Were accepted and never ran. Their context ended in the queue, or `Shutdown` dropped them |
+| `Refused` | Were not accepted, because the pool was full or shut down, or their context ended first |
 
-Send these numbers to your metrics. If `Queued` stays high, add workers or accept less work. While the pool is busy, the numbers can differ a little from each other. A task that never ran is in none of them.
+Send these numbers to your metrics. If `Queued` stays high, add workers or accept less work. While the pool is busy, the numbers can differ a little from each other. If `Refused` grows, your callers lose work.
 
 Reference: [`Pool.Stats`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.Stats), [`pool.Stats`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Stats)
 

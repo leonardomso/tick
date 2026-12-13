@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/leonardomso/tick/internal/core"
@@ -31,18 +32,24 @@ const sweepEvery = time.Second
 // the workers come late, each ready task calls one; see core.Calls. When a worker
 // takes a task and others remain, it calls the next worker before it runs its own
 // task. So each ready task gets a worker, even if all the others never end.
+//
+// A task whose context ends leaves the queue at once; see drop. So a canceled task holds
+// back no other one.
 type scheduler struct {
+	pool  *Pool
+	limit int // the largest number of workers
 	queue int // the places
 
 	mu      sync.Mutex
+	workers []*poolWorker // all that the pool has needed so far. It never gets shorter
 	ready   ring
 	keys    map[any]*keyed // the last task of each key that is in use
 	behind  int            // tasks that wait for an earlier one of their key
 	callers callerList
 	closed  bool
 
-	free    int           // workers without a task
-	resting []*poolWorker // those of them without a goroutine
+	free    int           // workers without a task, also those that workers does not have yet
+	resting []*poolWorker // those of workers without a goroutine
 	idle    int           // those of them that wait for wake
 	coming  int           // those of them that will look at ready soon
 	leaving int           // those of them that end soon, unless they find a task
@@ -55,6 +62,9 @@ type scheduler struct {
 	every    time.Duration // between two calls of sweep. A test sets a short time
 	sweeping bool          // a timer will call sweep
 	unneeded int           // the lowest value of idle since the last sweep
+
+	accepted         int64        // see Stats
+	dropped, refused atomic.Int64 // see Stats. They change without the lock
 }
 
 // job is a poolTask of any result type, or a keyed. So the scheduler knows if a task
@@ -65,6 +75,16 @@ type job interface {
 	// forget, which a worker calls under the lock of the scheduler.
 	owner() (context.Context, *core.Hook)
 	forget()
+	// drop ends a task that has left the queue because its context ended.
+	drop(p *Pool)
+	spot() *spot
+	stepDropEnds(p *Pool)
+}
+
+// spot is what the pool must know to take a task out of the queue.
+type spot struct {
+	at   int                         // the number of the task in ready; see ring
+	stop atomic.Pointer[func() bool] // ends the wait for the end of the context
 }
 
 // keyed is a task with a key.
@@ -72,23 +92,31 @@ type keyed struct {
 	key    any
 	task   job
 	next   *keyed // the next task of the key, which waits for this one
+	prev   *keyed // the task that this one waits for. nil if it does not wait for its key
 	wanted bool   // callers.passed has gone by a caller who waits for this key
 }
 
 func (k *keyed) run(p *Pool, w *poolWorker)           { k.task.run(p, w) }
 func (k *keyed) owner() (context.Context, *core.Hook) { return k.task.owner() }
 func (k *keyed) forget()                              { k.task.forget() }
+func (k *keyed) drop(p *Pool)                         { k.task.drop(p) }
+func (k *keyed) spot() *spot                          { return k.task.spot() }
+func (k *keyed) stepDropEnds(p *Pool)                 { k.task.stepDropEnds(p) }
 
-// open starts with all workers at rest.
-func (s *scheduler) open(workers []poolWorker, queue int, drain *core.Drain) {
-	s.queue, s.free, s.drain = queue, len(workers), drain
+// open starts without a worker. Each one is made when there is work for it, so a large
+// limit costs nothing.
+func (s *scheduler) open(p *Pool, limit, queue int) {
+	s.pool, s.limit, s.queue, s.free, s.drain = p, limit, queue, limit, p.drain
 	s.cpus, s.every = runtime.GOMAXPROCS(0), sweepEvery
 	s.wake.L = &s.mu
 	s.keys = map[any]*keyed{}
-	s.resting = make([]*poolWorker, len(workers))
-	for i := range workers {
-		s.resting[len(workers)-1-i] = &workers[i] // the first one starts first
-	}
+}
+
+// everyone returns the workers that exist now.
+func (s *scheduler) everyone() []*poolWorker {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workers
 }
 
 // waiting is the number of places that are taken.
@@ -108,27 +136,28 @@ func (s *scheduler) busy(t job) bool {
 	return ok && s.keys[k.key] != nil
 }
 
-// accept puts t in ready, or behind the last task of its key.
-func (s *scheduler) accept(t job) {
-	k, ok := t.(*keyed)
-	if !ok {
-		s.ready.push(t)
-		return
+// accept puts t in ready, or behind the last task of its key. It reports whether t has to
+// wait there. If not, a free worker takes it soon.
+func (s *scheduler) accept(t job) (waits bool) {
+	s.accepted++
+	if k, ok := t.(*keyed); ok {
+		last := s.keys[k.key]
+		s.keys[k.key] = k
+		if last != nil {
+			last.next, k.prev, k.wanted = k, last, last.wanted
+			s.behind++
+			return true
+		}
 	}
-	last := s.keys[k.key]
-	s.keys[k.key] = k
-	if last == nil {
-		s.ready.push(t)
-		return
-	}
-	last.next, k.wanted = k, last.wanted
-	s.behind++
+	s.ready.push(t)
+	return s.ready.size > s.free
 }
 
 // release lets the next task of a key run after the one of k has ended. It forgets a
 // key without tasks.
 func (s *scheduler) release(k *keyed) {
 	if k.next != nil {
+		k.next.prev = nil
 		s.ready.push(k.next)
 		s.behind--
 	} else {
@@ -140,28 +169,78 @@ func (s *scheduler) release(k *keyed) {
 	k.key, k.next = nil, nil // the caller may keep the task
 }
 
+// drop takes t out of the queue, because its context has ended. It reports false if t is
+// not there any more. If it reports true, the drain waits until the caller of drop leaves
+// it. So Shutdown does not return before t has its result.
+func (s *scheduler) drop(t job) bool {
+	s.mu.Lock()
+	if !s.remove(t) {
+		s.mu.Unlock()
+		return false
+	}
+	s.drain.Enter() // t was in the queue, so a worker is in the drain, or the pool itself is
+	admitted := s.admit()
+	w, call := s.call()
+	s.stepDrop(t, admitted, call)
+	s.mu.Unlock()
+	if call {
+		s.send(w)
+	}
+	if admitted != nil {
+		admitted.answered <- struct{}{}
+	}
+	return true
+}
+
+// remove takes t out of ready, or out of the tasks of its key. It reports false if it did
+// not find t.
+func (s *scheduler) remove(t job) bool {
+	k, ok := t.(*keyed)
+	if !ok {
+		return s.ready.remove(t)
+	}
+	if k.prev == nil {
+		if !s.ready.remove(t) {
+			return false
+		}
+		s.release(k)
+		return true
+	}
+	k.prev.next = k.next
+	if k.next != nil {
+		k.next.prev = k.prev
+	} else {
+		s.keys[k.key] = k.prev
+		k.prev.wanted = k.wanted
+	}
+	k.key, k.next, k.prev = nil, nil, nil
+	s.behind--
+	return true
+}
+
 // submit accepts t or returns the reason why not. Without wait, this reason can be
-// ErrFull.
-func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
+// ErrFull. queued reports whether t had to wait for a worker or its key when it was
+// accepted.
+func (s *scheduler) submit(ctx context.Context, t job, wait bool) (queued bool, err error) {
 	s.mu.Lock()
 	switch {
 	case s.closed:
 		s.stepSubmit(t, "closed", false)
 		s.mu.Unlock()
-		return ErrClosed
+		return false, ErrClosed
 	case s.fits(t):
-		s.accept(t)
+		queued = s.accept(t)
 		w, call := s.call()
 		s.stepSubmit(t, "in", call)
 		s.mu.Unlock()
 		if call {
 			s.send(w)
 		}
-		return nil
+		return queued, nil
 	case !wait:
 		s.stepSubmit(t, "full", false)
 		s.mu.Unlock()
-		return ErrFull
+		return false, ErrFull
 	}
 	c := s.callers.push(t)
 	s.stepSubmit(t, "waiting", false)
@@ -170,15 +249,15 @@ func (s *scheduler) submit(ctx context.Context, t job, wait bool) error {
 	case <-c.answered:
 	case <-ctx.Done():
 		if s.giveUp(c) {
-			return core.Canceled(ctx)
+			return false, core.Canceled(ctx)
 		}
 		<-c.answered
 	}
 	if c.refused {
 		s.stepAnswer(t)
-		return ErrClosed
+		return false, ErrClosed
 	}
-	return nil
+	return c.queued, nil
 }
 
 // giveUp reports whether c left before it got an answer.
@@ -196,8 +275,7 @@ func (s *scheduler) giveUp(c *caller) bool {
 // call reports whether to send a worker for the tasks in ready. The caller gives w to
 // send after it has released the lock.
 func (s *scheduler) call() (w *poolWorker, ok bool) {
-	last := len(s.resting) - 1
-	if s.idle == 0 && last < 0 || s.coming >= s.ready.size ||
+	if s.idle == 0 && s.rested() == 0 || s.coming >= s.ready.size ||
 		s.coming > 0 && (s.coming >= s.cpus || s.tiny && s.calls.Soon()) {
 		return nil, false
 	}
@@ -210,10 +288,18 @@ func (s *scheduler) call() (w *poolWorker, ok bool) {
 		s.unneeded = min(s.unneeded, s.idle)
 		return nil, true
 	}
-	w, s.resting = s.resting[last], s.resting[:last]
+	if last := len(s.resting) - 1; last >= 0 {
+		w, s.resting = s.resting[last], s.resting[:last]
+	} else {
+		w = &poolWorker{pool: s.pool, number: len(s.workers) + 1}
+		s.workers = append(s.workers, w)
+	}
 	s.drain.Enter() // the pool is open, or a worker calls, so the drain has not ended
 	return w, true
 }
+
+// rested is the number of workers without a goroutine, also of those that do not exist yet.
+func (s *scheduler) rested() int { return len(s.resting) + s.limit - len(s.workers) }
 
 // send starts a goroutine for w. If w is nil, it wakes one that sleeps.
 func (s *scheduler) send(w *poolWorker) {
@@ -314,8 +400,9 @@ func (s *scheduler) next(w *poolWorker) job { //nolint:ireturn // a task has any
 }
 
 // admit accepts the task of the first caller for whom there is room. A worker that
-// becomes free makes room for one task at most. A caller whose key is busy needs a
-// place. If only a worker is free, the next caller without a busy key goes first.
+// becomes free makes room for one task at most, and so does a task that leaves the
+// queue. A caller whose key is busy needs a place. If only a worker is free, the next
+// caller without a busy key goes first.
 func (s *scheduler) admit() *caller {
 	c := s.callers.first
 	switch {
@@ -326,7 +413,7 @@ func (s *scheduler) admit() *caller {
 		return nil
 	}
 	if c != nil {
-		s.accept(c.task)
+		c.queued = s.accept(c.task)
 		s.callers.remove(c)
 	}
 	return c
@@ -373,36 +460,76 @@ func (s *scheduler) close() {
 
 // ring is a queue that grows. Its memory, and not that of the tasks, holds the
 // order. So a worker does not wait for the memory of a task under the lock.
+//
+// Each task has a number, which says where it is in jobs. A task that leaves before its
+// turn leaves a gap.
 type ring struct {
 	jobs  []job // the length is a power of two, or 0
-	first int   // the index of the oldest one, counted without end
-	size  int
+	first int   // the number of the oldest one, counted without end
+	last  int   // the number of the next one to come
+	size  int   // without the gaps
 }
 
+func (r *ring) slot(n int) *job { return &r.jobs[n&(len(r.jobs)-1)] }
+
 func (r *ring) push(t job) {
-	if r.size == len(r.jobs) {
+	if r.last-r.first == len(r.jobs) {
 		r.grow()
 	}
-	r.jobs[(r.first+r.size)&(len(r.jobs)-1)] = t
+	t.spot().at = r.last
+	*r.slot(r.last) = t
+	r.last++
 	r.size++
 }
 
+// pop needs a ring with a task in it.
 func (r *ring) pop() job { //nolint:ireturn // a task has any result type
-	slot := &r.jobs[r.first&(len(r.jobs)-1)]
-	t := *slot
-	*slot = nil // do not keep the task
-	r.first++
-	r.size--
-	return t
+	for {
+		slot := r.slot(r.first)
+		t := *slot
+		r.first++
+		if t != nil {
+			*slot = nil // do not keep the task
+			r.size--
+			return t
+		}
+	}
 }
 
-func (r *ring) grow() {
-	const smallest = 8
-	jobs := make([]job, len(r.jobs)+max(smallest, len(r.jobs)))
-	for i := range r.size {
-		jobs[i] = r.jobs[(r.first+i)&(len(r.jobs)-1)]
+// remove takes t out, and reports whether it was there. A task that a worker took is not
+// there: the place of its number is empty, or has another task.
+func (r *ring) remove(t job) bool {
+	if len(r.jobs) == 0 {
+		return false
 	}
-	r.jobs, r.first = jobs, 0
+	slot := r.slot(t.spot().at)
+	if *slot != t {
+		return false
+	}
+	*slot = nil
+	r.size--
+	return true
+}
+
+// grow makes room for one more. If half of the places are gaps, it only closes the gaps.
+func (r *ring) grow() {
+	const smallest, factor = 8, 2
+	old := *r
+	if len(old.jobs) > 0 && r.size <= len(old.jobs)/2 {
+		*r = ring{jobs: make([]job, len(old.jobs)), size: old.size}
+		for n := old.first; n != old.last; n++ {
+			if t := *old.slot(n); t != nil {
+				t.spot().at = r.last
+				*r.slot(r.last) = t
+				r.last++
+			}
+		}
+		return
+	}
+	r.jobs = make([]job, max(smallest, factor*len(old.jobs)))
+	for n := old.first; n != old.last; n++ {
+		*r.slot(n) = *old.slot(n) // each task keeps its number
+	}
 }
 
 // caller is a call of [Pool.Go] that waits for a place.
@@ -410,6 +537,7 @@ type caller struct {
 	task       job
 	answered   chan struct{} // has room for the one value that is sent
 	refused    bool          // the answer
+	queued     bool          // accepted, and the task had to wait then
 	left       bool          // it is in the list no more
 	prev, next *caller
 }

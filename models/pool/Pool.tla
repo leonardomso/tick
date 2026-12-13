@@ -27,13 +27,15 @@ CONSTANTS
   Stuck,      \* the tasks whose function ends only after a cancel
   Workers,    \* the number of workers
   Queue,      \* the places in the queue
-  Shutdowns,  \* each one is a call of Shutdown
+  Shutdowns,  \* each one is a call of Shutdown or Drain
+  Drains,     \* those of them that are calls of Drain
   Mistake     \* "none", or the mistake of a Broken*.cfg
 
 VARIABLES
   \* the caller of each task
   pc,         \* where the caller is
   ended,      \* the tasks whose context has ended
+  waited,     \* the tasks that leave the queue when their context ends
   \* the scheduler, under its lock
   ready, behind, callers, closed,
   idle,       \* the workers that sleep, without a call
@@ -45,7 +47,7 @@ VARIABLES
   held,       \* the task of the worker, or NoTask
   registered, \* the workers with a context that Shutdown can reach
   hit,        \* the tasks whose own context the pool canceled
-  live,       \* Drain.live: the goroutines, and the pool until the first Shutdown
+  live,       \* Drain.live: the goroutines, the pool until the first Shutdown, and each drop
   ending,     \* the goroutines that are still in live, but have no worker any more
   \* the drain
   canceled,   \* Drain.Ctx has ended
@@ -62,7 +64,7 @@ VARIABLES
   ahead       \* for each task, those of its key that came into the queue before it
 
 counts       == <<idle, coming, leaving, resting>>
-callerVars   == <<pc, ended>>
+callerVars   == <<pc, ended, waited>>
 schedVars    == <<ready, behind, callers, closed, counts, ahead>>
 runVars      == <<registered, hit>>
 lives        == <<live, ending>>
@@ -80,7 +82,7 @@ Ids    == 1..(Workers + Spares)
 \* the condition, and if it is on its way. The four counts say how many of them there are
 \* of each kind, and the model lets any of them be the next one.
 Init ==
-  /\ pc = [t \in Tasks |-> "new"] /\ ended = {}
+  /\ pc = [t \in Tasks |-> "new"] /\ ended = {} /\ waited = {}
   /\ ready = <<>> /\ behind = <<>> /\ callers = <<>> /\ closed = FALSE
   /\ idle = 0 /\ coming = 0 /\ leaving = 0 /\ resting = Workers + Spares
   /\ ahead = [t \in Tasks |-> {}]
@@ -124,6 +126,12 @@ Fits(t, r, b, free, active) == Place(r, b, free) \/ (Len(r) < free /\ ~Busy(t, a
 IsBehind(t, active) == Busy(t, active) /\ Mistake # "no key"
 AcceptR(t, r, active) == IF IsBehind(t, active) THEN r ELSE Append(r, t)
 AcceptB(t, b, active) == IF IsBehind(t, active) THEN Append(b, t) ELSE b
+
+\* dropAtCancel. A task that must wait leaves the queue when its context ends. For another
+\* one a free worker is there, which sees the end of the context. r is ready before t.
+NoteWaits(t, r, free, active) ==
+  waited' = IF t \in Cancelable /\ (IsBehind(t, active) \/ Len(r) >= free) THEN waited \cup {t} ELSE waited
+
 NoteAhead(t, b, active) == ahead' = [ahead EXCEPT ![t] = (Same(t) \cap (active \cup SetOf(b))) \ {t}]
 
 \* call, with r after the change, and c as coming. Only the code knows if the last task
@@ -146,7 +154,7 @@ CheckCaller(t, ok) ==
   /\ pc[t] = "new" /\ ok = (t \notin ended)
   /\ pc' = [pc EXCEPT ![t] = IF ok THEN "open" ELSE "out"]
   /\ IF ok THEN UNCHANGED taskVars ELSE Finish(t, "refused")
-  /\ UNCHANGED <<ended, schedVars, workerVars, drainVars, shutdownVars>>
+  /\ UNCHANGED <<ended, waited, schedVars, workerVars, drainVars, shutdownVars>>
 
 \* The step under the lock. A caller of Go that finds no room can let others run and
 \* look once more. This changes nothing, so it is no step here.
@@ -159,8 +167,9 @@ Submit(t, how, calls) ==
   /\ IF how = "in"
      THEN /\ ready' = AcceptR(t, ready, Active) /\ behind' = AcceptB(t, behind, Active)
           /\ NoteAhead(t, behind, Active)
+          /\ NoteWaits(t, ready, Free, Active)
           /\ Call(ready', coming, calls)
-     ELSE ~calls /\ UNCHANGED <<ready, behind, idle, coming, resting, live, ahead>>
+     ELSE ~calls /\ UNCHANGED <<waited, ready, behind, idle, coming, resting, live, ahead>>
   /\ callers' = IF how = "waiting" THEN Append(callers, t) ELSE callers
   /\ UNCHANGED <<ended, closed, leaving, wpc, held, runVars, ending, drainVars, shutdownVars>>
 
@@ -169,20 +178,67 @@ GiveUp(t) ==
   /\ pc[t] = "waiting" /\ t \in ended /\ t \in SetOf(callers)
   /\ callers' = IF Mistake = "stay" THEN callers ELSE Without(callers, t)
   /\ pc' = [pc EXCEPT ![t] = "out"] /\ Finish(t, "refused")
-  /\ UNCHANGED <<ended, ready, behind, closed, counts, ahead, workerVars, drainVars, shutdownVars>>
+  /\ UNCHANGED <<ended, waited, ready, behind, closed, counts, ahead, workerVars, drainVars, shutdownVars>>
 
 \* A caller that Shutdown refused goes on.
 Answer(t) ==
   /\ pc[t] = "refused"
   /\ pc' = [pc EXCEPT ![t] = "out"] /\ Finish(t, "refused")
-  /\ UNCHANGED <<ended, schedVars, workerVars, drainVars, shutdownVars>>
+  /\ UNCHANGED <<ended, waited, schedVars, workerVars, drainVars, shutdownVars>>
 
 \* The owner of the context ends it. After the task has ended, nobody looks, and
 \* the model does not keep it.
 EndContext(t) ==
   /\ t \in Cancelable \ ended
   /\ ended' = IF finished[t] = 0 THEN ended \cup {t} ELSE ended
-  /\ UNCHANGED <<pc, schedVars, workerVars, drainVars, shutdownVars, taskVars>>
+  /\ UNCHANGED <<pc, waited, schedVars, workerVars, drainVars, shutdownVars, taskVars>>
+
+\* scheduler.drop, in the goroutine of context.AfterFunc. A task that had to wait leaves
+\* the queue when its context ends, also if no worker ever gets free. Its place goes to
+\* one caller, and the next task of its key becomes ready. The Drain waits for the result.
+Drop(t, who, calls) ==
+  LET inReady == t \in SetOf(ready)
+      mine    == IF inReady THEN {i \in DOMAIN behind : behind[i] \in Same(t)} ELSE {}
+      heir    == {behind[i] : i \in {i \in mine : \A j \in mine : i <= j}}
+      r1      == IF heir = {} \/ Mistake = "drop no heir" THEN Without(ready, t)
+                 ELSE Append(Without(ready, t), CHOOSE u \in heir : TRUE)
+      b1      == SelectSeq(behind, LAMBDA u : u # t /\ u \notin heir)
+      active1 == (Active \ {t}) \cup heir
+      open    == IF callers = <<>> \/ Mistake = "drop admits nobody" THEN {}
+                 ELSE IF Place(r1, b1, Free) THEN {1}
+                 ELSE IF Len(r1) < Free THEN {i \in DOMAIN callers : ~Busy(callers[i], active1)}
+                 ELSE {}
+      first   == {i \in open : \A j \in open : i <= j}
+      new     == {callers[i] : i \in first}
+      c       == CHOOSE u \in new : TRUE
+      r2      == IF new = {} THEN r1 ELSE AcceptR(c, r1, active1)
+      b2      == IF new = {} THEN b1 ELSE AcceptB(c, b1, active1)
+      entered == IF Mistake = "drop no enter" THEN live ELSE live + 1
+      can     == idle + resting > 0
+  IN
+  /\ t \in ended \cap waited /\ t \in SetOf(ready) \cup SetOf(behind)
+  /\ Mistake # "no drop"
+  /\ who = IF new = {} THEN "nobody" ELSE c
+  /\ callers' = IF new = {} THEN callers ELSE Without(callers, c)
+  /\ pc' = [u \in Tasks |-> IF u = t THEN "dropping" ELSE IF u \in new THEN "in" ELSE pc[u]]
+  /\ IF new = {} THEN UNCHANGED <<ahead, waited>>
+     ELSE NoteAhead(c, b1, active1) /\ NoteWaits(c, r1, Free, active1)
+  /\ ready' = r2 /\ behind' = b2
+  /\ calls => can /\ coming < Len(r2)
+  /\ (can /\ coming = 0 /\ r2 # <<>>) => calls
+  /\ coming'  = IF calls THEN coming + 1 ELSE coming
+  /\ idle'    = IF calls /\ idle > 0 THEN idle - 1 ELSE idle
+  /\ resting' = IF calls /\ idle = 0 THEN resting - 1 ELSE resting
+  /\ live'    = IF calls /\ idle = 0 THEN entered + 1 ELSE entered
+  /\ UNCHANGED <<ended, closed, leaving, wpc, held, runVars, ending, drainVars, shutdownVars, taskVars>>
+
+\* The task that left the queue gets its result, and then its goroutine leaves the Drain.
+DropEnds(t) ==
+  /\ pc[t] = "dropping"
+  /\ pc' = [pc EXCEPT ![t] = "in"] /\ Finish(t, "refused")
+  /\ live' = live - 1
+  /\ idleCloses' = IF live = 1 THEN idleCloses + 1 ELSE idleCloses
+  /\ UNCHANGED <<ended, waited, schedVars, wpc, held, runVars, ending, canceled, forced, cut, shutdownVars>>
 
 -----------------------------------------------------------------------------
 \* A worker: next, run and settle
@@ -225,7 +281,8 @@ Next1(w, got, who, calls) ==
   /\ who = IF new = {} THEN "nobody" ELSE c
   /\ callers' = IF new = {} THEN callers ELSE Without(callers, c)
   /\ pc' = IF new = {} THEN pc ELSE [pc EXCEPT ![c] = "in"]
-  /\ IF new = {} THEN UNCHANGED ahead ELSE NoteAhead(c, b1, active1)
+  /\ IF new = {} THEN UNCHANGED <<ahead, waited>>
+     ELSE NoteAhead(c, b1, active1) /\ NoteWaits(c, r1, free1, active1)
   /\ behind' = b2
   /\ IF r2 = <<>> \/ (leaves /\ Mistake = "leave blind")
      THEN /\ got = IF rests \/ leaves THEN "rest" ELSE "sleep"
@@ -335,7 +392,7 @@ Close(s) ==
   /\ live' = IF closed /\ Mistake # "leave twice" THEN live ELSE live - 1
   /\ idleCloses' = IF live = 1 /\ live' = 0 THEN idleCloses + 1 ELSE idleCloses
   /\ SGoto(s, "closed")
-  /\ UNCHANGED <<ended, ready, behind, leaving, resting, ahead, wpc, held, runVars, ending, canceled, forced, cut, late, at, result, taskVars>>
+  /\ UNCHANGED <<ended, waited, ready, behind, leaving, resting, ahead, wpc, held, runVars, ending, canceled, forced, cut, late, at, result, taskVars>>
 
 \* The call comes to the select.
 Await(s) ==
@@ -349,9 +406,17 @@ TimeOut(s) ==
   /\ late' = IF spc[s] \in {"new", "closed", "waiting"} THEN late \cup {s} ELSE late
   /\ UNCHANGED <<callerVars, schedVars, workerVars, drainVars, spc, at, result, taskVars>>
 
+\* The select of Drain.Wait sees the end of the context. The call of Pool.Drain returns,
+\* and the tasks go on.
+GoAway(s) ==
+  /\ spc[s] = "waiting" /\ s \in late /\ s \in Drains /\ Mistake # "drain waits"
+  /\ result' = [result EXCEPT ![s] = "away"]
+  /\ SGoto(s, "done")
+  /\ UNCHANGED <<callerVars, schedVars, workerVars, drainVars, late, at, taskVars>>
+
 \* The select sees the end of the context, and d.cancel ends Drain.Ctx.
 Cancel(s) ==
-  /\ spc[s] = "waiting" /\ s \in late
+  /\ spc[s] = "waiting" /\ s \in late /\ (s \notin Drains \/ Mistake = "drain cancels")
   /\ canceled' = TRUE /\ forced' = TRUE
   /\ SGoto(s, "stopping")
   /\ UNCHANGED <<callerVars, schedVars, workerVars, cut, idleCloses, late, at, result, taskVars>>
@@ -384,6 +449,9 @@ CallerStep(t) ==
   \/ \E ok \in BOOLEAN : CheckCaller(t, ok)
   \/ \E how \in Answers, calls \in BOOLEAN : Submit(t, how, calls)
   \/ GiveUp(t) \/ Answer(t)
+DropStep(t) ==
+  \/ DropEnds(t)
+  \/ \E who \in Whos, calls \in BOOLEAN : Drop(t, who, calls)
 WorkerNext(w) == \E got \in Gets, who \in Whos, calls \in BOOLEAN : Next1(w, got, who, calls)
 WorkerStep(w) ==
   \/ WorkerNext(w)
@@ -391,33 +459,35 @@ WorkerStep(w) ==
   \/ Register(w) \/ Unregister(w)
   \/ \E how \in Outcomes : FunctionEnds(w, how)
 ShutdownStep(s) ==
-  \/ Await(s) \/ Cancel(s)
+  \/ Await(s) \/ Cancel(s) \/ GoAway(s)
   \/ \E failed \in BOOLEAN : Return(s, failed)
 
 Next ==
-  \/ \E t \in Tasks : CallerStep(t) \/ EndContext(t)
+  \/ \E t \in Tasks : CallerStep(t) \/ EndContext(t) \/ DropStep(t)
   \/ \E w \in Ids : WorkerStep(w) \/ Stop(w)
   \/ Gone \/ \E n \in 0..Workers : Sweep(n)
   \/ \E s \in Shutdowns : Close(s) \/ TimeOut(s) \/ ShutdownStep(s)
 
 \* Everything goes on, but nobody has to call Shutdown or to end a context.
 Fairness ==
-  /\ \A t \in Tasks : WF_vars(CallerStep(t))
+  /\ \A t \in Tasks : WF_vars(CallerStep(t)) /\ WF_vars(DropStep(t))
   /\ \A w \in Ids : WF_vars(WorkerStep(w)) /\ WF_vars(Stop(w))
   /\ \A s \in Shutdowns : WF_vars(ShutdownStep(s))
   /\ WF_vars(Gone) /\ WF_vars(idle > 0 /\ Sweep(idle))
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 -----------------------------------------------------------------------------
+Dropping == {t \in Tasks : pc[t] = "dropping"}
+
 TypeOK ==
-  /\ pc \in [Tasks -> {"new", "open", "waiting", "in", "refused", "out"}]
+  /\ pc \in [Tasks -> {"new", "open", "waiting", "in", "dropping", "refused", "out"}]
   /\ wpc \in [Ids -> {"asleep", "took", "checked", "ready", "registered", "running", "returned",
                       "settling", "settled", "dead"}]
   /\ spc \in [Shutdowns -> {"new", "closed", "waiting", "stopping", "stopped", "done"}]
   /\ held \in [Ids -> Tasks \cup {NoTask}]
   /\ idle >= 0 /\ coming >= 0 /\ leaving >= 0 /\ resting >= 0
   /\ idle + coming + leaving + resting = Free
-  /\ live = Cardinality(Ids) - resting + ending + (IF closed THEN 0 ELSE 1)
+  /\ live = Cardinality(Ids) - resting + ending + Cardinality(Dropping) + (IF closed THEN 0 ELSE 1)
   /\ closed => callers = <<>>
 
 Running == {w \in Ids : wpc[w] = "running"}
@@ -433,8 +503,8 @@ QueueKept == Waiting(ready, behind, Free) <= Queue
 IdleOnce  == idleCloses <= 1
 
 \* A task starts only after those of its key that came into the queue before it have
-\* ended. So at most one of them runs.
-KeyOrder == \A t \in InHand : \A u \in ahead[t] : finished[u] = 1
+\* ended, or left the queue. So at most one of them runs.
+KeyOrder == \A t \in InHand : \A u \in ahead[t] : finished[u] = 1 \/ u \in Dropping
 
 \* No accepted task is lost: a worker has it, or a list has it, or it has its result.
 NothingLost ==
@@ -461,11 +531,15 @@ AnswerFirst ==
   [][\A w \in Ids : wpc[w] = "settled" /\ wpc'[w] = "asleep" =>
        \A t \in Tasks : pc[t] = "waiting" => pc'[t] # "in"]_vars
 
+\* A call of Drain whose context ended has returned too, but nothing has ended.
 Returned(s) == spc[s] = "done"
+Waited(s)   == Returned(s) /\ result[s] # "away"
 
-\* When Shutdown returns, nothing runs, and each accepted task has its result.
+\* When Shutdown returns, nothing runs, and each accepted task has its result. So it is
+\* when Drain returns nil.
 NothingLeft ==
-  (\E s \in Shutdowns : Returned(s)) =>
+  (\E s \in Shutdowns : Waited(s)) =>
+    /\ Dropping = {}
     /\ resting = Cardinality(Ids) /\ ending = 0
     /\ ready = <<>> /\ behind = <<>>
     /\ \A t \in Tasks : pc[t] = "in" => finished[t] = 1
@@ -483,10 +557,19 @@ ErrorIsTrue ==
 CancelReaches ==
   (\E s \in Shutdowns : spc[s] = "stopped") => \A w \in Running : PoolCanceled(held[w])
 
+\* Only a call of Shutdown cancels a task. Drain does not.
+DrainCancelsNothing == forced => \E s \in Shutdowns \ Drains : spc[s] \in {"stopping", "stopped", "done"}
+
 -----------------------------------------------------------------------------
 \* A task that never ends by itself needs a Shutdown whose context ends.
-Ends == Stuck = {} \/ \E s \in late : spc[s] # "new"
+Ends == Stuck = {} \/ \E s \in late \ Drains : spc[s] # "new"
 ShutdownEnds == \A s \in Shutdowns : (spc[s] # "new" /\ Ends) ~> Returned(s)
+
+\* A call of Drain whose context ends returns, also if a task never ends.
+DrainEnds == \A s \in Drains : (spc[s] # "new" /\ s \in late) ~> Returned(s)
+
+\* A task whose context has ended gets its result, also if no worker ever gets free.
+CanceledEnd == \A t \in Cancelable : t \in ended ~> finished[t] = 1
 TasksEnd     == \A t \in Tasks : (pc[t] # "new" /\ Ends) ~> finished[t] = 1
 
 \* Some tasks never end, but one worker is left. Then each task of another key ends,

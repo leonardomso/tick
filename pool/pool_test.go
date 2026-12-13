@@ -375,3 +375,30 @@ func ExamplePool_TryGo() {
 	// busy, try again later
 	// <nil>
 }
+
+// A payment must never be canceled, also if the program has no more time.
+func ExamplePool_Drain() {
+	ctx := context.Background()
+	payments := pool.New("payments", pool.Policy{
+		Workers: 8,
+		Queue:   1000,
+	})
+	answered := make(chan struct{})
+	payments.Go(ctx, func(context.Context) (string, error) {
+		<-answered
+		return "paid", nil
+	})
+
+	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	err := payments.Drain(stopCtx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		fmt.Println("some payments still run")
+	}
+
+	close(answered) // the payment was not canceled, so it can still end
+	fmt.Println(payments.Drain(ctx), payments.Stats().Completed)
+	// Output:
+	// some payments still run
+	// <nil> 1
+}

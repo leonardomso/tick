@@ -85,6 +85,13 @@ func TestLostError(t *testing.T) {
 			_, _ = task.WaitContext(ended)
 			close(release)
 		},
+		"a failure beside the cancel": func(ctx context.Context, p *pool.Pool) {
+			ctx, cancel := context.WithCancel(ctx)
+			p.Go(ctx, func(ctx context.Context) (int, error) {
+				cancel()
+				return 0, errors.Join(ctx.Err(), check.ErrBoom)
+			})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p, errs := newPool(t), &lostErrors{}

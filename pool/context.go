@@ -5,24 +5,6 @@ import (
 	"sync/atomic"
 )
 
-// valuesContext is canceled like Context, and has the values of values. A task
-// whose own context cannot end gets it.
-type valuesContext struct {
-	context.Context // Drain.Ctx
-
-	values context.Context
-}
-
-// Value asks Drain.Ctx first. It has no values of a user, but context.Cause finds
-// the canceled context through a value. A caller can pass a type that hides the
-// end of a request, and this value of the request must not win.
-func (c *valuesContext) Value(key any) any {
-	if v := c.Context.Value(key); v != nil {
-		return v
-	}
-	return c.values.Value(key)
-}
-
 // taskContext is the context of a task whose own context can end. It ends with
 // that one, and also when the pool cancels the task, and when the task has ended.
 //

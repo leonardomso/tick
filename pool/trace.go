@@ -34,7 +34,7 @@ func look(s *scheduler, done func(), t job, ok bool) bool {
 
 // counts are the variables of the model that the scheduler has as numbers.
 func (s *scheduler) counts() trace.State {
-	return trace.State{"idle": s.idle, "coming": s.coming, "leaving": s.leaving, "resting": len(s.resting)}
+	return trace.State{"idle": s.idle, "coming": s.coming, "leaving": s.leaving, "resting": s.rested()}
 }
 
 // stepSubmit records what submit did with t, and if it called a worker.
@@ -71,7 +71,38 @@ func (s *scheduler) stepNext(w *poolWorker, got string, t job, admitted *caller,
 		if t != nil {
 			got = name(t)
 		}
-		trace.Step(s, "Next1", s.counts(), w.number(), got, who, call)
+		trace.Step(s, "Next1", s.counts(), w.number, got, who, call)
+	}
+}
+
+// stepDrop records that t left the queue because its context ended, which caller got an
+// answer, and if a worker was called. The order puts it after the end of the context.
+func (s *scheduler) stepDrop(t job, admitted *caller, call bool) {
+	if trace.On {
+		done := trace.Order()
+		defer done()
+		who := "nobody"
+		if admitted != nil {
+			who = name(admitted.task)
+		}
+		trace.Step(s, "Drop", s.counts(), name(t), who, call)
+	}
+}
+
+// stepDropEnds records that a task that left the queue gets its result.
+func (t *poolTask[T]) stepDropEnds(p *Pool) {
+	if trace.On {
+		trace.Step(p, "DropEnds", nil, name(t))
+	}
+}
+
+// stepStopOthers records the stop of each worker that does not exist. The model has all
+// of them from the start, and such a worker has no task. exist is the number of the others.
+func (p *Pool) stepStopOthers(exist int) {
+	if trace.On {
+		for n := exist; n < p.tasks.limit; n++ {
+			trace.Step(p, "Stop", nil, n+1)
+		}
 	}
 }
 
@@ -98,7 +129,7 @@ func (w *poolWorker) stepGone() {
 // step records a step of w.
 func (w *poolWorker) step(action string) {
 	if trace.On {
-		trace.Step(w.pool, action, nil, w.number())
+		trace.Step(w.pool, action, nil, w.number)
 	}
 }
 
@@ -106,7 +137,7 @@ func (w *poolWorker) step(action string) {
 // done comes from [trace.Order], and look calls it.
 func (w *poolWorker) look(done func(), action string, ok bool) bool {
 	if trace.On {
-		trace.Step(w.pool, action, nil, w.number(), ok)
+		trace.Step(w.pool, action, nil, w.number, ok)
 		done()
 	}
 	return ok
@@ -115,18 +146,8 @@ func (w *poolWorker) look(done func(), action string, ok bool) bool {
 // functionEnds records that the function of the task of w has ended with err.
 func (w *poolWorker) functionEnds(err error) {
 	if trace.On {
-		trace.Step(w.pool, "FunctionEnds", nil, w.number(), ending(err))
+		trace.Step(w.pool, "FunctionEnds", nil, w.number, ending(err))
 	}
-}
-
-// number is the worker in the model, from 1.
-func (w *poolWorker) number() int {
-	for i := range w.pool.workers {
-		if w == &w.pool.workers[i] {
-			return i + 1
-		}
-	}
-	return 0
 }
 
 // ending is the word of the model for the end of a function with err.

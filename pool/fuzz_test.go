@@ -52,6 +52,9 @@ type poolModel struct {
 	cut       bool
 	completed int64
 	failed    int64
+	accepted  int64
+	dropped   int64
+	refused   int64
 }
 
 type modelTask struct {
@@ -82,8 +85,34 @@ func (m *poolModel) finish(t *modelTask, errs ...error) {
 	m.cut = m.cut || m.canceled
 }
 
-func refuse(t *modelTask, reason error) {
+// refuse ends a task that the pool did not accept.
+func (m *poolModel) refuse(t *modelTask, reason error) {
+	m.refused++
 	t.done, t.errs = true, []error{tick.ErrNotStarted, reason}
+}
+
+// drop ends a task that the pool had accepted.
+func (m *poolModel) drop(t *modelTask, reason error) {
+	m.dropped++
+	t.done, t.errs = true, []error{tick.ErrNotStarted, reason}
+}
+
+// dropCanceled takes the tasks out of the queue whose context has ended. It does not need
+// a free worker.
+func (m *poolModel) dropCanceled() {
+	m.behind = slices.DeleteFunc(m.behind, func(t *modelTask) bool {
+		if t.ctx.Err() != nil {
+			m.drop(t, context.Cause(t.ctx))
+		}
+		return t.done
+	})
+	for _, t := range slices.Clone(m.ready) {
+		if t.ctx.Err() != nil {
+			m.drop(t, context.Cause(t.ctx))
+			m.ready = slices.DeleteFunc(m.ready, func(r *modelTask) bool { return r == t })
+			m.release(t.key)
+		}
+	}
 }
 
 // release makes the next task of key ready.
@@ -111,6 +140,7 @@ func (m *poolModel) fits(t *modelTask) bool {
 }
 
 func (m *poolModel) accept(t *modelTask) {
+	m.accepted++
 	if m.busy(t) {
 		m.behind = append(m.behind, t)
 	} else {
@@ -121,15 +151,16 @@ func (m *poolModel) accept(t *modelTask) {
 // settle gives tasks to the free workers, as long as something changes.
 func (m *poolModel) settle() {
 	for {
+		m.dropCanceled()
 		if m.closed {
 			for _, t := range m.waiting {
-				refuse(t, pool.ErrClosed)
+				m.refuse(t, pool.ErrClosed)
 			}
 			m.waiting = nil
 		}
 		m.waiting = slices.DeleteFunc(m.waiting, func(t *modelTask) bool {
 			if t.ctx.Err() != nil {
-				refuse(t, context.Cause(t.ctx))
+				m.refuse(t, context.Cause(t.ctx))
 			}
 			return t.done
 		})
@@ -152,11 +183,8 @@ func (m *poolModel) settle() {
 		t := m.ready[0]
 		m.ready = m.ready[1:]
 		switch {
-		case t.ctx.Err() != nil:
-			refuse(t, context.Cause(t.ctx))
-			m.release(t.key)
 		case m.canceled:
-			refuse(t, pool.ErrClosed)
+			m.drop(t, pool.ErrClosed)
 			m.release(t.key)
 			m.cut = true
 		default:
@@ -168,8 +196,11 @@ func (m *poolModel) settle() {
 
 var errEnded = errors.New("the caller ended the context")
 
+// shutdownCall is a call of Shutdown, or of Drain.
 type shutdownCall struct {
 	cancel context.CancelFunc
+	drains bool
+	left   bool // a Drain whose context ended first
 	err    error
 	done   bool
 }
@@ -223,10 +254,19 @@ func runPoolProgram(t *testing.T, program []byte) {
 			calls = append(calls, call)
 			go func() { call.err = p.Shutdown(ctx); call.done = true }()
 			m.closed = true
+		case 4: // Drain
+			ctx, cancel := context.WithCancel(context.Background())
+			call := &shutdownCall{cancel: cancel, drains: true}
+			calls = append(calls, call)
+			go func() { call.err = p.Drain(ctx); call.done = true }()
+			m.closed = true
 		case 6: // the context of a Shutdown ends
 			if n := len(calls); n > 0 {
 				call := calls[int(arg)%n]
-				m.canceled = m.canceled || !call.done
+				if !call.done {
+					m.canceled = m.canceled || !call.drains
+					call.left = call.drains
+				}
 				call.cancel()
 			}
 		}
@@ -254,6 +294,10 @@ func runPoolProgram(t *testing.T, program []byte) {
 	}
 	for i, c := range calls {
 		c.cancel()
+		if c.left {
+			check.Is(t, c.err, context.Canceled)
+			continue
+		}
 		if !c.done || (c.err != nil) != m.cut {
 			t.Fatalf("Shutdown %d: done %v, %v. Cut: %v", i, c.done, c.err, m.cut)
 		}
@@ -304,6 +348,7 @@ func startTask(t *testing.T, p *pool.Pool, m *poolModel, task *modelTask, try bo
 			m.accept(task) // settle gives it to a worker
 			return
 		}
+		m.refused++
 		check.Is(t, err, tick.ErrNotStarted)
 		if accepted != nil {
 			t.Fatal("got a task and an error")
@@ -320,9 +365,9 @@ func startTask(t *testing.T, p *pool.Pool, m *poolModel, task *modelTask, try bo
 	}()
 	switch {
 	case task.ctx.Err() != nil:
-		refuse(task, errEnded)
+		m.refuse(task, errEnded)
 	case m.closed:
-		refuse(task, pool.ErrClosed)
+		m.refuse(task, pool.ErrClosed)
 	default:
 		m.waiting = append(m.waiting, task)
 	}
@@ -330,7 +375,10 @@ func startTask(t *testing.T, p *pool.Pool, m *poolModel, task *modelTask, try bo
 
 func compare(t *testing.T, p *pool.Pool, m *poolModel, calls []*shutdownCall) {
 	t.Helper()
-	want := pool.Stats{Running: len(m.running), Queued: m.queued(), Completed: m.completed, Failed: m.failed}
+	want := pool.Stats{
+		Running: len(m.running), Queued: m.queued(), Completed: m.completed, Failed: m.failed,
+		Accepted: m.accepted, Dropped: m.dropped, Refused: m.refused,
+	}
 	if got := p.Stats(); got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -368,7 +416,7 @@ func compare(t *testing.T, p *pool.Pool, m *poolModel, calls []*shutdownCall) {
 	}
 	idle := m.closed && len(m.running)+m.queued() == 0
 	for i, c := range calls {
-		if c.done != idle {
+		if c.done != (idle || c.left) {
 			t.Fatalf("Shutdown %d: returned %v, want %v", i, c.done, idle)
 		}
 	}

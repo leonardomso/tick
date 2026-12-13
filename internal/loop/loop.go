@@ -114,7 +114,8 @@ func loop(g *group.Group, name string, policy Policy, f func(context.Context) er
 		turn := func(ctx context.Context) (none struct{}, err error) {
 			err = f(ctx)
 			if errors.Is(err, ErrStop) {
-				stop, err = true, nil
+				stop = true
+				err = core.Without(err, func(e error) bool { return errors.Is(e, ErrStop) })
 			}
 			meaning := core.MeaningOf(ctx, err)
 			failed = meaning == core.NeverRan || meaning == core.Failure
@@ -132,7 +133,7 @@ func loop(g *group.Group, name string, policy Policy, f func(context.Context) er
 				wait(ctx, 0)
 				continue
 			case meaning == core.Echo:
-				*err = nil // the normal end of a loop
+				*err = core.BesideCancel(ctx, *err) // a cancel is the normal end of a loop, but not a failure beside it
 				return
 			case failed || meaning != core.NewPanic: // TaskEnd can add a panic to a failure
 				return

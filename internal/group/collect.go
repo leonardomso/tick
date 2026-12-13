@@ -9,15 +9,26 @@ import (
 
 // Collect is tick.Collect.
 func Collect[T any](ctx context.Context, limit int, f func(context.Context, *Collector[T]) error) ([]T, error) {
-	c := &Collector[T]{}
-	_, err := run(ctx, limit, false, "Collect", func(g *Group) (struct{}, error) {
-		c.group = g
-		return struct{}{}, f(g.Context(), c)
-	})
+	c, err := collect(ctx, limit, false, "Collect", f)
 	if err != nil {
 		return nil, err
 	}
-	return c.results(), nil
+	return gather(c, func(r core.Result[T]) T { return r.Value }), nil
+}
+
+// CollectAll is tick.CollectAll.
+func CollectAll[T any](ctx context.Context, limit int, f func(context.Context, *Collector[T]) error) ([]core.Result[T], error) {
+	c, err := collect(ctx, limit, true, "CollectAll", f)
+	return gather(c, func(r core.Result[T]) core.Result[T] { return r }), err
+}
+
+func collect[T any](ctx context.Context, limit int, all bool, name string, f func(context.Context, *Collector[T]) error) (*Collector[T], error) {
+	c := &Collector[T]{}
+	_, err := run(ctx, limit, all, name, func(g *Group) (struct{}, error) {
+		c.group = g
+		return struct{}{}, f(g.Context(), c)
+	})
+	return c, err
 }
 
 // Collector is tick.Collector. It keeps its tasks in a list, in the order of the
@@ -46,13 +57,16 @@ func (c *Collector[T]) Go(name string, f func(context.Context) (T, error)) {
 	c.group.add(name, t)
 }
 
-// results returns the results after all tasks have succeeded.
-func (c *Collector[T]) results() []T {
+// gather returns a part of the result of each task, after all tasks have ended. It
+// skips a task of which the call of Go came too late and panicked.
+func gather[T, R any](c *Collector[T], part func(core.Result[T]) R) []R {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	all := make([]T, 0, c.count)
+	all := make([]R, 0, c.count)
 	for t := c.first; t != nil; t = t.after {
-		all = append(all, t.val)
+		if t.ended {
+			all = append(all, part(t.Result))
+		}
 	}
 	return all
 }
@@ -60,12 +74,12 @@ func (c *Collector[T]) results() []T {
 // collectTask is a task and its result, in one allocation.
 type collectTask[T any] struct {
 	link
+	core.Result[T]
 
 	after *collectTask[T] // the task of the next call of Go
 	name  string
 	f     func(context.Context) (T, error)
-	val   T
-	err   error
+	ended bool
 }
 
 func (t *collectTask[T]) run(g *Group) {
@@ -74,15 +88,16 @@ func (t *collectTask[T]) run(g *Group) {
 		return
 	}
 	defer t.settle(g)
-	core.Exec(g.outcome.ctx, g.hook, t.name, core.Single, t.f, &t.val, &t.err)
+	core.Exec(g.outcome.ctx, g.hook, t.name, core.Single, t.f, &t.Value, &t.Err)
 }
 
 func (t *collectTask[T]) settle(g *Group) {
 	t.f = nil // do not keep what f captured until the end
-	g.settle(t, t.err)
+	t.ended = true
+	g.settle(t, t.Err)
 }
 
 func (t *collectTask[T]) refuse(g *Group) {
-	t.err = core.NotStarted(t.name, core.Canceled(g.outcome.ctx))
+	t.Err = core.NotStarted(t.name, core.Canceled(g.outcome.ctx))
 	t.settle(g)
 }

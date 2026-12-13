@@ -518,50 +518,155 @@ func fuzzMap(t *testing.T, s *script) {
 		r.next(never)
 	}
 
-	ctx, cancel := context.WithCancelCause(t.Context())
-	defer cancel(nil)
-	if cancelAt > 0 {
-		time.AfterFunc(cancelAt, func() { cancel(errParent) })
+	runs := map[string]func(context.Context, func(context.Context, *refTask) (int, error)) ([]int, error){
+		"Map": func(ctx context.Context, f func(context.Context, *refTask) (int, error)) ([]int, error) {
+			return tick.Map(ctx, tick.Limit(limit), "t", items, f)
+		},
+		"ForEach": func(ctx context.Context, f func(context.Context, *refTask) (int, error)) ([]int, error) {
+			got := make([]int, len(items))
+			err := tick.ForEach(ctx, tick.Limit(limit), "t", items, func(ctx context.Context, item *refTask) (err error) {
+				got[item.i], err = f(ctx, item)
+				return err
+			})
+			return got, err
+		},
+		"ForEachIndex": func(ctx context.Context, f func(context.Context, *refTask) (int, error)) ([]int, error) {
+			got := make([]int, len(items))
+			err := tick.ForEachIndex(ctx, tick.Limit(limit), "t", len(items), func(ctx context.Context, i int) (err error) {
+				got[i], err = f(ctx, items[i])
+				return err
+			})
+			return got, err
+		},
 	}
-	begin := time.Now()
-	calls := make([]atomic.Int64, len(items))
-	got, err := tick.Map(ctx, tick.Limit(limit), "t", items, func(ctx context.Context, item *refTask) (int, error) {
-		if at := time.Since(begin); calls[item.i].Add(1) != 1 || !item.ran || at != item.start {
-			t.Errorf("item %d started at %v, want %v at %v", item.i, at, item.ran, item.start)
+	for name, run := range runs {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		if cancelAt > 0 {
+			time.AfterFunc(cancelAt, func() { cancel(errParent) })
 		}
-		return item.run(ctx)
-	})
-	if took := time.Since(begin); took != r.now {
-		t.Errorf("Map took %v, want %v", took, r.now)
+		begin := time.Now()
+		calls := make([]atomic.Int64, len(items))
+		got, err := run(ctx, func(ctx context.Context, item *refTask) (int, error) {
+			if at := time.Since(begin); calls[item.i].Add(1) != 1 || !item.ran || at != item.start {
+				t.Errorf("%s: item %d started at %v, want %v at %v", name, item.i, at, item.ran, item.start)
+			}
+			return item.run(ctx)
+		})
+		if took := time.Since(begin); took != r.now {
+			t.Errorf("%s took %v, want %v", name, took, r.now)
+		}
+		cancel(nil)
+		for i, item := range items {
+			if item.ran != (calls[i].Load() == 1) {
+				t.Errorf("%s: item %d ran %d times, want %v", name, i, calls[i].Load(), item.ran)
+			}
+		}
+		if name == "Map" && err != nil && got != nil {
+			t.Errorf("got %v and the error %v", got, err)
+		}
+		checkItems(t, r, got, err)
 	}
-	for i, item := range items {
-		if item.ran != (calls[i].Load() == 1) {
-			t.Errorf("item %d ran %d times, want %v", i, calls[i].Load(), item.ran)
-		}
-	}
-	if r.cut || len(r.errs) > 0 {
-		if err == nil || got != nil {
-			t.Fatalf("got %v and %v, want the errors %q, cut %v", got, err, r.errs, r.cut)
-		}
-		if r.cut {
-			check.Is(t, err, context.Canceled)
-			check.Is(t, err, errParent)
-		}
-		for _, m := range []string{"[a]", "[b]"} {
-			checkCount(t, err.Error(), m, r.errs, false)
-		}
-		for i := range items {
-			checkCount(t, err.Error(), mark(endPanic, i), r.errs, false)
+}
+
+// checkItems compares the result of a Map with the reference.
+func checkItems(t *testing.T, r *reference, got []int, err error) {
+	t.Helper()
+	if !r.cut && len(r.errs) == 0 {
+		check.Nil(t, err)
+		for i, v := range got {
+			if v != i {
+				t.Errorf("result %d is %d", i, v)
+			}
 		}
 		return
 	}
-	check.Nil(t, err)
-	if len(got) != len(items) {
-		t.Fatalf("%d results for %d items", len(got), len(items))
+	if err == nil {
+		t.Fatalf("got no error, want %q, cut %v", r.errs, r.cut)
 	}
-	for i, v := range got {
-		if v != i {
-			t.Errorf("result %d is %d", i, v)
+	if r.cut {
+		check.Is(t, err, context.Canceled)
+		check.Is(t, err, errParent)
+	}
+	for _, m := range []string{"[a]", "[b]"} {
+		checkCount(t, err.Error(), m, r.errs, false)
+	}
+	for i := range maxOps {
+		checkCount(t, err.Error(), mark(endPanic, i), r.errs, false)
+	}
+}
+
+// FuzzCollect runs a random body of a Collect or a CollectAll, and compares each
+// result with the reference.
+func FuzzCollect(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte("\x01\x01\x00\x03\x00\x01\x01\x00\x00\x01\x01\x00\x03\x01\x00"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		synctest.Test(t, func(t *testing.T) { fuzzCollect(t, &script{data: data}) })
+	})
+}
+
+func fuzzCollect(t *testing.T, s *script) {
+	t.Helper()
+	p := randomProgram(s)
+	p.ops = slices.DeleteFunc(p.ops, func(op operation) bool { return op.kind == opWait }) // nobody can wait here
+	p.cleanups = nil
+	p.body %= bodyJoins
+	want := p.simulate()
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	if p.cancel > 0 {
+		time.AfterFunc(p.cancel, func() { cancel(errParent) })
+	}
+	started := slices.Repeat([]time.Duration{-1}, len(p.tasks))
+	begin := time.Now()
+	body := func(_ context.Context, c *tick.Collector[int]) error {
+		for _, op := range p.ops {
+			if op.kind == opSleep {
+				time.Sleep(op.sleep)
+			} else {
+				c.Go(fmt.Sprint("t", op.task), func(ctx context.Context) (int, error) {
+					started[op.task] = time.Since(begin)
+					return p.tasks[op.task].run(ctx)
+				})
+			}
+			synctest.Wait()
+		}
+		switch p.body {
+		case bodyOwnError:
+			return errors.New("[body]")
+		case bodyPanics:
+			panic("[pb]")
+		}
+		return nil
+	}
+	if p.all {
+		got, err := tick.CollectAll(ctx, tick.Limit(p.limit), body)
+		if len(got) != len(p.tasks) {
+			t.Fatalf("got %d results for %d calls", len(got), len(p.tasks))
+		}
+		errs := make([]error, len(got))
+		for i, r := range got {
+			errs[i] = r.Err
+			checkResult(t, i, r.Err, p.tasks[i].result)
+			if r.Err == nil && r.Value != i {
+				t.Errorf("task %d has the value %d", i, r.Value)
+			}
+		}
+		checkError(t, p, want, errs, err)
+	} else {
+		got, err := tick.Collect(ctx, tick.Limit(p.limit), body)
+		if err == nil && len(got) != len(p.tasks) || err != nil && got != nil {
+			t.Fatalf("got %v and %v for %d calls", got, err, len(p.tasks))
+		}
+		checkItems(t, want, got, err)
+	}
+	if took := time.Since(begin); took != want.now {
+		t.Errorf("took %v, want %v", took, want.now)
+	}
+	for i, task := range p.tasks {
+		if ran := started[i] >= 0; ran != task.ran || ran && started[i] != task.start {
+			t.Errorf("task %d started at %v, want %v at %v", i, started[i], task.ran, task.start)
 		}
 	}
 }

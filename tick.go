@@ -260,12 +260,34 @@ func Collect[T any](ctx context.Context, limit Limit, f func(ctx context.Context
 	})
 }
 
-// Collector starts the tasks of a [Collect]. The zero value is not usable. Its
+// CollectAll is like [Collect], but an error does not cancel the other tasks. It
+// always returns one [Result] for each call of [Collector.Go], in the order of the
+// calls. This is also true after an error, a cancel or a panic of f.
+//
+// The error joins the errors of all the tasks with [errors.Join], in the order in
+// which they happened, and the error of f. It is nil if f and every task succeeded.
+// An error of f cancels no task.
+//
+// A panic is a bug and not an expected failure, so it still cancels the other tasks
+// at once, as in [RunAll]. A task that never ran, because of a panic or because ctx
+// ended, has an error that matches [ErrNotStarted]. If the end of ctx cuts work, the
+// error of CollectAll matches ctx.Err() and [context.Cause].
+//
+// If f panics, the [PanicError] has the name "CollectAll". Everything else is the same
+// as for [Collect].
+func CollectAll[T any](ctx context.Context, limit Limit, f func(ctx context.Context, c *Collector[T]) error) ([]Result[T], error) {
+	return group.CollectAll(ctx, int(limit), func(ctx context.Context, c *group.Collector[T]) error {
+		return f(ctx, (*Collector[T])(c))
+	})
+}
+
+// Collector starts the tasks of a [Collect] or a [CollectAll]. The zero value is not usable. Its
 // method is safe for concurrent use.
 type Collector[T any] group.Collector[T]
 
 // Go starts f as a task and returns at once. It blocks while limit tasks run.
-// After a failure, or if the context ended, f never runs and Go returns at once.
+// After a failure of a Collect, or if the context ended, f never runs and Go returns
+// at once. For a CollectAll, only a panic is such a failure.
 //
 // The result of f gets the place of this call among all calls of Go. If several
 // goroutines call Go, that is the order in which the calls began.
@@ -273,7 +295,7 @@ type Collector[T any] group.Collector[T]
 // The name appears in panics and in the [Hook].
 //
 // A task may call Go too, but read about limits in the package documentation
-// first. Go panics after Collect has waited for the tasks.
+// first. Go panics after Collect or CollectAll has waited for the tasks.
 func (c *Collector[T]) Go(name string, f func(context.Context) (T, error)) {
 	(*group.Collector[T])(c).Go(name, f)
 }

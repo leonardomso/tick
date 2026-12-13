@@ -124,6 +124,24 @@ func ExampleCollect() {
 	// Output: [1 5 5] <nil>
 }
 
+func ExampleCollectAll() {
+	results, err := tick.CollectAll(context.Background(), tick.NoLimit, func(_ context.Context, c *tick.Collector[int]) error {
+		for _, s := range []string{"1", "two", "3"} {
+			c.Go("parse", func(context.Context) (int, error) { return strconv.Atoi(s) })
+		}
+		return nil
+	})
+	for i, r := range results {
+		fmt.Println(i, r.Value, r.Err != nil)
+	}
+	fmt.Println(err)
+	// Output:
+	// 0 1 false
+	// 1 0 true
+	// 2 3 false
+	// strconv.Atoi: parsing "two": invalid syntax
+}
+
 func ExampleTry() {
 	parse := func(context.Context) (int, error) { panic("bad input") }
 

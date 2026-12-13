@@ -6,6 +6,7 @@
 //   - [Run] starts a [Group] of tasks that succeed or fail together
 //   - [RunAll] lets every task finish, and returns all the errors
 //   - [Collect] runs tasks with one type of result, and returns their results
+//   - [CollectAll] does the same, and keeps the error of each task
 //   - [Map] calls one function for each item of a slice
 //   - [ForEach] does the same without results, and [MapAll] keeps each error
 //   - [ForEachIndex] does it for the numbers below n, without a slice
@@ -52,10 +53,10 @@
 // all slots are taken. So give the group one slot for each task that runs until
 // the end of the context.
 //
-// A task that calls Go on its own full group waits for the slot that it holds.
-// Call [Run] inside the task instead. The nested work then has its own limit.
 // [PerCPU] is a limit for tasks that compute, and [NoLimit] removes the limit.
 //
+// A task that calls Go on its own full group waits for the slot that it holds.
+// Call [Run] inside the task instead. The nested work then has its own limit.
 //
 // # Misuse
 //

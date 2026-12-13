@@ -97,9 +97,9 @@ var (
 	// open breaker. It is safe to try again.
 	//
 	// The error of a function that runs several tasks, such as [Run], [MapAll] or
-	// [Stream], is about all of them. It can match if one of them never ran, although others did. If your function
-	// returns such an error from its own work, the error of the function
-	// matches too.
+	// [Stream], is about all of them. It can match if one of them never ran,
+	// although others did. If your function returns such an error from its own
+	// work, the error of the function matches too.
 	ErrNotStarted = core.ErrNotStarted
 
 	// ErrGoexit is in the error of a task that called [runtime.Goexit] instead

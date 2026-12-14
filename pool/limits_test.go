@@ -8,6 +8,7 @@ import (
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/check"
+	"github.com/leonardomso/tick/internal/trace"
 	"github.com/leonardomso/tick/pool"
 )
 
@@ -44,6 +45,9 @@ func TestPoolWithoutALimit(t *testing.T) {
 	})
 
 	check.Bubble(t, "cancels all of them in a Shutdown", func(t *testing.T) {
+		if trace.On {
+			t.Skip("a Shutdown records one step for each worker of the limit")
+		}
 		p := pool.New("p", pool.Policy{Workers: int(tick.NoLimit)})
 		for range 100 {
 			p.Go(context.Background(), check.UntilCanceled)
@@ -62,6 +66,9 @@ func TestPoolWithoutALimit(t *testing.T) {
 
 // A pool uses few workers again and again, whatever its limit is.
 func TestPoolReusesItsWorkers(t *testing.T) {
+	if trace.On {
+		t.Skip("each recorded step allocates")
+	}
 	check.Bubble(t, "one after the other", func(t *testing.T) {
 		p := pool.New("p", pool.Policy{Workers: 1 << 30, Queue: 1})
 		perTask := testing.AllocsPerRun(1000, func() { _, _ = p.Go(context.Background(), check.Value(1)).Wait() })

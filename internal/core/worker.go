@@ -153,7 +153,9 @@ func (d *Drain) Wait(ctx context.Context, owner string) (err error, ok bool) { /
 		select {
 		case <-d.idle: // both happened, and the end of the work is better news
 		default:
+			done := trace.Order() // after the step of the one who ended ctx
 			d.step("GoAway", ctx)
+			done()
 			return nil, false
 		}
 	}

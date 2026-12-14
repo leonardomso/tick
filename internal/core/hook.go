@@ -13,8 +13,8 @@ import (
 // version may add fields, so use field names when you write a Hook.
 //
 // Callbacks run on the goroutine of the task, or of the caller that waits for
-// it, and must be safe for concurrent use. Only Stuck and Lost have a goroutine of
-// their own. A panic or a [runtime.Goexit] in TaskStart or TaskEnd counts as one of
+// it, and must be safe for concurrent use. Only Stuck, and Lost in most cases, have a
+// goroutine of their own. A panic or a [runtime.Goexit] in TaskStart or TaskEnd counts as one of
 // the task.
 type Hook struct {
 	// TaskStart is called before a task runs. The context it returns is passed
@@ -47,12 +47,16 @@ type Hook struct {
 	// error that matters, or handle it in the function.
 	//
 	// It is also called for a task of Pool.Go that the pool refused because it was
-	// shut down, and for a task that came after Scope.Close. It is not called for a panic, which goes to Panicked, or if the
-	// context of the caller ended the task.
+	// shut down, and for a task that came after Scope.Close or Scope.Drain. It is not called
+	// for a panic, which goes to Panicked, or if the context of the caller ended the task.
+	//
+	// If a task of a Scope fails after a Drain has given up, Lost is called at once, on the
+	// goroutine of the task. A later Close still returns that error. So Lost must not call
+	// Close or Drain of that scope, because it would wait for itself.
 	//
 	// ctx is the context of the caller. tick finds no task that this context keeps,
-	// such as through a value. Lost runs on a goroutine of its own. A panic in it goes
-	// to the log.
+	// such as through a value. In the other cases, Lost runs on a goroutine of its own. A
+	// panic in it goes to the log.
 	//
 	// If it is nil, tick writes the error to the log with [slog.Default]. It does this
 	// without a hook too.

@@ -64,17 +64,17 @@ func (s *scheduler) state() trace.State {
 	return state
 }
 
-// stepWorker records a step that is not under the lock of the scheduler.
-func stepWorker(action string) {
+// stepOutside records a step that is not under the lock of the scheduler.
+func stepOutside(action string, params ...any) {
 	if trace.On {
-		record(action, nil, nil)
+		record(action, nil, nil, params...)
 	}
 }
 
 // release ends the context after the last task. A call of Go from outside of a scope can
 // see that, so it is a step.
 func (g *Group) release(cause error) {
-	if trace.On {
+	if trace.On && g.scope {
 		done := trace.Order()
 		defer done()
 		record("Cancel", nil, nil)
@@ -106,15 +106,16 @@ func (g *Group) endBody(err error) {
 	}
 }
 
-// settle records how t ended.
-func (g *Group) settle(t runner, err error) {
+// settle records how t ended. It returns what nobody may read; see outcome.fail.
+func (g *Group) settle(t runner, err error) (lost []error) {
 	if trace.On {
 		end := g.ordered("Settle", t)
 		defer end()
 	}
 	if err != nil {
-		g.outcome.fail(err)
+		return g.outcome.fail(err)
 	}
+	return nil
 }
 
 // ordered begins a step that can end the context. The returned function ends it.

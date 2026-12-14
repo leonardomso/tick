@@ -4,7 +4,7 @@ These packages hold the code of `tick`, and what the public packages share. Go s
 
 | Package | What it does | Use it when |
 |---|---|---|
-| `group` | The code of `tick.Run`, `tick.RunAll`, `tick.RunJoin`, `tick.Open`, `tick.Collect`, `tick.CollectAll`, `tick.Try` and `tick.Group` | You change them, or you build something on a group |
+| `group` | The code of `tick.Run`, `tick.RunAll`, `tick.RunJoin`, `tick.Open` with its `Close` and `Drain`, `tick.Collect`, `tick.CollectAll`, `tick.Try` and `tick.Group` | You change them, or you build something on a group |
 | `item` | The code of `tick.Map`, `tick.MapAll`, `tick.ForEach` and `tick.ForEachIndex`, and the queue of a stream | You change them |
 | `stream` | The code of `tick.Stream`, `tick.StreamUnordered` and `tick.StreamTasks` | You change them |
 | `race` | The code of `tick.Race` | You change it |
@@ -38,10 +38,10 @@ Why it exists: each public package must keep the same [contract](../docs/design.
 | Compare with an error of a user | `Matches`, and not `errors.Is`, which panics if the target cannot be compared |
 | Call the methods of a user's error safely | `TryMethods`, where a panic still belongs to the function that returned the error |
 | Report a panic that nobody might read | `ReportAll` |
-| Report an error that nobody read | `WatchError`, before `Finish` |
+| Report an error that nobody read | `WatchError`, before `Finish`. Use `ReportLost` if you already know that the owner can be gone |
 | Wait for canceled work | `WatchStuck` before the wait, and `Stop` after it. It names the tasks that ignore the cancel |
 | Keep a worker alive after `runtime.Goexit` | `Keep` |
-| Follow accepted work until `Shutdown` returns | `Drain` |
+| Follow accepted work until `Shutdown` returns | `Drain`. A `Scope` does not use it, because its scheduler already counts the tasks |
 | Close something after its last user has left | `Gate` |
 
 `tick` gives some types of `core` to users, such as `Task` and `Hook`. Each exported method on such a type is public. For a helper that only tick can use, write a function.

@@ -22,6 +22,7 @@ type outcome struct {
 	errs  []error // failures, the first one first
 	cut   error   // the parent context ended and cut work short
 	words bool    // cut has the words of a task or of the body
+	late  bool    // a Drain has returned without the end of the tasks
 }
 
 // mode says what a failure does. A new panic is always kept, and always cancels.
@@ -38,11 +39,26 @@ func (o *outcome) open(parent context.Context, mode mode) {
 	o.mode = mode
 }
 
-// fail records the error of a task, and cancels the group if needed.
-func (o *outcome) fail(err error) {
+// fail records the error of a task, and cancels the group if needed. If a Drain has given
+// up before, fail returns the failures in err, because the owner can be gone.
+func (o *outcome) fail(err error) (lost []error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	before := len(o.errs)
 	o.record(err)
+	if o.late {
+		return slices.Clone(o.errs[before:])
+	}
+	return nil
+}
+
+// giveUp returns the result so far, for a Drain that gives up. Each failure is in it, or
+// fail returns it later.
+func (o *outcome) giveUp() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.late = true // in one step with the rest, so that no failure is in both or in none
+	return o.combined()
 }
 
 // add records the error of a cleanup. It cancels nothing, because all work is done.
@@ -56,6 +72,11 @@ func (o *outcome) add(err error) {
 func (o *outcome) result() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.combined()
+}
+
+// combined is the result, under the lock.
+func (o *outcome) combined() error {
 	errs := o.errs
 	if o.cut != nil && (o.words || !slices.ContainsFunc(errs, o.tellsCut)) {
 		errs = append([]error{o.cut}, errs...)

@@ -60,6 +60,12 @@ func (l *lostError) collected() bool {
 	return read
 }
 
+// ReportLost reports err, the error of the task name, at once and on this goroutine. Use it
+// if the owner of the task can be gone. hook can be nil.
+func ReportLost(ctx context.Context, hook *Hook, name string, err error) {
+	(&lostError{err: err, ctx: ctx, hook: hook, name: name}).report()
+}
+
 func (l *lostError) report() {
 	if l.hook == nil || l.hook.Lost == nil {
 		l.log()

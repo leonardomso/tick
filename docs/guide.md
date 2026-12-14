@@ -58,7 +58,7 @@ The second way is for these panics:
 
 - each panic in a `Pool`, a `Batcher` or a `Share`
 - a panic after which a `Loop` or an `Every` continues
-- each panic in a task of a [`Scope`](../README.md#open), because its owner can call `Close` much later
+- each panic in a task of a [`Scope`](../README.md#open), because its owner can call `Close` much later, or never
 - a panic that comes too late for the result of a `Race`, a `Hedge`, a `Stream`, a `StreamUnordered` or a `StreamTasks`
 
 One panic can be reported twice. For example, a pool task waits for a batch, and the batch panics. Then the batch and the pool each report it.
@@ -77,11 +77,12 @@ tick looks for such tasks. If a task failed, and your program dropped it without
 | It panicked | `Hook.Panicked` gets it at once |
 | Its own context ended | No, because the caller did that |
 | Its own context ended, and it returned another failure too | Yes |
-| It came after `Close` of its [`Scope`](../README.md#open) | Yes |
+| It came after `Close` or `Drain` of its [`Scope`](../README.md#open) | Yes |
+| It failed after a `Drain` of its `Scope` [gave up](#stop-in-time) | Yes, at once |
 
 The garbage collector of Go finds these tasks. So a report can come minutes later, and it does not come if the program ends first. Use it to find a mistake, and not to handle errors. For errors that you expect, write the code in the function of the task.
 
-Only a [`Pool`](../pool/README.md), and a late task of a `Scope`, need this. In a group, each error reaches the caller of [`Run`](../README.md#run).
+Only a [`Pool`](../pool/README.md), and a late task of a `Scope`, need this. A `Drain` that gave up is the one case without the garbage collector: the owner can be gone, so tick does not wait. A later `Close` returns the same error. In a group, each error reaches the caller of [`Run`](../README.md#run).
 
 ## Find each stuck task
 
@@ -103,7 +104,7 @@ tick reports each stuck task once, and then waits as before. The time starts whe
 | The owner | It waits for canceled work |
 |---|---|
 | [`Run`](../README.md#run), [`RunAll`](../README.md#runall), [`RunJoin`](../README.md#runjoin), [`Collect`](../README.md#collect), [`CollectAll`](../README.md#collectall) | After its function has returned |
-| [`Scope`](../README.md#open) | During `Close` |
+| [`Scope`](../README.md#open) | During `Close` and `Drain` |
 | [`Map`](../README.md#map), [`MapAll`](../README.md#mapall), [`ForEach`](../README.md#foreach), [`ForEachIndex`](../README.md#foreachindex), [`Race`](../README.md#race) | During the whole call |
 | [`Stream`](../README.md#stream), [`StreamUnordered`](../README.md#streamunordered), [`StreamTasks`](../README.md#streamtasks) | When the reader asks for the next result, or has left the loop |
 | [`Hedge`](../guard/README.md#hedge) | When a copy ends, or when the next copy would have started |
@@ -141,6 +142,22 @@ In a `Batcher` or a `Share`, put the data that your function needs into the item
 6. **Start a new `Run` for each piece of work.** The group of the service keeps each `Group.Cleanup`, and each error of a `RunAll`, until the service ends. With one for each request, the memory grows without end.
 
 The service is correct when you send the signal and `Run` returns nil within that time.
+
+## Stop in time
+
+Your program gets a signal, and 30 seconds later the platform kills it. Everything that has an owner must end before that. Some tasks do not obey, and some must not be canceled.
+
+| What must end | It may take as long as it needs | It must return in time |
+|---|---|---|
+| A [`Scope`](../README.md#open) with tasks that end by themselves | `Close` | `Drain` |
+| A `Scope` with loops | `Cancel`, and then `Close` | `Cancel`, and then `Drain` |
+| A [`Pool`](../pool/README.md) | `Shutdown` | [`Drain`](../pool/README.md#stop-without-a-cancel) |
+
+- **`Close` and `Shutdown` leave no goroutine behind.** When their context ends, they cancel the tasks. Then they wait for each one, also for one that ignores the cancel.
+- **`Drain` leaves the tasks that still run.** It cancels nothing, and returns an error when its context ends. Log that error and let the program end.
+- **A `Drain` can come first, and a `Close` later.** For example, give the tasks ten seconds to finish, and then cancel them. `Close` then waits, runs the cleanups and returns the final error.
+
+Do not use `Drain` only because it is faster. The end of the program cuts the tasks that it leaves, and no cleanup of their scope runs.
 
 ## Choose a limit
 

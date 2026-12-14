@@ -31,6 +31,12 @@ func cancelStep(cancel context.CancelFunc, name string) {
 	trace.Step(nil, name, nil)
 }
 
+// withoutLost removes the steps of lost errors, which have their own model. The garbage
+// collector makes them, also for the tasks of an earlier test.
+func withoutLost(steps []trace.Event) []trace.Event {
+	return slices.DeleteFunc(steps, func(e trace.Event) bool { return core.IsLost(e.Object) })
+}
+
 // randomEnd yields a few times, and then ends in a random way.
 func randomEnd(r *rand.Rand) (int, error) {
 	for range r.IntN(3) {
@@ -118,14 +124,15 @@ func TestGroupConforms(t *testing.T) {
 						<-done
 					})
 				})
-				check.Conforms(t, "group", steps, "-config", c.name, "Group.tla")
+				check.Conforms(t, "group", withoutLost(steps), "-config", c.name, "Group.tla")
 			})
 		}
 	}
 }
 
 // randomScope starts calls tasks from two goroutines, also after Close, and from other
-// tasks.
+// tasks. It calls Close and Drain once each, in any order. The context of the Drain can end
+// at any time.
 func randomScope(t *testing.T, seed uint64, limit, calls int) {
 	r := rand.New(rand.NewPCG(seed, 2))
 	quiet := &tick.Hook{
@@ -156,7 +163,19 @@ func randomScope(t *testing.T, seed uint64, limit, calls int) {
 			}
 		})
 	}
-	closes, cancels := r.IntN(30), r.IntN(60)
+	closes, cancels, drains, gives := r.IntN(30), r.IntN(60), r.IntN(30), r.IntN(20)
+	drainCtx, giveUp := context.WithCancel(context.Background())
+	defer giveUp()
+	wg.Go(func() {
+		pause(drains)
+		if gives < 10 {
+			go func() {
+				pause(gives)
+				giveUp()
+			}()
+		}
+		_ = s.Drain(drainCtx)
+	})
 	wg.Go(func() {
 		pause(closes)
 		_ = s.Close(context.Background())
@@ -171,7 +190,6 @@ func randomScope(t *testing.T, seed uint64, limit, calls int) {
 		time.AfterFunc(time.Second, func() { cancelStep(s.Cancel, "Cancel") })
 	}
 	wg.Wait()
-	_ = s.Close(context.Background())
 }
 
 func TestScopeConforms(t *testing.T) {
@@ -190,8 +208,7 @@ func TestScopeConforms(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					steps = trace.Record(func() { randomScope(t, seed, c.limit, c.calls) })
 				})
-				steps = slices.DeleteFunc(steps, func(e trace.Event) bool { return core.IsLost(e.Object) })
-				check.Conforms(t, "group", steps, "-config", c.name, "Group.tla")
+				check.Conforms(t, "group", withoutLost(steps), "-config", c.name, "Group.tla")
 			})
 		}
 	}
@@ -222,7 +239,7 @@ func TestMapConforms(t *testing.T) {
 					steps = trace.Record(func() { randomMap(t, seed, c.limit, c.items) })
 				})
 				// The steps of the group that Map runs on have their own model.
-				steps = slices.DeleteFunc(steps, func(e trace.Event) bool {
+				steps = slices.DeleteFunc(withoutLost(steps), func(e trace.Event) bool {
 					switch e.Object.(type) {
 					case *group.Group, *core.Gate:
 						return true

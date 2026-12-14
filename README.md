@@ -590,18 +590,55 @@ func (p *poller) stop(ctx context.Context) error {
 
 | Method | What it does |
 |---|---|
-| `Go` | Starts a task, as `Group.Go` does. After `Close`, the task gets an error that matches `ErrClosed` |
+| `Go` | Starts a task, as `Group.Go` does. After `Close` or `Drain`, the task gets an error that matches `ErrClosed` |
 | `Group` | Returns the group, for `Loop`, `Every` and `Cleanup` |
 | `Context` | Returns the context of the tasks. It ends after the first failure |
 | `Cancel` | Asks the tasks to stop, and does not wait |
 | `Close` | Refuses new tasks, waits for the others, and returns their errors as [`RunJoin`](#runjoin) does |
+| `Drain` | The same, but it cancels nothing, and [returns when its context ends](#stop-a-scope-in-time) |
 
-- **Call `Close` once for each `Open`.** `Run` cannot forget to wait, but you can. So use `Run` if you have the choice.
+- **End each scope.** `Run` cannot forget to wait, but you can. So use `Run` if you have the choice.
 - **Call `Cancel` first if a task never ends by itself**, such as a loop. `Close` alone would wait for it.
-- **Give `Close` a context with a timeout.** If it ends first, `Close` cancels the tasks, waits for them, and returns an error.
+- **Give `Close` a context with a timeout.** If it ends first, `Close` cancels the tasks, waits for them, and returns an error. A task that ignores the cancel makes it wait longer.
 - **The first failure cancels all tasks.** Use a [`pool`](pool/README.md) for tasks that do not depend on each other, such as those of requests.
 
 Reference: [`tick.Open`](https://pkg.go.dev/github.com/leonardomso/tick#Open), [`tick.Scope`](https://pkg.go.dev/github.com/leonardomso/tick#Scope), [`Scope.Go`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Go), [`Scope.Group`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Group), [`Scope.Context`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Context), [`Scope.Cancel`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Cancel), [`Scope.Close`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Close)
+
+#### Stop a scope in time
+
+Your platform gives the program 30 seconds to stop. One task ignores its cancel, so `Close` waits for it without end. `Drain` waits too, but it returns when its context ends. The tasks go on, and the error names them:
+
+```go
+exports := tick.Open(ctx, 4)
+exports.Go("export-orders", exportOrders)
+
+stopCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+defer cancel()
+err := exports.Drain(stopCtx)
+
+unfinished, ok := errors.AsType[*tick.UnfinishedError](err)
+if ok {
+	fmt.Println("still running:", unfinished.Running)
+}
+```
+
+Choose how to end a scope:
+
+| The tasks | The program | Call |
+|---|---|---|
+| Obey their cancel | May wait for them | `Close` |
+| Are loops | Must stop in time | `Cancel`, and then `Drain` |
+| Must not be canceled, such as a payment | Must stop in time | `Drain` |
+
+What `Drain` does when its context ends:
+
+- **It cancels nothing.** It also does not stop a loop. Call `Cancel` first for that.
+- **Its error has an `UnfinishedError`.** The field `Running` has the names of the tasks. The error also has each failure until then.
+- **The cleanups wait.** They run in a later `Close` or `Drain` that sees the end of all tasks. If no such call comes, they do not run.
+- **A later failure goes to [`Hook.Lost`](docs/guide.md#find-each-lost-error) at once**, because the owner can be gone. A later `Close` returns it too.
+- **Its context does not limit the cleanups.** Set a timeout inside each one.
+
+Reference: [`Scope.Drain`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Drain), [`tick.UnfinishedError`](https://pkg.go.dev/github.com/leonardomso/tick#UnfinishedError)
 
 ### Choose the wait between attempts
 
@@ -683,7 +720,7 @@ Use this `ctx` for all your work. Nested work gets the hook from it. Each field 
 | `TaskStart` | Before a task runs. It returns the context for the task |
 | `TaskEnd` | After a task ended, with its error |
 | `Panicked` | After a panic that [might otherwise stay hidden](docs/guide.md#find-each-panic). Without it, the panic goes to the log |
-| `Lost` | When a task of a pool failed, and [nobody read its error](docs/guide.md#find-each-lost-error). Also for a task that came after `Close` of a [scope](#open). Without it, the log gets the error |
+| `Lost` | When a task of a pool failed, and [nobody read its error](docs/guide.md#find-each-lost-error). Also for a task that came after `Close` of a [scope](#open), or failed after [`Drain`](#stop-a-scope-in-time) gave up. Without it, the log gets the error |
 | `Stuck` | When a task [ignores its cancel](#find-a-task-that-hangs). Without it, the log gets a warning |
 | `StuckAfter` | Not a function: how long tick waits before it calls `Stuck`. 0 means 10 seconds |
 
@@ -701,7 +738,8 @@ A call failed. Did the payment go out or not? If the error matches `ErrNotStarte
 |---|---|
 | [`ErrNotStarted`](https://pkg.go.dev/github.com/leonardomso/tick#ErrNotStarted) | The task never ran. For a function with several tasks, at least one of them never ran |
 | [`PanicError`](https://pkg.go.dev/github.com/leonardomso/tick#PanicError) | A bug in the task. Do not try again |
-| [`ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick#ErrClosed) | The task came after `Close` of its [scope](#open), or `Close` had to cancel the work |
+| [`ErrClosed`](https://pkg.go.dev/github.com/leonardomso/tick#ErrClosed) | The task came after `Close` or `Drain` of its [scope](#open), or `Close` had to cancel the work |
+| [`UnfinishedError`](https://pkg.go.dev/github.com/leonardomso/tick#UnfinishedError) | [`Drain`](#stop-a-scope-in-time) had no more time. The tasks still run |
 | [`ErrGoexit`](https://pkg.go.dev/github.com/leonardomso/tick#ErrGoexit) | The task called `runtime.Goexit`, as `t.FailNow` does in a test |
 | `context.Canceled`, `context.DeadlineExceeded` | The work was cut, and can have had an effect |
 

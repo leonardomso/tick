@@ -37,6 +37,7 @@ type runner interface {
 	label() string
 	run(g *Group)
 	refuse(g *Group) // instead of run, if the context ended first
+	over() bool      // it has ended, and only its worker does not know it yet
 }
 
 type cleanup struct {
@@ -127,14 +128,12 @@ func (g *Group) Finish(err error) error {
 	g.endBody(err)
 	g.scheduler.end()
 	g.await()
-	g.scheduler.stepReturn()
-	defer g.scheduler.ended(nil) // deferred, since a cleanup may call runtime.Goexit
-	g.runCleanups()
+	g.complete()
 	return g.outcome.result()
 }
 
 // await waits for the tasks. The context ends for one of two reasons: a cancel, or the
-// end of the last task. So this goroutine needs nothing else to wait for both.
+// end of the last task. After a cancel, complete still waits for the workers.
 func (g *Group) await() {
 	if g.scheduler.isOpen() {
 		<-g.outcome.ctx.Done()
@@ -142,8 +141,16 @@ func (g *Group) await() {
 			g.WatchStuck()
 		}
 	}
+}
+
+// complete waits for the workers, runs the cleanups and releases the context. It does not
+// return if a cleanup calls runtime.Goexit.
+func (g *Group) complete() {
 	g.scheduler.workers.Wait()
 	g.watch.Stop()
+	g.scheduler.stepReturn()
+	defer g.release(nil)
+	g.runCleanups()
 }
 
 // SetNames says who knows the running functions, if the tasks are code of tick that runs
@@ -205,12 +212,12 @@ func (g *Group) add(name string, t runner) {
 // called runtime.Goexit. This worker then takes over.
 func (g *Group) work(last taken) {
 	if last.task != nil {
-		stepWorker("Respawn")
+		stepOutside("Respawn")
 	}
 	returned := false
 	defer func() {
 		if returned {
-			stepWorker("Ended")
+			stepOutside("Ended")
 			g.scheduler.workers.Done()
 		} else {
 			go g.work(last)
@@ -250,24 +257,51 @@ func (t *groupTask[T]) settle(g *Group) {
 	t.f = nil // the caller may keep the task; do not keep what f captured
 	err := core.ErrorOf(&t.Task)
 	if err != nil && g.scope {
-		report := g.reportLater(err)
-		defer report()
+		panics := g.newPanics(err)
+		lost := g.settle(t, err)
+		if len(panics)+len(lost) > 0 {
+			core.Owe(&t.Task)
+		}
+		core.Finish(&t.Task)
+		g.report(t.name, panics, lost)
+		return
 	}
 	g.settle(t, err) // before Finish, so that a waiter sees the canceled group
 	core.Finish(&t.Task)
 }
+
+// over is true as soon as Wait returns, unless the worker still has to tell the hook about
+// an error. That can take long, because the hook is code of the user.
+func (t *groupTask[T]) over() bool { return core.IsOver(&t.Task) }
 
 func (t *groupTask[T]) refuse(g *Group) {
 	core.Fail(&t.Task, core.NotStarted(t.name, core.Canceled(g.outcome.ctx)))
 	t.settle(g)
 }
 
-// reportLater returns a function that reports the panics in err. The owner of a scope can
-// be far from its Close, so a panic must not wait for that. Call reportLater before the
-// group knows err, because after that the panics are old.
-func (g *Group) reportLater(err error) func() {
-	panics := slices.Collect(core.NewPanics(g.outcome.ctx, err))
-	return func() { core.ReportEach(g.outcome.ctx, g.hook, slices.Values(panics)) }
+// newPanics returns the panics in err, for report. Call it before the group knows err,
+// because after that the panics are old.
+func (g *Group) newPanics(err error) []*core.PanicError {
+	return slices.Collect(core.NewPanics(g.outcome.ctx, err))
+}
+
+// report tells the hook what went wrong in a task of a scope. The owner of a scope can be
+// far from its Close, so a panic must not wait for that. lost has the failures that came
+// after a Drain had given up. The owner can be gone then.
+//
+// It runs on the goroutine of the task, so the scope still waits for it.
+func (g *Group) report(name string, panics []*core.PanicError, lost []error) {
+	for _, err := range slices.Backward(lost) {
+		if rest := core.Without(err, hasPanic); rest != nil { // a panic goes to Panicked only
+			defer core.ReportLost(g.outcome.ctx, g.hook, name, rest) //nolint:revive,gocritic // all of them must run, also after a Goexit
+		}
+	}
+	core.ReportEach(g.outcome.ctx, g.hook, slices.Values(panics))
+}
+
+func hasPanic(err error) bool {
+	_, ok := core.AsPanic(err)
+	return ok
 }
 
 // tooLate is no failure of the scope, which can already have returned its error. So the
@@ -301,11 +335,12 @@ func (t *helperTask) run(g *Group) {
 func (t *helperTask) call(g *Group, self runner) {
 	var err error
 	defer func() {
-		if err != nil && g.scope {
-			report := g.reportLater(err)
-			defer report()
+		if err == nil || !g.scope {
+			g.settle(self, err)
+			return
 		}
-		g.settle(self, err)
+		panics := g.newPanics(err)
+		g.report(t.name, panics, g.settle(self, err))
 	}()
 	t.f(g.outcome.ctx, &err)
 }
@@ -328,7 +363,7 @@ func (t *extraTask) run(g *Group) {
 func (t *extraTask) refuse(g *Group) { g.settle(t, nil) }
 
 // Fail records the error of a task, and cancels the group if needed.
-func (g *Group) Fail(err error) { g.outcome.fail(err) }
+func (g *Group) Fail(err error) { _ = g.outcome.fail(err) }
 
 // HasFailed reports whether the group has recorded a failure.
 func (g *Group) HasFailed() bool { return g.outcome.hasFailed() }

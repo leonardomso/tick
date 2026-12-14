@@ -263,6 +263,34 @@ func ExampleOpen() {
 	// Output: stopped: <nil>
 }
 
+// The program must stop in time, although a task ignores its context.
+func ExampleScope_Drain() {
+	ctx := context.Background()
+	release := make(chan struct{})
+	exportOrders := func(context.Context) (tick.None, error) {
+		<-release // it does not look at its context
+		return tick.None{}, nil
+	}
+
+	exports := tick.Open(ctx, 4)
+	exports.Go("export-orders", exportOrders)
+
+	stopCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	err := exports.Drain(stopCtx)
+
+	unfinished, ok := errors.AsType[*tick.UnfinishedError](err)
+	if ok {
+		fmt.Println("still running:", unfinished.Running)
+	}
+
+	close(release)
+	fmt.Println("closed:", exports.Close(ctx))
+	// Output:
+	// still running: [export-orders]
+	// closed: <nil>
+}
+
 func ExampleMap() {
 	ctx := context.Background()
 	loadUser := func(_ context.Context, id int) (string, error) {

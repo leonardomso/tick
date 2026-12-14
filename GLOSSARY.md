@@ -81,7 +81,7 @@ The end of a pool or a batcher: nothing new is accepted, and what was accepted i
 _Avoid_: Close, stop
 
 **Drain**:
-A shutdown of a pool that cancels nothing. If it has no more time, it returns, and the tasks go on.
+The end of a pool or a scope that cancels nothing. If it has no more time, it returns, and the tasks go on.
 _Avoid_: Flush, graceful stop
 
 ### Limits

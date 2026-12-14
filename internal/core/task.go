@@ -14,6 +14,7 @@ type Task[T any] struct {
 	err   error
 	state atomic.Uint32 // running, awaited or finished
 	mu    sync.Mutex    // for the callers that have to wait
+	owes  bool          // see Owe. It fits in the gap before done, so it needs no memory
 	done  chan struct{} // created by the first of them
 }
 
@@ -94,6 +95,13 @@ func Fail[T any](t *Task[T], err error) { t.err = err }
 // ErrorOf returns the error of a task, for the one who runs it, before
 // [WatchError]. Others use Wait.
 func ErrorOf[T any](t *Task[T]) error { return t.err }
+
+// Owe says that the worker of t must still call the hook after [Finish]. That can take long,
+// so t is then never over before its worker says so. Call it before Finish.
+func Owe[T any](t *Task[T]) { t.owes = true }
+
+// IsOver reports whether t has finished and owes nothing.
+func IsOver[T any](t *Task[T]) bool { return t.state.Load() == finished && !t.owes }
 
 // Result is how one task or one item ended, in a list of all of them.
 type Result[R any] struct {

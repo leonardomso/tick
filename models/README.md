@@ -36,7 +36,7 @@ You need everystate only for this. Users of tick do not need it.
 | Folder | Code |
 |---|---|
 | [gate](gate/Gate.tla) | `Gate` in [internal/core](../internal/core/worker.go) |
-| [group](group/Group.tla) | `Group` and `Scope` in [internal/group](../internal/group/scheduler.go) |
+| [group](group/Group.tla) | `Group` in [internal/group](../internal/group/scheduler.go), and `Close` and `Drain` of a [`Scope`](../internal/group/scope.go) |
 | [outcome](outcome/Outcome.tla) | What `Run`, `RunAll`, `RunJoin`, a `Scope` and a `Loop` return, in [internal/group](../internal/group/outcome.go) and [internal/core](../internal/core/meaning.go) |
 | [lost](lost/Lost.tla) | `Wait` and the report of a lost error in [internal/core](../internal/core/lost.go), with the garbage collector |
 | [map](map/Map.tla) | `Map`, `MapAll`, `ForEach` and `ForEachIndex` in [internal/item](../internal/item/item.go) |

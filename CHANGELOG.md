@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/leonardomso/tick/compare/v0.3.0...v0.4.0) (2026-12-14)
+
+
+### Features
+
+* **group:** add Scope.Drain, which returns at its deadline ([b64e132](https://github.com/leonardomso/tick/commit/b64e132ea262a7a04b34851dcf544dd18231eb4c))
+
 ## [0.3.0](https://github.com/leonardomso/tick/compare/v0.2.0...v0.3.0) (2026-12-13)
 
 

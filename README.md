@@ -624,19 +624,17 @@ if ok {
 
 Choose how to end a scope:
 
-| The tasks | The program | Call |
+| The tasks | The program can wait | The program must stop in time |
 |---|---|---|
-| Obey their cancel | May wait for them | `Close` |
-| Are loops | Must stop in time | `Cancel`, and then `Drain` |
-| Must not be canceled, such as a payment | Must stop in time | `Drain` |
+| End by themselves | `Close` | `Drain` |
+| Are loops | `Cancel`, and then `Close` | `Cancel`, and then `Drain` |
 
-What `Drain` does when its context ends:
+- **Make a new context for `Drain`.** The context of a signal has already ended, and `Drain` would return at once.
+- **Log the error.** Its `UnfinishedError` has the names of the tasks in `Running`. It also has each failure until then.
+- **Register a file or a connection with `Cleanup`.** After a `Drain` that gave up, the tasks still use it. The cleanups run only in a later `Close` or `Drain` that sees the end of all tasks.
+- **Do not count on `Drain` for work that must never be canceled**, such as a payment. Another task that fails still cancels it. Use a [`pool`](pool/README.md#stop-without-a-cancel).
 
-- **It cancels nothing.** It also does not stop a loop. Call `Cancel` first for that.
-- **Its error has an `UnfinishedError`.** The field `Running` has the names of the tasks. The error also has each failure until then.
-- **The cleanups wait.** They run in a later `Close` or `Drain` that sees the end of all tasks. If no such call comes, they do not run.
-- **A later failure goes to [`Hook.Lost`](docs/guide.md#find-each-lost-error) at once**, because the owner can be gone. A later `Close` returns it too.
-- **Its context does not limit the cleanups.** Set a timeout inside each one.
+**[Stop a program in time](docs/shutdown.md)** has the complete code, with a signal and with two deadlines. It also has the mistakes that you can avoid.
 
 Reference: [`Scope.Drain`](https://pkg.go.dev/github.com/leonardomso/tick#Scope.Drain), [`tick.UnfinishedError`](https://pkg.go.dev/github.com/leonardomso/tick#UnfinishedError)
 
@@ -785,6 +783,7 @@ tick needs Go 1.27 and uses only the standard library. Before v1.0.0, a new mino
 | You want to | Read |
 |---|---|
 | Combine several parts, or write a service that stops cleanly | [Guide](docs/guide.md) |
+| Stop a program before its platform kills it | [Stop a program in time](docs/shutdown.md) |
 | Move from conc | [From conc](docs/from-conc.md) |
 | Look up the exact behavior of a function | [Reference](https://pkg.go.dev/github.com/leonardomso/tick), or `go doc -all github.com/leonardomso/tick` |
 | Know why tick works as it does | [Design](docs/design.md) |

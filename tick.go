@@ -273,7 +273,7 @@ func RunJoin[R any](ctx context.Context, limit Limit, f func(context.Context, *G
 //
 //   - Close alone, if every task obeys its cancel, and the program may wait for it.
 //   - [Scope.Cancel] and then Drain, if it has loops, and the program must stop in time.
-//   - Drain alone, if its work must not be canceled, and the program must stop in time.
+//   - Drain alone, if its work ends by itself, and the program must stop in time.
 //
 // Use [Run] if the tasks can end before your function returns. Run cannot forget to wait,
 // and a Scope can: each Open needs a Close or a Drain. Use pool.Pool if a failure of one
@@ -352,9 +352,17 @@ func (s *Scope) Close(ctx context.Context) error { return s.engine().Close(ctx) 
 // [UnfinishedError] with the names of the tasks. It also has the failures until then. If all
 // tasks have already ended, Drain finishes as normal, also if ctx has ended.
 //
-// Use Drain if a task must never be canceled, such as a payment. Use it too if the program
-// must end in time although a task can ignore its cancel. Drain does not stop a [Loop] or an
-// [Every]. So call [Scope.Cancel] first if the scope has one.
+// Use Drain if the program must end in time, although a task can ignore its cancel or need
+// longer. If all tasks obey their cancel, Close is better, because it leaves none behind.
+//
+//   - Drain does not stop a [Loop] or an [Every]. Call [Scope.Cancel] first if the scope has
+//     one.
+//   - Make a new context with a timeout for Drain. The context of a signal has already ended,
+//     and Drain would return at once.
+//   - A task that fails still cancels the others, also during a Drain. For work that must
+//     never be canceled, such as a payment, use pool.Pool.Drain.
+//   - To let the tasks finish first, call Drain, then Cancel, and then Drain again. The
+//     example ThenCancel shows this.
 //
 // After a Drain that gave up:
 //

@@ -44,6 +44,10 @@ func (w *Watch) Stop() {
 	}
 }
 
+// GiveUp is like Stop, but it does not wait for a report. It returns false if the watch has
+// already looked. Then somebody must call Stop later.
+func (w *Watch) GiveUp() bool { return w == nil || w.timer == nil || w.timer.Stop() }
+
 func (w *Watch) report() {
 	defer close(w.done)
 	ReportStuck(w.ctx, w.hook, w.running())

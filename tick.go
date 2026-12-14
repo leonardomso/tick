@@ -47,7 +47,7 @@ type Task[T any] = core.Task[T]
 // version may add fields, so use field names when you write a Hook.
 //
 // The functions run on the goroutine of the task, or of the caller that waits
-// for it. Only Stuck and Lost have a goroutine of their own. They must be safe for
+// for it. Only Stuck, and Lost in most cases, have a goroutine of their own. They must be safe for
 // concurrent use. A panic or a [runtime.Goexit] in TaskStart or TaskEnd counts as
 // one of the task.
 //
@@ -84,12 +84,15 @@ type Task[T any] = core.Task[T]
 // that matters, or handle it in the function.
 //
 //   - tick also calls it for a task of pool.Pool.Go that the pool refused because it
-//     was shut down, and for a task that came after [Scope.Close].
+//     was shut down, and for a task that came after [Scope.Close] or [Scope.Drain].
+//   - If a task of a [Scope] fails after a Drain has given up, tick calls Lost at once,
+//     on the goroutine of the task. A later Close still returns that error. So Lost must
+//     not call Close or Drain of that scope, because it would wait for itself.
 //   - tick does not call it for a panic, which goes to Panicked, or if the context of
 //     the caller ended the task.
 //   - ctx is the context of the caller. tick finds no task that this context keeps,
 //     such as through a value.
-//   - Lost runs on a goroutine of its own. A panic in it goes to the log.
+//   - In the other cases, Lost runs on a goroutine of its own. A panic in it goes to the log.
 //
 // If Lost is nil, tick writes the error to the log with [log/slog.Default]. It does
 // this without a hook too.
@@ -169,8 +172,8 @@ var (
 	// of returning. testing.T.FailNow does this.
 	ErrGoexit = core.ErrGoexit
 
-	// ErrClosed is in the error of a task that came after [Scope.Close] had been called. It
-	// is also in the cancel cause if Close could not wait for the tasks.
+	// ErrClosed is in the error of a task that came after [Scope.Close] or [Scope.Drain] had
+	// been called. It is also in the cancel cause if Close could not wait for the tasks.
 	ErrClosed = group.ErrClosed
 
 	// ErrStop is returned by the function of a [Loop] to end the loop without an
@@ -263,12 +266,18 @@ func RunJoin[R any](ctx context.Context, limit Limit, f func(context.Context, *G
 }
 
 // Scope is a group that lives in a struct, and not in a function. Its owner opens it with
-// [Open], starts tasks at any time, and ends it with [Scope.Close]. The zero value is not
-// usable. Its methods are safe for concurrent use.
+// [Open], starts tasks at any time, and ends it with [Scope.Close] or [Scope.Drain]. The zero
+// value is not usable. Its methods are safe for concurrent use.
+//
+// There are three ways to end it:
+//
+//   - Close alone, if every task obeys its cancel, and the program may wait for it.
+//   - [Scope.Cancel] and then Drain, if it has loops, and the program must stop in time.
+//   - Drain alone, if its work must not be canceled, and the program must stop in time.
 //
 // Use [Run] if the tasks can end before your function returns. Run cannot forget to wait,
-// and a Scope can: each Open needs a Close. Use pool.Pool if a failure of one task must
-// not stop the others, such as for the requests of a service.
+// and a Scope can: each Open needs a Close or a Drain. Use pool.Pool if a failure of one
+// task must not stop the others, such as for the requests of a service.
 type Scope group.Scope
 
 func (s *Scope) engine() *group.Scope { return (*group.Scope)(s) }
@@ -279,8 +288,8 @@ func (s *Scope) engine() *group.Scope { return (*group.Scope)(s) }
 // The context of the scope derives from ctx. So the scope ends with ctx, and a [Hook] of
 // ctx sees the tasks. Do not pass the context of one request.
 //
-// The caller must call [Scope.Close], also if ctx ends. A scope whose tasks have all ended
-// holds no goroutine.
+// The caller must call [Scope.Close] or [Scope.Drain], also if ctx ends. If not, the cleanups
+// never run. A scope whose tasks have all ended holds no goroutine.
 //
 // Open panics if limit is below 1.
 func Open(ctx context.Context, limit Limit) *Scope {
@@ -293,7 +302,7 @@ func Open(ctx context.Context, limit Limit) *Scope {
 // return a task whose error matches [ErrNotStarted]. To see a failure before Close, wait for
 // the end of [Scope.Context].
 //
-// Go never panics. After Close has been called, f does not run, and the error of the task
+// Go never panics. After Close or Drain has been called, f does not run, and the error of the task
 // matches ErrNotStarted and [ErrClosed]. This is also true for a call from a task of the
 // scope. If nobody reads that error, the Lost function of the [Hook] gets it.
 func (s *Scope) Go[T any](name string, f func(context.Context) (T, error)) *Task[T] {
@@ -301,17 +310,19 @@ func (s *Scope) Go[T any](name string, f func(context.Context) (T, error)) *Task
 }
 
 // Group returns the group of the scope, for [Loop], [Every] and [Group.Cleanup]. A loop
-// that starts after Close does nothing.
+// that starts after Close or Drain does nothing.
 func (s *Scope) Group() *Group { return (*Group)(s.engine().Group()) }
 
 // Context returns the context of the tasks. It ends after the first failure, after
-// [Scope.Cancel], when the context of [Open] ends, and at the end of [Scope.Close].
+// [Scope.Cancel], when the context of [Open] ends, and at the latest when [Scope.Close] or
+// [Scope.Drain] returns the final error. If one of them has been called, it can also end
+// with the last task, before the cleanups.
 // [context.Cause] returns the reason.
 func (s *Scope) Context() context.Context { return s.engine().Group().Context() }
 
 // Cancel cancels the context of the tasks, and does not wait. A task that then returns the
-// error of its context is no failure. So call Cancel before [Scope.Close] if the tasks run
-// until somebody stops them, as a [Loop] does.
+// error of its context is no failure. So call Cancel before [Scope.Close] or [Scope.Drain] if
+// the tasks run until somebody stops them, as a [Loop] does.
 func (s *Scope) Cancel() { s.engine().Cancel() }
 
 // Close ends the scope. It refuses new tasks, waits until all tasks have ended, and runs
@@ -321,7 +332,8 @@ func (s *Scope) Cancel() { s.engine().Cancel() }
 //
 // If ctx ends first, Close cancels the tasks, and still waits for them, so that no
 // goroutine stays behind. If this cut work, the error matches ctx.Err() and [ErrClosed]. If
-// a task ignores the cancel, Stuck of the [Hook] gets its name.
+// a task ignores the cancel, Stuck of the [Hook] gets its name, and Close can wait without
+// end. Use [Scope.Drain] if the program must stop in time.
 //
 // Close returns the error of each task that failed, as [RunJoin] does, and the errors of
 // the cleanups. It is nil if there is none. A panic is in this error too, but the Panicked
@@ -330,6 +342,44 @@ func (s *Scope) Cancel() { s.engine().Cancel() }
 // You can call Close more than once, also at the same time. Each call waits, and returns
 // the same error. A task of the scope must not call Close, because it would wait for itself.
 func (s *Scope) Close(ctx context.Context) error { return s.engine().Close(ctx) }
+
+// Drain is like [Scope.Close], but it cancels nothing, and it returns when ctx ends. It
+// refuses new tasks, waits until all tasks have ended, runs the cleanups, and returns the
+// same error as Close.
+//
+// If ctx ends first, Drain returns at once, and the tasks go on. No goroutine of Drain
+// itself is left. The error matches ctx.Err() and [context.Cause], and it has an
+// [UnfinishedError] with the names of the tasks. It also has the failures until then. If all
+// tasks have already ended, Drain finishes as normal, also if ctx has ended.
+//
+// Use Drain if a task must never be canceled, such as a payment. Use it too if the program
+// must end in time although a task can ignore its cancel. Drain does not stop a [Loop] or an
+// [Every]. So call [Scope.Cancel] first if the scope has one.
+//
+// After a Drain that gave up:
+//
+//   - The cleanups have not run. They run once, in a later Close or Drain that sees the end
+//     of all tasks. If no such call comes, they do not run.
+//   - If a task fails, Lost of the [Hook] gets the error at once, because the owner can be
+//     gone. A later Close returns it too. A panic goes to Panicked, and not to Lost.
+//
+// ctx limits the wait for the tasks. It does not limit the cleanups, also if another call
+// runs them. A cleanup has a context that never ends, so set a timeout inside. A task also
+// counts as running while a function of the Hook gets its panic or its error.
+// After the last task, Drain also waits for a Stuck of the Hook that still runs.
+//
+// You can call Drain and Close in any order, more than once, and at the same time. A task or
+// a cleanup of the scope must not call Drain, because it would wait for itself.
+func (s *Scope) Drain(ctx context.Context) error { return s.engine().Drain(ctx) }
+
+// UnfinishedError is in the error of [Scope.Drain] if tasks were still running when its
+// context ended.
+//
+//   - Running []string has the names of the tasks that still run, also of loops. It has no
+//     order. It is empty if the tasks that are left have not started yet.
+//
+// Error returns the names.
+type UnfinishedError = group.UnfinishedError
 
 // Map calls f for each item, at most limit at a time. It returns the results in
 // the order of items.

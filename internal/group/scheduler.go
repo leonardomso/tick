@@ -24,7 +24,7 @@ import (
 type scheduler struct {
 	limit   int
 	start   func()                  // the code of a new worker, in one closure for all of them
-	ended   context.CancelCauseFunc // called when s closes, if the owner waits for that
+	ended   context.CancelCauseFunc // called when s closes, if the owner waits for that, or for a scope
 	workers sync.WaitGroup
 
 	mu      sync.Mutex
@@ -41,7 +41,7 @@ type scheduler struct {
 	ending  bool        // the body has returned
 	closed  bool        // users is 0, so nothing can come
 	shut    bool        // the scope was closed, so no task can come
-	waits   bool        // the owner waits until ended is called
+	waits   bool        // the owner waits until ended is called, or the group is that of a scope
 	wake    sync.Cond
 
 	first, last *caller // calls of Go that wait for a slot
@@ -115,14 +115,37 @@ func (s *scheduler) leaveLocked() {
 // expected, so a worker ends instead of waiting for s to close. That saves a park
 // and a wake.
 //
-// A scope has ending from the start, so that shut is true only for a scope.
-func (s *scheduler) end() {
+// A scope has ending from the start, so that shut is true only for a scope. end reports
+// whether the body was the last one. It does not call s.ended then.
+func (s *scheduler) end() (last bool) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.shut = s.ending
 	s.ending = true
 	s.leaveLocked()
 	s.step("Ending", nil)
-	s.mu.Unlock()
+	return s.closed
+}
+
+// unfinished is the look at s of a Drain whose context has ended. It returns the names of
+// the tasks that still run. last is true if each task has ended, and only workers are on
+// their way out: then s closes soon, and the Drain must wait for that.
+func (s *scheduler) unfinished() (names []string, last bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	left := s.users
+	for t := s.running; t != nil; t = t.place().next {
+		if t.over() {
+			left--
+		} else {
+			names = append(names, t.label())
+		}
+	}
+	if left == 0 {
+		return nil, true
+	}
+	s.step("DrainGivesUp", nil)
+	return names, false
 }
 
 // mustRelease reports whether the caller has to call s.ended once the lock is free,
@@ -397,6 +420,10 @@ type link struct {
 }
 
 func (l *link) place() *link { return l }
+
+// over is false until the worker is done with the task. Only a groupTask says it earlier,
+// because only its end is visible to others, through Wait.
+func (*link) over() bool { return false }
 
 func (q *taskQueue) push(t runner) {
 	if q.head == nil {

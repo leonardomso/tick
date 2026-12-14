@@ -1,7 +1,8 @@
 ------------------------------- MODULE Group -------------------------------
 \* Group in internal/group: the slots and the workers in scheduler.go, the callers of
 \* Go that wait for a slot, and the end of Run. With Outside > 0 it is the group of a Scope
-\* in scope.go: the body is the time until Close, and others start tasks whenever they want.
+\* in scope.go: the body is the time until the first Close or Drain, and others start tasks
+\* whenever they want.
 \*
 \* Each step under the lock of the scheduler is one action here.
 \*
@@ -11,10 +12,12 @@
 \*   GroupAll        3 tasks, limit 2, RunAll           11,752
 \*   GroupOne        5 tasks, limit 1, Run               4,045
 \*   LargeGroup      5 tasks, limit 2, Run             224,187
-\*   GroupScope      3 tasks, limit 2, Open             39,655
-\*   GroupScopeOne   3 tasks, limit 1, Open             37,547
+\*   GroupScope      3 tasks, limit 2, Open            101,729
+\*   GroupScopeOne   3 tasks, limit 1, Open             90,882
 \*   LargeGroupAll   4 tasks, limit 3, RunAll          176,984
-\*   LargeGroupScope 4 tasks, limit 2, Open            902,935
+\*   LargeGroupScope 4 tasks, limit 2, Open          2,068,933
+\*
+\* The sizes with Open have one call of Close and one of Drain.
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
 CONSTANTS
@@ -23,6 +26,8 @@ CONSTANTS
   Collect,   \* RunAll
   MayCancel, \* the parent context can end, or the owner of the scope cancels
   Outside,   \* the number of goroutines that call Go of a scope, or 0 for Run
+  Closes,    \* the number of calls of Close, or 0 for Run
+  Drains,    \* the number of calls of Drain
   Mistake    \* "none", or the mistake of a Broken config
 
 \* The names that trace.Name gives.
@@ -30,6 +35,9 @@ Tasks   == {"t" \o ToString(i) : i \in 1..N}
 Others  == {"o" \o ToString(i) : i \in 1..Outside}
 Callers == Tasks \cup {"body"} \cup Others
 Scope   == Outside > 0
+Closers == {"c" \o ToString(i) : i \in 1..Closes}
+Drainers == {"d" \o ToString(i) : i \in 1..Drains}
+Enders  == Closers \cup Drainers
 
 VARIABLES
   next,       \* number of tasks so far
@@ -48,6 +56,8 @@ VARIABLES
   ran,        \* ran[t]: how often the function of t was called
   refused,    \* refused[t]: how often t got ErrNotStarted
   body,       \* the next step of Run
+  end,        \* end[c]: what the call c of Close or Drain does
+  cleaned,    \* how often the cleanups ran
   \* The other variables count workers. A worker has no name, because two
   \* workers at the same step are equal.
   coming,     \* scheduler.coming: new, or woken
@@ -59,7 +69,8 @@ VARIABLES
 shared  == <<held, users, ending, shut, closed, ready, queue>>
 workers == <<coming, respawning, looking, idle, leaving>>
 ghosts  == <<ran, refused>>
-vars == <<next, ended, first, shared, call, by, task, ghosts, body, workers>>
+owners  == <<body, end, cleaned>>
+vars == <<next, ended, first, shared, call, by, task, ghosts, owners, workers>>
 
 Init ==
   /\ next = 0 /\ ended = FALSE /\ first = "none"
@@ -68,7 +79,7 @@ Init ==
   /\ call = [t \in Tasks |-> "none"] /\ by = [t \in Tasks |-> "none"]
   /\ task = [t \in Tasks |-> "none"]
   /\ ran = [t \in Tasks |-> 0] /\ refused = [t \in Tasks |-> 0]
-  /\ body = "runs"
+  /\ body = "runs" /\ end = [c \in Enders |-> "none"] /\ cleaned = 0
   /\ coming = 0 /\ respawning = 0 /\ looking = 0 /\ idle = 0 /\ leaving = 0
 
 --------------------------------------------------------------------------------
@@ -101,7 +112,7 @@ Late(t) ==
   /\ Scope /\ call[t] \in {"enter", "submit"} /\ Refuses
   /\ refused' = [refused EXCEPT ![t] = @ + 1]
   /\ Back(t)
-  /\ UNCHANGED <<next, ended, first, shared, task, ran, body, workers>>
+  /\ UNCHANGED <<next, ended, first, shared, task, ran, owners, workers>>
 
 \* Group.add: is the context still alive?
 Look(t) ==
@@ -109,14 +120,14 @@ Look(t) ==
   /\ next' = next + 1
   /\ \E c \in Callers : Free(c) /\ by' = [by EXCEPT ![t] = c]
   /\ To(t, IF ended THEN "enter" ELSE "submit")
-  /\ UNCHANGED <<ended, first, shared, task, ghosts, body, workers>>
+  /\ UNCHANGED <<ended, first, shared, task, ghosts, owners, workers>>
 
 \* scheduler.enter, for a task that is refused
 Enter(t) ==
   /\ call[t] = "enter" /\ ~Refuses
   /\ users' = users + 1
   /\ To(t, "refuse")
-  /\ UNCHANGED <<next, ended, first, held, ending, shut, closed, ready, queue, by, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, ended, first, held, ending, shut, closed, ready, queue, by, task, ghosts, owners, workers>>
 
 \* scheduler.submit, when a slot is free
 Admit(t) ==
@@ -127,7 +138,7 @@ Admit(t) ==
   /\ ready' = Append(ready, t)
   /\ Call(ready')
   /\ task' = [task EXCEPT ![t] = "ready"] /\ Back(t)
-  /\ UNCHANGED <<next, ended, first, ending, shut, closed, queue, ghosts, body, respawning, looking, leaving>>
+  /\ UNCHANGED <<next, ended, first, ending, shut, closed, queue, ghosts, owners, respawning, looking, leaving>>
 
 \* scheduler.submit, when no slot is free
 Wait(t) ==
@@ -136,12 +147,12 @@ Wait(t) ==
   /\ users' = users + 1
   /\ queue' = Append(queue, t)
   /\ To(t, "wait")
-  /\ UNCHANGED <<next, ended, first, held, ending, shut, closed, ready, by, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, ended, first, held, ending, shut, closed, ready, by, task, ghosts, owners, workers>>
 
 \* scheduler.submit, after a worker gave it a slot
 Resume(t) ==
   /\ call[t] = "admitted" /\ Back(t)
-  /\ UNCHANGED <<next, ended, first, shared, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, ended, first, shared, task, ghosts, owners, workers>>
 
 \* scheduler.giveUp, when it returns true. In Go the caller stays in the queue, and
 \* nextCaller skips it. That is the same.
@@ -150,7 +161,7 @@ GiveUp(t) ==
   /\ call[t] = "wait" \/ (Mistake = "gives up late" /\ call[t] = "admitted")
   /\ queue' = SelectSeq(queue, LAMBDA u : u # t)
   /\ To(t, "refuse")
-  /\ UNCHANGED <<next, ended, first, held, users, ending, shut, closed, ready, by, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, ended, first, held, users, ending, shut, closed, ready, by, task, ghosts, owners, workers>>
 
 --------------------------------------------------------------------------------
 \* Failures.
@@ -169,7 +180,7 @@ Start(t) ==
   /\ LET late == ended /\ Mistake # "no second look" IN
        /\ task' = [task EXCEPT ![t] = IF late THEN "refuse" ELSE "runs"]
        /\ ran' = [ran EXCEPT ![t] = IF late THEN @ ELSE @ + 1]
-  /\ UNCHANGED <<next, ended, first, shared, call, by, refused, body, workers>>
+  /\ UNCHANGED <<next, ended, first, shared, call, by, refused, owners, workers>>
 
 \* settle: Fail and then Finish. The task has ended, or it is refused by its
 \* worker, or by the caller of Go.
@@ -185,26 +196,26 @@ Settle(t) ==
           /\ IF task'[t] # "ended" THEN UNCHANGED <<respawning, looking>>
              ELSE IF how = "exits" THEN respawning' = respawning + 1 /\ UNCHANGED looking
              ELSE looking' = looking + 1 /\ UNCHANGED respawning
-     /\ UNCHANGED <<next, shared, call, by, ghosts, body, coming, idle, leaving>>
+     /\ UNCHANGED <<next, shared, call, by, ghosts, owners, coming, idle, leaving>>
   \/ /\ task[t] = "saw no failure"
      /\ first' = t /\ ended' = (ended \/ ~Collect)
      /\ task' = [task EXCEPT ![t] = "ended"] /\ looking' = looking + 1
-     /\ UNCHANGED <<next, shared, call, by, ghosts, body, coming, respawning, idle, leaving>>
+     /\ UNCHANGED <<next, shared, call, by, ghosts, owners, coming, respawning, idle, leaving>>
   \/ /\ task[t] = "refuse"
      /\ refused' = [refused EXCEPT ![t] = IF Mistake = "drops a task" THEN @ ELSE @ + 1]
      /\ task' = [task EXCEPT ![t] = "ended"] /\ looking' = looking + 1
-     /\ UNCHANGED <<next, ended, first, shared, call, by, ran, body, coming, respawning, idle, leaving>>
+     /\ UNCHANGED <<next, ended, first, shared, call, by, ran, owners, coming, respawning, idle, leaving>>
   \/ /\ call[t] = "refuse"
      /\ refused' = [refused EXCEPT ![t] = @ + 1]
      /\ To(t, "leave")
-     /\ UNCHANGED <<next, ended, first, shared, by, task, ran, body, workers>>
+     /\ UNCHANGED <<next, ended, first, shared, by, task, ran, owners, workers>>
 
 \* The parent context ends, possibly after a failure has ended the group. The group also
 \* releases its context after the last task.
 Cancel ==
   /\ MayCancel \/ (Scope /\ closed)
   /\ ended' = TRUE
-  /\ UNCHANGED <<next, first, shared, call, by, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, first, shared, call, by, task, ghosts, owners, workers>>
 
 --------------------------------------------------------------------------------
 \* scheduler.leaveLocked: the last one closes the scheduler.
@@ -213,7 +224,7 @@ LeaveLocked(n) == users' = n /\ closed' = (closed \/ n = 0)
 \* scheduler.leave, by a caller of Go that refused its task
 Leave(t) ==
   /\ call[t] = "leave" /\ Back(t) /\ LeaveLocked(users - 1)
-  /\ UNCHANGED <<next, ended, first, held, ending, shut, ready, queue, task, ghosts, body, workers>>
+  /\ UNCHANGED <<next, ended, first, held, ending, shut, ready, queue, task, ghosts, owners, workers>>
 
 --------------------------------------------------------------------------------
 \* Workers. Each one calls scheduler.next, which does one of three things: Take, Idle
@@ -224,7 +235,7 @@ Leave(t) ==
 Respawn ==
   /\ respawning > 0 /\ Mistake # "no respawn"
   /\ respawning' = respawning - 1 /\ looking' = looking + 1
-  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, body, coming, idle, leaving>>
+  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, owners, coming, idle, leaving>>
 
 \* The caller that gets the free slot, or "none". The mistake: the slot stays free.
 Heir == IF queue = <<>> \/ Mistake = "forgets the caller" THEN "none" ELSE Head(queue)
@@ -261,13 +272,13 @@ Take(t, done) ==
                /\ coming' = came + k
                /\ idle' = IF idle > k THEN idle - k ELSE 0
   /\ task' = [u \in Tasks |-> IF u = t THEN "given" ELSE IF done /\ u = Heir THEN "ready" ELSE task[u]]
-  /\ UNCHANGED <<next, ended, first, ending, shut, by, ghosts, body, respawning, leaving>>
+  /\ UNCHANGED <<next, ended, first, ending, shut, by, ghosts, owners, respawning, leaving>>
 
 Idle ==
   /\ Release /\ Filled = <<>> /\ ready' = ready
   /\ ~ending /\ ~closed'
   /\ idle' = idle + 1
-  /\ UNCHANGED <<next, ended, first, ending, shut, by, task, ghosts, body, coming, respawning, leaving>>
+  /\ UNCHANGED <<next, ended, first, ending, shut, by, task, ghosts, owners, coming, respawning, leaving>>
 
 Quit(done) ==
   /\ IF done
@@ -277,13 +288,13 @@ Quit(done) ==
                \/ Came(TRUE) /\ Mistake # "wakes nobody" /\ idle' = idle - 1 /\ UNCHANGED coming
   /\ ready' = ready
   /\ leaving' = leaving + 1
-  /\ UNCHANGED <<next, ended, first, ending, shut, by, task, ghosts, body, respawning>>
+  /\ UNCHANGED <<next, ended, first, ending, shut, by, task, ghosts, owners, respawning>>
 
 \* The deferred function of work
 Ended ==
   /\ leaving > 0
   /\ leaving' = leaving - 1
-  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, body, coming, respawning, looking, idle>>
+  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, owners, coming, respawning, looking, idle>>
 
 --------------------------------------------------------------------------------
 \* Run.
@@ -294,25 +305,57 @@ BodyEnds ==
   /\ body' = "ended"
   /\ \E how \in (IF Scope THEN {"ok"} ELSE {"ok", "fails", "panics"}) :
        IF how = "ok" THEN UNCHANGED <<first, ended>> ELSE Record("body", how = "panics")
-  /\ UNCHANGED <<next, shared, call, by, task, ghosts, workers>>
+  /\ UNCHANGED <<next, shared, call, by, task, ghosts, end, cleaned, workers>>
 
 \* scheduler.end
 Ending ==
   /\ body = "ended"
   /\ body' = "waits" /\ ending' = TRUE /\ shut' = Scope
   /\ LeaveLocked(users - 1)
-  /\ UNCHANGED <<next, ended, first, held, ready, queue, call, by, task, ghosts, workers>>
+  /\ UNCHANGED <<next, ended, first, held, ready, queue, call, by, task, ghosts, end, cleaned, workers>>
 
 \* Tasks that a goroutine holds
 Given == {t \in Tasks : task[t] \notin {"none", "ready", "ended"}}
 Workers == coming + respawning + looking + idle + leaving + Cardinality(Given)
 
-\* Finish: workers.Wait returns. Closing is one of the things that it waits for.
+\* Finish, or clean for a scope: workers.Wait returns, and the cleanups run. Closing is one
+\* of the things that it waits for. In a scope, one of the calls that wait does it.
 Return ==
-  /\ body = "waits" /\ closed
+  /\ body = "waits" \/ (Mistake = "cleans twice" /\ body = "returned")
+  /\ closed
+  /\ Scope => \E c \in Enders : end[c] = "waits"
   /\ Workers = 0 \/ Mistake = "no wait"
-  /\ body' = "returned"
-  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, workers>>
+  /\ body' = "returned" /\ cleaned' = cleaned + 1
+  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, end, workers>>
+
+--------------------------------------------------------------------------------
+\* Close and Drain. BodyEnds and Ending are the first step of the first of these calls.
+
+Shut == Scope /\ body \in {"waits", "returned"}
+
+\* Each step is one of some call of a kind, "close" or "drain". It does not say which one,
+\* because two calls of one kind are equal.
+Calls(kind) == IF kind = "close" THEN Closers ELSE Drainers
+
+\* refuse has returned. The call now waits for the last task.
+Waits(kind) ==
+  /\ Shut
+  /\ \E c \in Calls(kind) : end[c] = "none" /\ end' = [end EXCEPT ![c] = "waits"]
+  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, body, cleaned, workers>>
+
+\* scheduler.unfinished: the context of a Drain has ended, and a task has not.
+DrainGivesUp ==
+  /\ ~closed
+  /\ \E c \in Drainers : end[c] = "waits" /\ end' = [end EXCEPT ![c] = "gave up"]
+  /\ ended' = (ended \/ Mistake = "drain cancels")
+  /\ shut' = (shut /\ Mistake # "drain reopens")
+  /\ UNCHANGED <<next, first, held, users, ending, closed, ready, queue, call, by, task, ghosts, body, cleaned, workers>>
+
+\* The call returns the final error.
+Returns(kind) ==
+  /\ body = "returned" \/ (Mistake = "trusts the drain" /\ \E d \in Drainers : end[d] = "gave up")
+  /\ \E c \in Calls(kind) : end[c] = "waits" /\ end' = [end EXCEPT ![c] = "returned"]
+  /\ UNCHANGED <<next, ended, first, shared, call, by, task, ghosts, body, cleaned, workers>>
 
 Program ==
   \/ \E t \in Tasks :
@@ -322,8 +365,9 @@ Program ==
   \/ Respawn \/ Idle \/ Ended
   \/ \E done \in BOOLEAN : Quit(done)
   \/ BodyEnds \/ Ending \/ Return
+  \/ \E kind \in {"close", "drain"} : Waits(kind) \/ Returns(kind)
 
-Next == Program \/ Cancel
+Next == Program \/ Cancel \/ DrainGivesUp
 
 \* No step of the program can be undone, so it is enough that some step happens.
 Spec == Init /\ [][Next]_vars /\ WF_vars(Program)
@@ -375,13 +419,28 @@ NeverStuck ==
 \* After a cancel, no function starts.
 NoLateStart == [][\A t \in Tasks : ended => ran'[t] = ran[t]]_vars
 
-\* A task that comes after Close never runs.
+\* A task that comes after the first Close or Drain never runs, also if the Drain has given up.
+\* A call of Go that already waits for the limit is not refused.
 RefusesAfterClose ==
-  [][\A t \in Tasks : shut /\ call[t] \in {"enter", "submit"} => task'[t] = "none" /\ call'[t] # "wait"]_vars
+  [][\A t \in Tasks : Shut /\ call[t] \in {"enter", "submit"} => task'[t] = "none" /\ call'[t] # "wait"]_vars
+
+\* A Drain that gives up cancels no task.
+DrainCancelsNothing ==
+  [][(\E c \in Drainers : end[c] = "waits" /\ end'[c] = "gave up") => ended' = ended]_vars
+
+\* A Close, or a Drain that returns the final error, has waited for each task, also after a
+\* Drain that gave up.
+WaitsForAll == \A c \in Enders : end[c] = "returned" => closed /\ Workers = 0 /\ cleaned = 1
+
+\* No task runs beside the cleanups, and they run once.
+CleansOnce == cleaned <= 1 /\ (cleaned = 1 => Workers = 0)
 
 \* The first failure is kept.
 FirstKept == [][first # "none" => first' = first]_vars
 
 \* Run returns if the context ends, whatever the tasks started.
 Ends == <>ended => <>(body = "returned")
+
+\* The same for each Close. A Drain can also give up.
+CallsEnd == <>ended => <>(\A c \in Enders : end[c] \in {"gave up", "returned"})
 =============================================================================

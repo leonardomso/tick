@@ -20,6 +20,7 @@ Stay with conc if your tasks cannot fail, need no context, and are very short. `
 | `.WithCancelOnError()` | [`RunJoin`](../README.md#runjoin), which also returns every error |
 | `.WithFailFast()` | [`Run`](../README.md#run) |
 | A pool in a field of a struct | [`Open`](../README.md#open), or [`pool`](../pool/README.md) if the tasks do not depend on each other |
+| `Wait` of that pool | [`Close`](../README.md#open), or [`Drain`](../README.md#stop-a-scope-in-time) if the program must stop in time. `Wait` has no timeout |
 | `.WithMaxGoroutines(n)` | The limit, which each function has |
 | `pool.NewWithResults[T]()` | [`CollectAll`](../README.md#collectall) |
 | The same, with `.WithFailFast()` | [`Collect`](../README.md#collect) |

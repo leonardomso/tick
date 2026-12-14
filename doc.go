@@ -29,7 +29,8 @@
 //   - Use [Every] if something must happen at a fixed interval.
 //
 // If the work belongs to a type with a start and a stop, use [Open]. It returns a [Scope],
-// a group that lives in a struct.
+// a group that lives in a struct. End it with [Scope.Close], or with [Scope.Drain] if the
+// program must stop in time.
 //
 // If you have a service, see the other packages. They use the [Task], [Hook], [Limit]
 // and errors of this one:
@@ -71,5 +72,6 @@
 //
 // A setting that can never work, such as a limit below 1, panics. The use of a
 // [Group] after its [Run] has returned panics too. A [Scope] is different: [Scope.Go] after
-// [Scope.Close] returns a task with an error, because the two can come at the same time.
+// [Scope.Close] or [Scope.Drain] returns a task with an error, because the two can come at
+// the same time.
 package tick

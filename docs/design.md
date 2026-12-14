@@ -23,6 +23,8 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Work that belongs to a value, and not to a function | `Open` returns a `Scope`. `Run` comes first in all documents, because nobody can forget to close it. A `Scope` has no finalizer that closes it, because tick could only guess the moment |
 | What `Scope.Close` returns | All failures, as `RunJoin`. The owner of a scope has no other place to see the later ones |
 | `Scope.Cancel` | A normal stop. Tasks that end with the error of their context are then no failures. The end of the context of `Close` cuts work, so it is an error |
+| A scope that must return in time | `Scope.Drain`, a second method, for the same reason as `Pool.Drain`. `Close` promises that no goroutine stays behind. Use `Close` if each task obeys its cancel. Use `Cancel` and then `Drain` for loops, and `Drain` alone for work that must not be canceled, if the program must stop in time |
+| The error of a `Scope.Drain` that gives up | Has an `UnfinishedError` with names, and not with numbers as for a pool. The tasks of a pool share one name, and those of a scope do not |
 | `Go` after `Scope.Close` | A task with an error, and no panic. The two calls can come at the same time, and nobody can avoid that. The error is reported if nobody reads it |
 | Names of tasks | Required |
 | `Task.Wait` | Returns `(T, error)` |
@@ -70,6 +72,11 @@ Each part of tick keeps these four rules. All other documents use their names.
 | A task of a key leaves the queue | The tasks of the key behind it keep their order | It was only one of them |
 | The garbage collector takes a task while `Wait` reads its error | No report | The caller has the error. The model `lost` checks this |
 | A `Drain` whose context ends | Returns at once, and cancels nothing. The tasks in the queue still run | The owner keeps the goroutines, and can call `Shutdown` later |
+| A `Scope.Drain` that gives up, and loops | It does not stop them, because it cancels nothing. The owner calls `Scope.Cancel` first | A cancel would also reach the tasks that must not be canceled |
+| The cleanups of a scope after a `Drain` that gave up | Run in a later `Close` or `Drain` that sees the end of all tasks, or never | A cleanup needs a caller that owns it and gets its error. If the last task ran them, they would run without an owner |
+| A task of a scope fails after a `Drain` gave up | `Hook.Lost` gets the error at once, on the goroutine of the task. `Close` returns it too | The owner can be gone. Each failure is in the error of that `Drain`, or goes to `Lost`, and never both |
+| `Scope.Drain` with a context that has ended, after the last `Task.Wait` | Finishes as normal, although a worker can still be on its way out | The owner knows that the tasks have ended, so an error would be wrong |
+| A hook that blocks while it gets a report of a scope | A `Drain` still returns in time. For a panic or a lost error, the task counts as running. For a stuck task, the report goes on, and the next `Close` waits for it | The hook is code of the user |
 | `WaitForAnswer` of a `Batcher`, and a caller who leaves before the start | Returns at once with `ErrNotStarted`. Only a batch that runs makes it wait | Then each other error is that of the batch, and the caller always knows |
 | The context ends after all work is done | No error | The work is complete. An error means that work was cut |
 | The body wraps the first failure | `Run` returns the wrapped error | It keeps the details that the caller added |
@@ -146,6 +153,8 @@ To wake a worker costs more than a tiny task. So after a tiny task, a group call
 tick never calls `runtime.Gosched`. On an idle machine it can make tiny tasks faster. But if all CPUs are busy, the goroutine waits behind all the others, for up to 20 ms and more. [benchmarks.md](benchmarks.md#busy-cpus) has the numbers.
 
 After the body has returned, workers end and do not wait for more tasks. A `Scope` has no body, so its workers never wait. A scope without tasks then holds no goroutine.
+
+`Close` and `Drain` of a `Scope` have the same three steps. The first call ends the body, and nobody can start a task after that. Then each call waits on its own for a channel that closes after the last task. It cannot wait for the end of the context, because `Cancel` ends that earlier. The first call that sees the last task end runs the cleanups, and the others wait for that. All the calls share one watch for stuck tasks, so `Hook.Stuck` gets each task once.
 
 `outcome` has three modes: keep the first failure, keep all, or keep all and cancel. `Split` in `internal/core` divides an error into what is news and what the cancel explains. `Run`, `Loop`, `Pool`, `Share` and `Batcher` all use it, so a failure beside a cancel means the same everywhere.
 

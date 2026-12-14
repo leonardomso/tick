@@ -10,6 +10,7 @@ import (
 
 	"github.com/leonardomso/tick"
 	"github.com/leonardomso/tick/internal/check"
+	"github.com/leonardomso/tick/internal/trace"
 )
 
 func TestForEachIndex(t *testing.T) {
@@ -130,6 +131,9 @@ func TestForEachHookSeesEachItem(t *testing.T) {
 }
 
 func TestForEachAllocations(t *testing.T) {
+	if trace.On {
+		t.Skip("each recorded step allocates")
+	}
 	cost := func(n int) float64 {
 		return testing.AllocsPerRun(100, func() {
 			_ = tick.ForEachIndex(context.Background(), 1, "t", n, func(context.Context, int) error { return nil })

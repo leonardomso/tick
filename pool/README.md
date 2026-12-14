@@ -196,6 +196,13 @@ if errors.Is(err, context.DeadlineExceeded) {
 
 After `Drain` has returned an error, the pool still has its goroutines. Call `Drain` again to wait longer, or `Shutdown` to cancel. If you do neither, the end of the program cuts the tasks.
 
+- **Make a new context with a timeout for `Drain`.** The context of a signal has already ended, and `Drain` would return at once.
+- **Pass `context.WithoutCancel(ctx)` to `Go`** if the task must not end with its caller. `Drain` does not cancel a task, but the context that you gave to `Go` does.
+- **Log the error.** It is the only sign that tasks were cut when the program ended.
+- **Call `Shutdown` after it only if the tasks obey their cancel.** If not, `Shutdown` waits without end.
+
+[Stop a program in time](../docs/shutdown.md) shows how to stop a pool together with other parts.
+
 Reference: [`Pool.Drain`](https://pkg.go.dev/github.com/leonardomso/tick/pool#Pool.Drain)
 
 ## See the load

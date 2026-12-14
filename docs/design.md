@@ -23,7 +23,7 @@ Each part of tick keeps these four rules. All other documents use their names.
 | Work that belongs to a value, and not to a function | `Open` returns a `Scope`. `Run` comes first in all documents, because nobody can forget to close it. A `Scope` has no finalizer that closes it, because tick could only guess the moment |
 | What `Scope.Close` returns | All failures, as `RunJoin`. The owner of a scope has no other place to see the later ones |
 | `Scope.Cancel` | A normal stop. Tasks that end with the error of their context are then no failures. The end of the context of `Close` cuts work, so it is an error |
-| A scope that must return in time | `Scope.Drain`, a second method, for the same reason as `Pool.Drain`. `Close` promises that no goroutine stays behind. Use `Close` if each task obeys its cancel. Use `Cancel` and then `Drain` for loops, and `Drain` alone for work that must not be canceled, if the program must stop in time |
+| A scope that must return in time | `Scope.Drain`, a second method, for the same reason as `Pool.Drain`. `Close` promises that no goroutine stays behind. Use `Close` if each task obeys its cancel. Use `Cancel` and then `Drain` for loops, and `Drain` alone for work that ends by itself, if the program must stop in time. [shutdown.md](shutdown.md) explains the choice |
 | The error of a `Scope.Drain` that gives up | Has an `UnfinishedError` with names, and not with numbers as for a pool. The tasks of a pool share one name, and those of a scope do not |
 | `Go` after `Scope.Close` | A task with an error, and no panic. The two calls can come at the same time, and nobody can avoid that. The error is reported if nobody reads it |
 | Names of tasks | Required |

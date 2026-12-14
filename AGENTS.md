@@ -6,6 +6,7 @@ tick is a general Go package for structured concurrency. It belongs to no other 
 
 - [docs/design.md](docs/design.md), the **contract and the decisions**: before you change behavior, add an exported name, or change the scheduling in `internal/group` or `internal/stream`.
 - [docs/guide.md](docs/guide.md), how parts **combine**: before you change a wrapper, an error or a context.
+- [docs/shutdown.md](docs/shutdown.md), how a program **stops**: before you change `Close`, `Cancel`, `Drain` or `Shutdown`.
 - [internal/README.md](internal/README.md), the **shared helpers**: before you start a goroutine, call a function of the user, or write a test.
 - [models/README.md](models/README.md), the **models of the schedulers**: before you change the order of steps, a lock or an atomic value in a package that has a model.
 - [docs/benchmarks.md](docs/benchmarks.md), **the cost of each part**: before you make something faster.

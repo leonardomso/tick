@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"runtime/debug"
@@ -247,6 +248,11 @@ func (p *poller) stop(ctx context.Context) error {
 	return p.scope.Close(ctx)
 }
 
+func (p *poller) stopInTime(ctx context.Context) error {
+	p.scope.Cancel() // the loop runs until somebody stops it
+	return p.scope.Drain(ctx)
+}
+
 func readNews(context.Context) (tick.None, error) {
 	return tick.None{}, nil
 }
@@ -289,6 +295,89 @@ func ExampleScope_Drain() {
 	// Output:
 	// still running: [export-orders]
 	// closed: <nil>
+}
+
+// A loop never ends by itself, so cancel it first.
+func ExampleScope_Drain_loop() {
+	ctx := context.Background()
+	p := startPoller(ctx)
+
+	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := p.stopInTime(stopCtx)
+
+	fmt.Println("stopped:", err)
+	// Output: stopped: <nil>
+}
+
+// stopScope waits for the tasks, at most for finish and stop together.
+func stopScope(scope *tick.Scope, finish, stop time.Duration) error {
+	finishCtx, cancelFinish := context.WithTimeout(context.Background(), finish)
+	defer cancelFinish()
+	err := scope.Drain(finishCtx)
+
+	unfinished, ok := errors.AsType[*tick.UnfinishedError](err)
+	if !ok {
+		return err // all tasks have ended
+	}
+
+	log.Println("cancel the tasks:", unfinished.Running)
+	scope.Cancel()
+
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), stop)
+	defer cancelStop()
+	return scope.Drain(stopCtx)
+}
+
+// Let the tasks finish, cancel the rest, and never miss the deadline.
+func ExampleScope_Drain_thenCancel() {
+	exportOrders := func(ctx context.Context) (tick.None, error) {
+		<-ctx.Done() // it hangs, but it obeys its cancel
+		fmt.Println("the export was canceled")
+		return tick.None{}, ctx.Err()
+	}
+
+	exports := tick.Open(context.Background(), 4)
+	exports.Go("export-orders", exportOrders)
+
+	err := stopScope(exports, 20*time.Millisecond, 10*time.Second)
+
+	fmt.Println("stopped:", err)
+	// Output:
+	// the export was canceled
+	// stopped: <nil>
+}
+
+// The signal does not cancel the tasks, so they can finish.
+func ExampleScope_Drain_signal() {
+	ctx := context.Background()
+	exportOrders := func(ctx context.Context) (tick.None, error) {
+		time.Sleep(50 * time.Millisecond) // the signal comes before the end
+		fmt.Println("exported, with the error of its context:", ctx.Err())
+		return tick.None{}, nil
+	}
+	closeFile := func(context.Context) error {
+		fmt.Println("close the file")
+		return nil
+	}
+
+	// In a real program, use signal.NotifyContext here.
+	signalCtx, stopSignals := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer stopSignals()
+
+	// The tasks must not end with the signal, so that they can finish.
+	exports := tick.Open(context.WithoutCancel(signalCtx), 4)
+	exports.Group().Cleanup("close-file", closeFile)
+	exports.Go("export-orders", exportOrders)
+
+	<-signalCtx.Done()
+	err := stopScope(exports, 20*time.Second, 5*time.Second)
+
+	fmt.Println("stopped:", err)
+	// Output:
+	// exported, with the error of its context: <nil>
+	// close the file
+	// stopped: <nil>
 }
 
 func ExampleMap() {

@@ -7,6 +7,7 @@ The [README](../README.md) of tick and of each package explains one part at a ti
 - [Find each panic](#find-each-panic) and [each stuck task](#find-each-stuck-task): nothing fails in silence.
 - [Know the context of your function](#know-the-context-of-your-function): which values it has, and when it ends.
 - [Write a service](#write-a-service): start in order, and stop in order.
+- [Stop in time](#stop-in-time): let the work finish, but never miss the deadline.
 - [Choose a limit](#choose-a-limit): for computing and for waiting.
 - [Share one limit between several groups](#share-one-limit-between-several-groups): nested work that uses one database.
 - [Stop a side task with the main task](#stop-a-side-task-with-the-main-task): a heartbeat that runs only while you work.
@@ -145,19 +146,17 @@ The service is correct when you send the signal and `Run` returns nil within tha
 
 ## Stop in time
 
-Your program gets a signal, and 30 seconds later the platform kills it. Everything that has an owner must end before that. Some tasks do not obey, and some must not be canceled.
+Your program gets a signal, and 30 seconds later the platform kills it. Everything that has an owner must end before that.
 
-| What must end | It may take as long as it needs | It must return in time |
+| What must end | The program can wait | It must stop in time |
 |---|---|---|
 | A [`Scope`](../README.md#open) with tasks that end by themselves | `Close` | `Drain` |
 | A `Scope` with loops | `Cancel`, and then `Close` | `Cancel`, and then `Drain` |
 | A [`Pool`](../pool/README.md) | `Shutdown` | [`Drain`](../pool/README.md#stop-without-a-cancel) |
 
-- **`Close` and `Shutdown` leave no goroutine behind.** When their context ends, they cancel the tasks. Then they wait for each one, also for one that ignores the cancel.
-- **`Drain` leaves the tasks that still run.** It cancels nothing, and returns an error when its context ends. Log that error and let the program end.
-- **A `Drain` can come first, and a `Close` later.** For example, give the tasks ten seconds to finish, and then cancel them. `Close` then waits, runs the cleanups and returns the final error.
+`Close` and `Shutdown` leave no goroutine behind, so prefer them. `Drain` leaves the tasks that have not ended, and names or counts them.
 
-Do not use `Drain` only because it is faster. The end of the program cuts the tasks that it leaves, and no cleanup of their scope runs.
+[Stop a program in time](shutdown.md) explains the choice, and shows the code for each case. It also explains what to do after a `Drain` that gave up.
 
 ## Choose a limit
 
